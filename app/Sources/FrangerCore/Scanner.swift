@@ -8,6 +8,7 @@ public struct ScanResult: Sendable {
     public var launchItems: [LaunchItem] = []
     public var projects: [Project] = []
     public var findings: [Finding] = []
+    public var secretScanner: SecretScan.Tool?
 
     public init() {}
 }
@@ -20,11 +21,17 @@ public enum Scanner {
         r.listeners = Network.listeners()
         r.launchItems = Persistence.launchItems()
         r.projects = ProjectDiscovery.discover(roots: roots)
+        r.secretScanner = SecretScan.locate()
+        if let tool = r.secretScanner {
+            let scans = SecretScan.scan(projects: r.projects.map(\.path), tool: tool)
+            for i in r.projects.indices { r.projects[i].codeScan = scans[r.projects[i].path] }
+        }
         let firewallOn: Bool? = r.auditChecks.first { $0.key == "firewall" }.map { $0.status == .pass }
         r.findings = (SystemAudit.findings(from: r.auditChecks)
             + Network.findings(from: r.listeners, firewallOn: firewallOn)
             + Persistence.findings(from: r.launchItems)
-            + ProjectDiscovery.findings(from: r.projects))
+            + ProjectDiscovery.findings(from: r.projects)
+            + SecretScan.findings(from: r.projects, toolAvailable: r.secretScanner != nil))
             .sorted { ($0.severity, $1.title) > ($1.severity, $0.title) }
         r.finishedAt = Date()
         return r

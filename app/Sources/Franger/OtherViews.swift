@@ -40,7 +40,7 @@ struct ComponentsView: View {
 
     let components: [Component] = [
         .init(name: "Gitleaks", version: "8.30.1", licence: "MIT", role: "Secret detection in code and git history",
-              status: "Reviewed in M0 · not bundled yet", statusColor: .orange),
+              status: "Used if installed (Homebrew) · not bundled yet", statusColor: .orange),
         .init(name: "Dotenvx file format", version: "v2 format", licence: "BSD-3-Clause",
               role: "Encrypted .env files — implemented natively, upstream CLI not used", status: "Planned (M2)", statusColor: .purple),
         .init(name: "libfido2 (Yubico)", version: "1.17.0", licence: "BSD-2-Clause", role: "YubiKey FIDO2 hmac-secret",
@@ -71,7 +71,7 @@ struct ComponentsView: View {
                         }
                     }
                 }
-                Text("This version bundles no third-party code: scanning and auditing use macOS tools only. Nothing is downloaded or updated at runtime.")
+                Text("This version bundles no third-party code. It uses macOS tools, plus Gitleaks if you have installed it with Homebrew; Franger runs it with a fixed config and redaction on, and never runs git in your projects. Nothing is downloaded or updated at runtime.")
                     .font(.callout).foregroundStyle(.secondary)
             }
             .padding(28)

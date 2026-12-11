@@ -49,6 +49,7 @@ struct ProjectStatus {
         let hasKeys = p.envFiles.contains { $0.kind == .dotenvxKeys }
         let tracked = p.envFiles.contains { $0.kind == .environment && $0.plaintextCount > 0 && $0.trackedInGit == true }
         if tracked { (symbol, color, text) = ("exclamationmark.octagon.fill", .red, "Secrets committed to git") }
+        else if p.codeScan?.secrets.isEmpty == false { (symbol, color, text) = ("exclamationmark.triangle.fill", .orange, "Secrets in code") }
         else if hasKeys { (symbol, color, text) = ("key.fill", .orange, "Plaintext .env.keys") }
         else if p.isProtected { (symbol, color, text) = ("lock.fill", .green, "Encrypted") }
         else if !p.plaintextEnvFiles.isEmpty { (symbol, color, text) = ("lock.open.fill", .orange, "Plaintext env files") }
@@ -103,6 +104,8 @@ struct ProjectDetail: View {
                     .help("Encryption with Touch ID / YubiKey-protected keys arrives in M2")
             }
 
+            CodeScanCard(project: project)
+
             if project.envFiles.isEmpty {
                 ContentUnavailableView("No env files", systemImage: "doc", description: Text("No .env files were found in this project."))
             } else {
@@ -135,6 +138,54 @@ struct ProjectDetail: View {
         .onChange(of: project.id) { selectedFile = nil }
         .onReceive(NotificationCenter.default.publisher(for: .init("FrangerSelectFirstEnvFile"))) { _ in
             selectedFile = project.envFiles.first(where: { $0.kind == .environment && $0.plaintextCount > 0 })?.id ?? project.envFiles.first?.id
+        }
+    }
+}
+
+/// Gitleaks results for one project: file, rule and line only. Values are never available to the UI.
+struct CodeScanCard: View {
+    let project: Project
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        Card(title: "Secrets in code", symbol: "doc.text.magnifyingglass") {
+            if let scan = project.codeScan {
+                switch scan.state {
+                case .clean:
+                    Label("No secret-like values found in project files", systemImage: "checkmark.circle").foregroundStyle(.green)
+                case .found:
+                    Label("\(scan.secrets.count) secret-like value(s) in \(Set(scan.secrets.map(\.relativePath)).count) file(s)",
+                          systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                case .incomplete(let reason):
+                    Label { Text(verbatim: "Incomplete: \(reason)") } icon: { Image(systemName: "exclamationmark.circle") }
+                        .foregroundStyle(.orange)
+                }
+                if !scan.secrets.isEmpty {
+                    Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 5) {
+                        ForEach(Array(scan.secrets.prefix(12).enumerated()), id: \.offset) { _, s in
+                            GridRow {
+                                Button { model.reveal(project.path + "/" + s.relativePath) } label: {
+                                    Text(verbatim: "\(s.relativePath):\(s.line)").monospaced().lineLimit(1).truncationMode(.middle)
+                                }
+                                .buttonStyle(.link)
+                                .help("Show in Finder")
+                                Text(verbatim: s.rule).foregroundStyle(.secondary)
+                                Text(verbatim: s.keyName ?? "").monospaced().foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .font(.callout)
+                    if scan.secrets.count > 12 {
+                        Text("+\(scan.secrets.count - 12) more — see Findings").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                Text("Scanned with Gitleaks: current files only, not git history. Env files are covered above. Values are never shown.")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else {
+                Label("Gitleaks is not installed, so only env files were checked.", systemImage: "minus.circle")
+                    .foregroundStyle(.secondary)
+                Text("Install it with `brew install gitleaks` and scan again.").font(.caption).foregroundStyle(.secondary)
+            }
         }
     }
 }

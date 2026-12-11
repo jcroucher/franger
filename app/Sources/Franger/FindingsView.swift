@@ -100,7 +100,7 @@ struct FindingsView: View {
                 .listStyle(.inset(alternatesRowBackgrounds: true))
                 .clipShape(RoundedRectangle(cornerRadius: 10))
             }
-            Label("Only .env-style files are inspected so far. Source code and git history scanning (Gitleaks) comes next.", systemImage: "info.circle")
+            Label("Env files are checked by Franger; other project files by Gitleaks, if installed. Git history is not scanned yet.", systemImage: "info.circle")
                 .font(.caption).foregroundStyle(.secondary)
         }
         .padding(28)

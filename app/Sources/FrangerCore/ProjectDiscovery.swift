@@ -7,6 +7,7 @@ public struct Project: Identifiable, Sendable, Hashable {
     public let frameworks: [String]
     public let isGitRepo: Bool
     public let envFiles: [EnvFile]
+    public var codeScan: CodeScan? = nil // nil: Gitleaks not available
 
     public var plaintextEnvFiles: [EnvFile] { envFiles.filter { $0.protection == .plaintext || $0.protection == .partial } }
     public var isProtected: Bool {

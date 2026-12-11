@@ -5,6 +5,7 @@ public struct CommandResult: Sendable {
     public let stdout: String
     public let stderr: String
     public let timedOut: Bool
+    public var truncated = false
 }
 
 /// Runs system tools safely: absolute executable path, explicit arguments, minimal environment,
@@ -12,12 +13,16 @@ public struct CommandResult: Sendable {
 public enum Subprocess {
     private final class Buffer: @unchecked Sendable { var data = Data() }
 
+    public static let defaultEnvironment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "C", "LC_ALL": "C"]
+
     public static func run(_ executable: String, _ args: [String], timeout: TimeInterval = 10,
-                           maxOutput: Int = 1 << 20) -> CommandResult {
+                           maxOutput: Int = 1 << 20, environment: [String: String] = defaultEnvironment,
+                           currentDirectory: String? = nil) -> CommandResult {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = args
-        process.environment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "C", "LC_ALL": "C"]
+        process.environment = environment
+        if let currentDirectory { process.currentDirectoryURL = URL(fileURLWithPath: currentDirectory) }
         process.standardInput = FileHandle.nullDevice
         let outPipe = Pipe(), errPipe = Pipe()
         process.standardOutput = outPipe
@@ -45,6 +50,6 @@ public enum Subprocess {
         process.waitUntilExit()
         func text(_ d: Data) -> String { String(decoding: d.prefix(maxOutput), as: UTF8.self) }
         return CommandResult(status: process.terminationStatus, stdout: text(out.data), stderr: text(err.data),
-                             timedOut: timedOut)
+                             timedOut: timedOut, truncated: out.data.count > maxOutput || err.data.count > maxOutput)
     }
 }
