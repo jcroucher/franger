@@ -4,8 +4,9 @@ import FrangerCore
 // frangerctl scan [--record] [ROOT ...]   read-only scan; prints findings (never secret values)
 //   --record  also save the scan to Franger's history database (FRANGER_DATA_DIR overrides its folder)
 var args = Array(CommandLine.arguments.dropFirst())
+if let status = runSecretsCommand(args) { exit(status) }
 guard args.first == "scan" else {
-    print("usage: frangerctl scan [--record] [PROJECT_ROOT ...]")
+    print("usage:\n  frangerctl scan [--record] [PROJECT_ROOT ...]\n" + secretsUsage)
     exit(2)
 }
 args.removeFirst()

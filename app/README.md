@@ -6,6 +6,11 @@ open build/Franger.app
 swift run frangerctl scan ~/Projects            # same scan, text output
 swift run frangerctl scan --record ~/Projects   # …and save it to history
 swift test
+
+# M2 — protected projects (see docs/m2/README.md)
+swift run frangerctl keys init                        # Secure Enclave key + one-time recovery code
+swift run frangerctl protect ~/Projects/app           # preview; add --apply to encrypt
+swift run frangerctl run --project ~/Projects/app -- npm run dev   # Touch ID, then run with the values
 ```
 
 **What works:**
