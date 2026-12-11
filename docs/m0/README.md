@@ -6,8 +6,8 @@ Exit criteria (PLAN §9): document actual capabilities and threat boundaries, an
 |---|---|---|
 | Dotenvx: format, key storage, licence, bypass analysis | [dotenvx.md](dotenvx.md) | Done — reimplement format natively (option b); re-review v3 after 15 Dec |
 | Gitleaks: invocation, redaction, symlinks, network, licence | [gitleaks.md](gitleaks.md) | Done — usable as subprocess with fixed flags + `.gitleaksignore` patch |
-| Touch ID / Secure Enclave / Keychain | [auth.md](auth.md) | Unsigned probes done; interactive + signed tests pending |
-| YubiKey PIV / FIDO2 | [auth.md](auth.md) | Needs a YubiKey attached |
+| Touch ID / Secure Enclave / Keychain | [auth.md](auth.md) | Touch ID + SE unwrap verified; signed-build keychain test pending |
+| YubiKey FIDO2 (PIV fallback) | [auth.md](auth.md) | hmac-secret supported, spike built; `enroll` + `test` need touches |
 | eslogger prototype | [eslogger.md](eslogger.md) | Live run done: 4/4 detected, 0 drops, ~64% CPU at ~8.8k events/s; idle baseline pending |
 | Endpoint Security entitlement request | [es-entitlement-request.md](es-entitlement-request.md) | Draft; needs paid team + submission |
 

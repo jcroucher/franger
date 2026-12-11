@@ -39,8 +39,34 @@ Machine: Apple Silicon, macOS 27.2.1, Touch ID, SIP on, FileVault on. Build: uns
 - [ ] YubiKey FIDO2: decide between AuthenticationServices security-key assertions (probably need an associated domain for the RP ID; *inferred, verify*) and libfido2 (BSD-2, talks to USB HID directly). Test `hmac-secret` as a hardware-bound key-derivation option.
 - [ ] Repeat `status` from a binary signed with the Apple Development identity and a provisioning profile, to confirm the data-protection keychain works there.
 
+## YubiKey FIDO2 `hmac-secret` (preferred over PIV)
+
+Spike: `spikes/fido2`, which links Yubico `libfido2` 1.17.0 (BSD-2-Clause, the library OpenSSH uses for `-sk` keys). Run `swift run fido2-spike [info|enroll|test]`.
+
+**Why FIDO2 before PIV:** enrolment works like `ssh-keygen -t ed25519-sk`: one touch creates a credential for Franger only. Nothing is stored on the key, because the credential is non-resident. PIV would need a slot, a certificate and management-key handling, and this key's PIV application is empty and still on factory defaults. PIV remains a fallback.
+
+Verified 2026-12-11 (YubiKey 5C NFC, firmware 5.4.3):
+
+| Check | Result |
+|---|---|
+| USB HID access from an unsigned process, no root, no entitlements | Works |
+| `hmac-secret` extension | Supported (also `credProtect`) |
+| FIDO2 PIN | **Not set** (`clientPin=false`). Only user presence (touch) is possible, not user verification. |
+| Algorithms | es256, eddsa |
+
+**Pending (needs a touch):**
+- `fido2-spike enroll` (1 touch).
+- `fido2-spike test` (2 touches). It derives the hmac-secret twice, wraps and unwraps a 32-byte secret, checks each assertion signature against the enrolled public key, and checks the signature is rejected for a different challenge (replay binding).
+
+**Design notes:**
+- The hmac-secret depends on the credential **and** a salt Franger chooses. Using one salt per project or environment gives independent keys from a single enrolment.
+- **UV pitfall** (from the CTAP 2.1 spec; *verify*): authenticators derive hmac-secret from different internal secrets with and without user verification. A key wrapped without the PIN can't be unwrapped with it, and the reverse. Franger must record the UV mode used at wrap time, and re-wrap when the user later sets a PIN.
+- "YubiKey with PIN" policies (PLAN §5.1) need the user to set a FIDO2 PIN first. Onboarding should offer that.
+- This key's **PIV** application uses the default PIN, PUK and management key. If Franger ever uses PIV, onboarding must make the user change them.
+- Firmware 5.4.3 PIV supports P-256 but not X25519.
+
 ## Tentative recommendation (for M0 decision)
 
-- **Approval and key release:** use SE-wrapped keys (Touch ID) and PIV-wrapped keys (YubiKey) through the shared recipient abstraction. Treat both as hardware-bound decryption, not just approval.
-- **FIDO2:** worth adding only if PIV is unworkable, for example because of provisioning friction for users. Its main value here is `hmac-secret`.
+- **Approval and key release:** use SE-wrapped keys (Touch ID) and FIDO2 hmac-secret-wrapped keys (YubiKey) through a shared recipient abstraction. Treat both as hardware-bound decryption, not just approval.
+- **YubiKey:** FIDO2 `hmac-secret` through libfido2, with SSH-style enrolment and no slot provisioning. PIV through CryptoTokenKit is the fallback.
 - Do not build on the legacy keychain.
