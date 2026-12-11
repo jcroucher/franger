@@ -1,0 +1,222 @@
+import FrangerCore
+import SwiftUI
+
+struct ProjectsView: View {
+    @Environment(AppModel.self) private var model
+
+    var projects: [Project] { model.result?.projects ?? [] }
+
+    var body: some View {
+        @Bindable var model = model
+        if projects.isEmpty {
+            VStack(alignment: .leading, spacing: 20) {
+                PageHeader(title: "Projects", subtitle: "Development projects found in your chosen folders.")
+                if model.roots.isEmpty { OnboardingCard() } else {
+                    ContentUnavailableView(model.isScanning ? "Scanning…" : "No projects found", systemImage: "folder",
+                                           description: Text("Franger looks for git repositories and manifests such as package.json or Gemfile."))
+                }
+                Spacer()
+            }
+            .padding(28)
+        } else {
+            HSplitView {
+                List(projects, selection: $model.selectedProjectID) { p in
+                    ProjectRow(project: p).tag(p.id)
+                }
+                .listStyle(.inset)
+                .frame(minWidth: 220, idealWidth: 260, maxWidth: 320)
+
+                Group {
+                    if let id = model.selectedProjectID, let p = projects.first(where: { $0.id == id }) {
+                        ProjectDetail(project: p)
+                    } else {
+                        ContentUnavailableView("Select a project", systemImage: "folder",
+                                               description: Text("\(projects.count) projects · \(projects.flatMap(\.envFiles).count) env files"))
+                    }
+                }
+                .frame(minWidth: 480, maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+    }
+}
+
+struct ProjectStatus {
+    let symbol: String
+    let color: Color
+    let text: String
+
+    init(_ p: Project) {
+        let hasKeys = p.envFiles.contains { $0.kind == .dotenvxKeys }
+        let tracked = p.envFiles.contains { $0.kind == .environment && $0.plaintextCount > 0 && $0.trackedInGit == true }
+        if tracked { (symbol, color, text) = ("exclamationmark.octagon.fill", .red, "Secrets committed to git") }
+        else if hasKeys { (symbol, color, text) = ("key.fill", .orange, "Plaintext .env.keys") }
+        else if p.isProtected { (symbol, color, text) = ("lock.fill", .green, "Encrypted") }
+        else if !p.plaintextEnvFiles.isEmpty { (symbol, color, text) = ("lock.open.fill", .orange, "Plaintext env files") }
+        else { (symbol, color, text) = ("circle.dashed", .secondary, "No env secrets") }
+    }
+}
+
+struct ProjectRow: View {
+    let project: Project
+    var body: some View {
+        let st = ProjectStatus(project)
+        HStack(spacing: 10) {
+            Image(systemName: st.symbol).foregroundStyle(st.color).frame(width: 18)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(project.name).fontWeight(.medium)
+                Text(project.frameworks.isEmpty ? st.text : project.frameworks.joined(separator: " · "))
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer()
+            if !project.envFiles.isEmpty {
+                Text("\(project.envFiles.count)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    .padding(.horizontal, 6).background(.quaternary, in: Capsule())
+                    .help("\(project.envFiles.count) env file(s)")
+            }
+        }
+        .padding(.vertical, 3)
+    }
+}
+
+struct ProjectDetail: View {
+    let project: Project
+    @Environment(AppModel.self) private var model
+    @State private var selectedFile: EnvFile.ID?
+
+    var body: some View {
+        let st = ProjectStatus(project)
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(project.name).font(.title.weight(.semibold))
+                    Text((project.path as NSString).abbreviatingWithTildeInPath).foregroundStyle(.secondary).textSelection(.enabled)
+                    HStack(spacing: 6) {
+                        Label(st.text, systemImage: st.symbol).foregroundStyle(st.color).font(.callout)
+                        ForEach(project.frameworks, id: \.self) { Tag(text: $0, color: .accentColor) }
+                        if project.isGitRepo { Tag(text: "git") }
+                    }
+                }
+                Spacer()
+                Button("Show in Finder") { model.reveal(project.path) }
+                Button("Protect Project…") {}
+                    .disabled(true)
+                    .help("Encryption with Touch ID / YubiKey-protected keys arrives in M2")
+            }
+
+            if project.envFiles.isEmpty {
+                ContentUnavailableView("No env files", systemImage: "doc", description: Text("No .env files were found in this project."))
+            } else {
+                Table(project.envFiles, selection: $selectedFile) {
+                    TableColumn("File") { f in
+                        Label(f.relativePath, systemImage: f.kind == .dotenvxKeys ? "key" : "doc.text").lineLimit(1)
+                    }
+                    .width(min: 120, ideal: 180)
+                    TableColumn("Kind") { f in Text(f.kind.rawValue).foregroundStyle(f.kind == .template ? .secondary : .primary) }
+                        .width(86)
+                    TableColumn("Protection") { f in ProtectionLabel(file: f) }.width(120)
+                    TableColumn("Vars") { f in Text("\(f.variableNames.count)").monospacedDigit() }.width(40)
+                    TableColumn("Git") { f in GitLabel(file: f) }.width(76)
+                    TableColumn("Mode") { f in
+                        Text(f.permissionString).monospaced().foregroundStyle(f.isGroupOrWorldReadable && f.kind != .template ? .orange : .secondary)
+                    }
+                    .width(40)
+                }
+                .frame(height: min(CGFloat(project.envFiles.count) * 26 + 34, 300))
+
+                if let id = selectedFile, let f = project.envFiles.first(where: { $0.id == id }) {
+                    VariableNames(file: f)
+                } else {
+                    Text("Select a file to see its variable names. Values are never shown.").font(.callout).foregroundStyle(.secondary)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(24)
+        .onChange(of: project.id) { selectedFile = nil }
+        .onReceive(NotificationCenter.default.publisher(for: .init("FrangerSelectFirstEnvFile"))) { _ in
+            selectedFile = project.envFiles.first(where: { $0.kind == .environment && $0.plaintextCount > 0 })?.id ?? project.envFiles.first?.id
+        }
+    }
+}
+
+struct ProtectionLabel: View {
+    let file: EnvFile
+    var body: some View {
+        switch file.protection {
+        case .encrypted: Label("Encrypted", systemImage: "lock.fill").foregroundStyle(.green)
+        case .partial: Label("\(file.plaintextCount) plaintext", systemImage: "lock.trianglebadge.exclamationmark").foregroundStyle(.orange)
+        case .plaintext: Label("\(file.plaintextCount) plaintext", systemImage: "lock.open").foregroundStyle(.orange)
+        case .empty: Text("No values").foregroundStyle(.secondary)
+        case .notApplicable:
+            file.kind == .dotenvxKeys ? AnyView(Label("Private keys", systemImage: "key.fill").foregroundStyle(.red)) : AnyView(Text("—").foregroundStyle(.secondary))
+        }
+    }
+}
+
+struct GitLabel: View {
+    let file: EnvFile
+    var body: some View {
+        if file.trackedInGit == true {
+            Text("Committed").foregroundStyle(file.kind == .template ? Color.secondary : Color.red).fontWeight(file.kind == .template ? .regular : .semibold)
+        } else if file.ignoredByGitignore == true {
+            Text("Ignored").foregroundStyle(.secondary)
+        } else if file.trackedInGit == false {
+            Text("Untracked").foregroundStyle(.secondary)
+        } else {
+            Text("—").foregroundStyle(.tertiary)
+        }
+    }
+}
+
+struct VariableNames: View {
+    let file: EnvFile
+    var body: some View {
+        Card(title: "Variables in \(file.relativePath)", symbol: "list.bullet") {
+            if file.variableNames.isEmpty {
+                Text("No variables").foregroundStyle(.secondary)
+            } else {
+                FlowLayout(spacing: 6) {
+                    ForEach(file.variableNames, id: \.self) { name in
+                        let risky = file.likelySecretNames.contains(name)
+                        Text(name).font(.callout.monospaced())
+                            .padding(.horizontal, 7).padding(.vertical, 3)
+                            .background((risky ? Color.orange : Color.secondary).opacity(0.13), in: RoundedRectangle(cornerRadius: 5))
+                            .help(risky ? "Credential-like name with a plaintext value" : "")
+                    }
+                }
+            }
+            Text("Names only. Orange marks credential-like names holding plaintext values. Values are never read out or shown.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// Simple wrapping layout for tags.
+struct FlowLayout: Layout {
+    var spacing: CGFloat = 6
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        arrange(width: proposal.width ?? .infinity, subviews: subviews).size
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let r = arrange(width: bounds.width, subviews: subviews)
+        for (i, p) in r.points.enumerated() {
+            subviews[i].place(at: CGPoint(x: bounds.minX + p.x, y: bounds.minY + p.y), proposal: .unspecified)
+        }
+    }
+
+    func arrange(width: CGFloat, subviews: Subviews) -> (size: CGSize, points: [CGPoint]) {
+        var x: CGFloat = 0, y: CGFloat = 0, rowH: CGFloat = 0, maxX: CGFloat = 0
+        var pts: [CGPoint] = []
+        for s in subviews {
+            let sz = s.sizeThatFits(.unspecified)
+            if x > 0 && x + sz.width > width { x = 0; y += rowH + spacing; rowH = 0 }
+            pts.append(CGPoint(x: x, y: y))
+            x += sz.width + spacing
+            rowH = max(rowH, sz.height)
+            maxX = max(maxX, x)
+        }
+        return (CGSize(width: maxX, height: y + rowH), pts)
+    }
+}

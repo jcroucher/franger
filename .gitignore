@@ -18,3 +18,6 @@ xcuserdata/
 
 # Spike output
 spikes/**/out/
+
+# App bundle output
+app/build/

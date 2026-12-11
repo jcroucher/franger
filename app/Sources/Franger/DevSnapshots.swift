@@ -1,0 +1,48 @@
+import AppKit
+
+/// Developer aid: FRANGER_SNAPSHOT_DIR=/some/dir renders each section of the window to PNG, then quits.
+/// The app captures its own window, so no Screen Recording permission is needed.
+@MainActor
+enum DevSnapshots {
+    static func runIfRequested(model: AppModel) async {
+        guard let dir = ProcessInfo.processInfo.environment["FRANGER_SNAPSHOT_DIR"] else { return }
+        try? await Task.sleep(for: .seconds(1))
+        while model.isScanning || model.result == nil { try? await Task.sleep(for: .milliseconds(200)) }
+        if let w = NSApp.windows.first(where: { $0.isVisible }) { w.setContentSize(NSSize(width: 1240, height: 820)) }
+        let projectID = model.result?.projects.first(where: { !$0.envFiles.isEmpty })?.id
+        let shots: [(String, Section, () -> Void)] = [
+            ("1-overview", .overview, {}),
+            ("2-projects", .projects, { model.selectedProjectID = projectID }),
+            ("2b-projects-file", .projects, { NotificationCenter.default.post(name: .init("FrangerSelectFirstEnvFile"), object: nil) }),
+            ("3-secrets", .secrets, {}),
+            ("4-audit", .audit, {}),
+            ("5-monitor", .monitor, {}),
+            ("6-components", .components, {}),
+            ("7-policies", .policies, {}),
+            ("8-settings", .settings, {}),
+        ]
+        for (name, section, prepare) in shots {
+            model.section = section
+            prepare()
+            try? await Task.sleep(for: .milliseconds(900))
+            capture(to: URL(fileURLWithPath: dir).appendingPathComponent(name + ".png"))
+        }
+        if let first = model.findings.first {
+            model.section = .secrets
+            model.selectedFinding = first
+            try? await Task.sleep(for: .milliseconds(900))
+            if let sheet = NSApp.windows.first(where: { $0.isSheet && $0.isVisible }) {
+                capture(sheet, to: URL(fileURLWithPath: dir).appendingPathComponent("9-finding.png"))
+            }
+        }
+        NSApp.terminate(nil)
+    }
+
+    static func capture(_ window: NSWindow? = nil, to url: URL) {
+        guard let w = window ?? NSApp.windows.first(where: { $0.isVisible && !$0.isSheet }),
+              let view = w.contentView?.superview ?? w.contentView,
+              let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
+        view.cacheDisplay(in: view.bounds, to: rep)
+        try? rep.representation(using: .png, properties: [:])?.write(to: url)
+    }
+}
