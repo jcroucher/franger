@@ -86,24 +86,20 @@ public enum EnvParser {
     public static func summarise(_ text: String) -> Summary {
         var s = Summary()
         let lines = text.replacingOccurrences(of: "\r\n", with: "\n").split(separator: "\n", omittingEmptySubsequences: false)
+        // Fail closed: any `$(` anywhere is flagged. Loaders differ on quoting rules, so no grammar-based
+        // exemption (e.g. single quotes) is trusted for this check.
+        s.commandSubstitution = text.contains("$(")
         var i = 0
-        // Lines the grammar itself read as literal (comments, complete single-quoted values). The `$(`
-        // fallback may exempt only these — never a line judged in isolation.
-        var literalLines = Set<Int>()
-        // Once a quote is left unterminated, a real loader may treat everything after it as quoted.
-        var unterminatedAt: Int?
         while i < lines.count {
-            let start = i
             var line = lines[i].trimmingCharacters(in: .whitespaces)
             i += 1
-            if line.isEmpty || line.hasPrefix("#") { literalLines.insert(start); continue }
+            if line.isEmpty || line.hasPrefix("#") { continue }
             if line.hasPrefix("export ") { line = String(line.dropFirst(7)).trimmingCharacters(in: .whitespaces) }
             guard let eq = line.firstIndex(of: "=") else { continue }
             let name = line[..<eq].trimmingCharacters(in: .whitespaces)
             guard let first = name.first, first.isLetter || first == "_",
                   name.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "_" || $0 == "." || $0 == "-" }) else { continue }
             var value = line[line.index(after: eq)...].trimmingCharacters(in: .whitespaces)
-            var singleQuoted = false
             if let q = value.first, q == "\"" || q == "'" || q == "`" {
                 // Quoted value; may span lines. Only treat it as quoted if an unescaped closing quote
                 // exists — an unterminated quote must not swallow (and hide) the rest of the file.
@@ -118,34 +114,18 @@ public enum EnvParser {
                 if let close {
                     i += consumed
                     value = String(body[..<close])
-                    singleQuoted = q == "'"
-                    let rest = body[body.index(after: close)...].trimmingCharacters(in: .whitespaces)
-                    if singleQuoted && (rest.isEmpty || rest.hasPrefix("#")) { literalLines.formUnion(start...(start + consumed)) }
-                } else {
-                    if unterminatedAt == nil { unterminatedAt = start }
-                    if let hash = value.range(of: " #") {
-                        value = String(value[..<hash.lowerBound]).trimmingCharacters(in: .whitespaces) // this line only
-                    }
+                } else if let hash = value.range(of: " #") {
+                    value = String(value[..<hash.lowerBound]).trimmingCharacters(in: .whitespaces) // unterminated: this line only
                 }
             } else if let hash = value.range(of: " #") {
                 value = String(value[..<hash.lowerBound]).trimmingCharacters(in: .whitespaces)
             }
             s.names.append(name)
-            if !singleQuoted && value.contains("$(") { s.commandSubstitution = true }
             if name.uppercased().hasPrefix("DOTENV_PUBLIC_KEY") { continue }
             if value.hasPrefix("encrypted:") { s.encrypted += 1; continue }
             if isPlaceholder(value) { continue }
             s.plaintext += 1
             if looksLikeSecretName(name) { s.likelySecretNames.append(name) }
-        }
-        // Fallback: flag any `$(` on a line the grammar did not itself read as literal. After an
-        // unterminated quote nothing is exempt, since another loader may treat the rest as quoted.
-        if !s.commandSubstitution {
-            s.commandSubstitution = lines.indices.contains { idx in
-                guard lines[idx].contains("$(") else { return false }
-                if let u = unterminatedAt, idx >= u { return true }
-                return !literalLines.contains(idx)
-            }
         }
         return s
     }

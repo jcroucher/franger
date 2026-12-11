@@ -44,10 +44,13 @@ import Testing
         #expect(s.likelySecretNames == ["PRIVATE_KEY"])
     }
 
-    @Test func detectsCommandSubstitutionExceptSingleQuoted() {
+    @Test func commandSubstitutionIsFlaggedAnywhere() {
+        // Fail closed: quoting is never trusted to make `$(` safe.
         #expect(EnvParser.summarise("X=\"$(curl evil)\"").commandSubstitution)
         #expect(EnvParser.summarise("X=$(whoami)").commandSubstitution)
-        #expect(!EnvParser.summarise("X='$(literal)'").commandSubstitution)
+        #expect(EnvParser.summarise("X='$(literal)'").commandSubstitution)
+        #expect(EnvParser.summarise("# $(in a comment)").commandSubstitution)
+        #expect(!EnvParser.summarise("X=$HOME\nY=${PATH}").commandSubstitution)
     }
 
     @Test func unterminatedQuoteDoesNotHideLaterLines() {
@@ -67,11 +70,6 @@ import Testing
         #expect(s.commandSubstitution)
     }
 
-    @Test func fallbackCatchesSubstitutionAfterSingleQuote() {
-        // A single-quoted value followed by more text is not a complete literal.
-        #expect(EnvParser.summarise("X='a' $(id)").commandSubstitution)
-        #expect(!EnvParser.summarise("X='$(literal)' # comment").commandSubstitution)
-    }
 
     @Test func overlongQuotedValueCannotHideSubstitutionBehindSingleQuotes() {
         // Double-quoted value longer than the line cap: a loader may still treat the later

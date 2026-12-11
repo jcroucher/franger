@@ -164,7 +164,7 @@ public enum ProjectDiscovery {
                 if f.hasCommandSubstitution {
                     out.append(Finding(rule: "secrets.env-command-substitution", title: "Env file contains $(…) command substitution",
                         severity: .medium, confidence: .confirmed, category: .secrets, asset: asset,
-                        evidence: "A value contains `$(`",
+                        evidence: "The file contains `$(` (flagged wherever it appears, including inside quotes)",
                         why: "Some loaders (including dotenvx) run $(…) through a shell at launch. Anyone who can edit this file can run commands — and read decrypted keys — on the next launch.",
                         recommendation: "Replace command substitution with plain values or a wrapper script you control.", path: f.path))
                 }
