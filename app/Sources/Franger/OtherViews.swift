@@ -18,19 +18,6 @@ struct LiveMonitorView: View {
     }
 }
 
-struct HistoryView: View {
-    var body: some View {
-        PlannedModuleView(
-            section: .history, milestone: "M4",
-            summary: "Snapshots of your security settings, launch items and protected projects, so you can see what changed and when.",
-            points: [
-                "Daily or weekly local summaries.",
-                "Separates 'first noticed' from 'actually changed'.",
-                "Expiring suppressions so ignored findings come back for review.",
-            ])
-    }
-}
-
 struct ComponentsView: View {
     struct Component: Identifiable {
         var id: String { name }

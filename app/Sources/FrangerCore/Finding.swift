@@ -60,4 +60,11 @@ public struct Finding: Identifiable, Sendable, Hashable {
         self.path = path
         self.firstSeen = firstSeen
     }
+
+    /// Same finding with the date it was first observed, from the history store.
+    public func withFirstSeen(_ date: Date) -> Finding {
+        Finding(rule: rule, title: title, severity: severity, confidence: confidence, category: category, asset: asset,
+                evidence: evidence, why: why, recommendation: recommendation, limitations: limitations, path: path,
+                firstSeen: date)
+    }
 }

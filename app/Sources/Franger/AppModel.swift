@@ -46,6 +46,7 @@ final class AppModel {
     var isScanning = false
     var selectedFinding: Finding?
     var selectedProjectID: String?
+    var history = HistoryState()
 
     init() {
         roots = UserDefaults.standard.stringArray(forKey: "projectRoots") ?? []
@@ -60,8 +61,13 @@ final class AppModel {
         isScanning = true
         let roots = self.roots
         Task {
-            let r = await Task.detached(priority: .userInitiated) { Scanner.run(roots: roots) }.value
+            let (r, h) = await Task.detached(priority: .userInitiated) { () -> (ScanResult, HistoryState) in
+                var r = Scanner.run(roots: roots)
+                let h = HistoryState.record(&r)
+                return (r, h)
+            }.value
             self.result = r
+            self.history = h
             self.isScanning = false
         }
     }
@@ -84,5 +90,33 @@ final class AppModel {
 
     func reveal(_ path: String) {
         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+    }
+}
+
+/// Results of saving a scan to the local history database, and the timeline read back from it.
+struct HistoryState: Sendable {
+    var scans: [HistoryScan] = []
+    var trackingSince: Date?
+    var lastOutcome: HistoryStore.Outcome?
+    var error: String?
+    var disabled = false
+
+    /// Saves the scan, stamps each finding with when it was first seen, and reads the timeline back.
+    /// Snapshot runs for screenshots never touch the real history unless given their own FRANGER_DATA_DIR.
+    nonisolated static func record(_ r: inout ScanResult) -> HistoryState {
+        let env = ProcessInfo.processInfo.environment
+        if env["FRANGER_SNAPSHOT_DIR"] != nil && env["FRANGER_DATA_DIR"] == nil { return HistoryState(disabled: true) }
+        var h = HistoryState()
+        do {
+            let store = try HistoryStore()
+            let outcome = try store.record(r)
+            r.findings = r.findings.map { f in outcome.firstSeen[f.id].map(f.withFirstSeen) ?? f }
+            h.lastOutcome = outcome
+            h.scans = try store.recentScans()
+            h.trackingSince = try store.trackingSince()
+        } catch {
+            h.error = "\(error)"
+        }
+        return h
     }
 }

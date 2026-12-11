@@ -1,13 +1,27 @@
 import Foundation
 import FrangerCore
 
-// frangerctl scan [ROOT ...]   read-only scan; prints findings (never secret values)
-let args = Array(CommandLine.arguments.dropFirst())
+// frangerctl scan [--record] [ROOT ...]   read-only scan; prints findings (never secret values)
+//   --record  also save the scan to Franger's history database (FRANGER_DATA_DIR overrides its folder)
+var args = Array(CommandLine.arguments.dropFirst())
 guard args.first == "scan" else {
-    print("usage: frangerctl scan [PROJECT_ROOT ...]")
+    print("usage: frangerctl scan [--record] [PROJECT_ROOT ...]")
     exit(2)
 }
-let result = Scanner.run(roots: Array(args.dropFirst()))
+args.removeFirst()
+let recordHistory = args.contains("--record")
+args.removeAll { $0 == "--record" }
+var result = Scanner.run(roots: args)
+var historyNote: String?
+if recordHistory {
+    do {
+        let outcome = try HistoryStore().record(result)
+        historyNote = outcome.isBaseline ? "History: first scan recorded (baseline)"
+            : "History: \(outcome.newFindings) new, \(outcome.resolvedFindings) resolved since the last recorded scan"
+    } catch {
+        historyNote = "History: not saved (\(error))"
+    }
+}
 
 print("System audit")
 for c in result.auditChecks {
@@ -28,3 +42,4 @@ print("\nFindings: \(result.findings.count)")
 for f in result.findings {
     print("  [\(f.severity.label)] \(f.title) — \(f.asset)\n      \(f.evidence)")
 }
+if let historyNote { print("\n" + historyNote) }

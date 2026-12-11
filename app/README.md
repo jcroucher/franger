@@ -3,7 +3,8 @@
 ```sh
 scripts/build-app.sh          # → build/Franger.app (ad-hoc signed)
 open build/Franger.app
-swift run frangerctl scan ~/Projects   # same scan, text output
+swift run frangerctl scan ~/Projects            # same scan, text output
+swift run frangerctl scan --record ~/Projects   # …and save it to history
 swift test
 ```
 
@@ -16,10 +17,17 @@ swift test
   - whether the file is committed to git (found by reading `.git/index`, never by running git);
   - `$(…)` command substitution;
   - file permissions.
+- Secrets in other project files, using Gitleaks if it's installed (`brew install gitleaks`):
+  - pinned config, redaction on, inline `gitleaks:allow` ignored, no symlinks followed;
+  - the whole report is discarded if any value comes back unredacted;
+  - current files only — git history isn't scanned yet, because that means running git in untrusted repos.
+- History: every app scan is saved to a local SQLite database (`~/Library/Application Support/Franger`, owner-only) with
+  findings and snapshots of settings, launch items, exposed listeners and projects. The History screen shows what's
+  new, resolved or changed. Something a scan couldn't check is never marked resolved. Kept for a year.
 - Touch ID and YubiKey detection.
 
-**Guarantees:** read-only, no network, and secret values are never displayed or stored. Only variable names, locations and counts are kept.
+**Guarantees:** read-only towards your projects and system, no network, and secret values are never displayed or stored. Only variable names, locations, rule names and counts are kept.
 
-**Placeholders:** Live Monitor and History (M4), and enrolment and policy enforcement (M3). They describe what's coming and show no fake data.
+**Placeholders:** Live Monitor (M4), and enrolment and policy enforcement (M3). They describe what's coming and show no fake data.
 
-`scripts/make-icon.swift` regenerates `Resources/AppIcon.icns`. Setting `FRANGER_SNAPSHOT_DIR=/dir` and running the binary directly writes PNGs of every screen, for UI review without Screen Recording permission.
+`scripts/make-icon.swift` regenerates `Resources/AppIcon.icns`. Setting `FRANGER_SNAPSHOT_DIR=/dir` and running the binary directly writes PNGs of every screen, for UI review without Screen Recording permission. Snapshot runs don't write history unless `FRANGER_DATA_DIR` points them at a separate folder.

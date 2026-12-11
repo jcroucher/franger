@@ -2,6 +2,7 @@ import Foundation
 
 public struct ScanResult: Sendable {
     public var startedAt = Date()
+    public var roots: [String] = [] // resolved folders that were scanned for projects
     public var finishedAt: Date?
     public var auditChecks: [AuditCheck] = []
     public var listeners: [ListeningService] = []
@@ -17,6 +18,7 @@ public struct ScanResult: Sendable {
 public enum Scanner {
     public static func run(roots: [String]) -> ScanResult {
         var r = ScanResult()
+        r.roots = roots.map { ($0 as NSString).resolvingSymlinksInPath }
         r.auditChecks = SystemAudit.run()
         r.listeners = Network.listeners()
         r.launchItems = Persistence.launchItems()

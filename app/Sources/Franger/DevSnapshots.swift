@@ -17,6 +17,7 @@ enum DevSnapshots {
             ("3-secrets", .secrets, {}),
             ("4-audit", .audit, {}),
             ("5-monitor", .monitor, {}),
+            ("5b-history", .history, {}),
             ("6-components", .components, {}),
             ("7-policies", .policies, {}),
             ("8-settings", .settings, {}),
