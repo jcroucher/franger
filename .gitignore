@@ -1,0 +1,20 @@
+# macOS
+.DS_Store
+
+# Swift / Xcode
+.build/
+.swiftpm/
+DerivedData/
+*.xcuserstate
+xcuserdata/
+
+# Secrets — never commit
+.env
+.env.*
+!.env.example
+.env.keys
+*.pem
+*.p12
+
+# Spike output
+spikes/**/out/
