@@ -4,8 +4,8 @@ Exit criteria (PLAN §9): document actual capabilities and threat boundaries, an
 
 | Item | Doc | Status |
 |---|---|---|
-| Dotenvx: format, key storage, licence, bypass analysis | [dotenvx.md](dotenvx.md) | In review |
-| Gitleaks: invocation, redaction, symlinks, network, licence | [gitleaks.md](gitleaks.md) | In review |
+| Dotenvx: format, key storage, licence, bypass analysis | [dotenvx.md](dotenvx.md) | Done — reimplement format natively (option b); re-review v3 after 15 Dec |
+| Gitleaks: invocation, redaction, symlinks, network, licence | [gitleaks.md](gitleaks.md) | Done — usable as subprocess with fixed flags + `.gitleaksignore` patch |
 | Touch ID / Secure Enclave / Keychain | [auth.md](auth.md) | Unsigned probes done; interactive + signed tests pending |
 | YubiKey PIV / FIDO2 | [auth.md](auth.md) | Needs a YubiKey attached |
 | eslogger prototype | [eslogger.md](eslogger.md) | Parser done; live run needs sudo + FDA |
