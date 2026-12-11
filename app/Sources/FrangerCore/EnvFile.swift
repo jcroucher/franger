@@ -87,10 +87,16 @@ public enum EnvParser {
         var s = Summary()
         let lines = text.replacingOccurrences(of: "\r\n", with: "\n").split(separator: "\n", omittingEmptySubsequences: false)
         var i = 0
+        // Lines the grammar itself read as literal (comments, complete single-quoted values). The `$(`
+        // fallback may exempt only these — never a line judged in isolation.
+        var literalLines = Set<Int>()
+        // Once a quote is left unterminated, a real loader may treat everything after it as quoted.
+        var unterminatedAt: Int?
         while i < lines.count {
+            let start = i
             var line = lines[i].trimmingCharacters(in: .whitespaces)
             i += 1
-            if line.isEmpty || line.hasPrefix("#") { continue }
+            if line.isEmpty || line.hasPrefix("#") { literalLines.insert(start); continue }
             if line.hasPrefix("export ") { line = String(line.dropFirst(7)).trimmingCharacters(in: .whitespaces) }
             guard let eq = line.firstIndex(of: "=") else { continue }
             let name = line[..<eq].trimmingCharacters(in: .whitespaces)
@@ -113,8 +119,13 @@ public enum EnvParser {
                     i += consumed
                     value = String(body[..<close])
                     singleQuoted = q == "'"
-                } else if let hash = value.range(of: " #") {
-                    value = String(value[..<hash.lowerBound]).trimmingCharacters(in: .whitespaces) // unterminated: this line only
+                    let rest = body[body.index(after: close)...].trimmingCharacters(in: .whitespaces)
+                    if singleQuoted && (rest.isEmpty || rest.hasPrefix("#")) { literalLines.formUnion(start...(start + consumed)) }
+                } else {
+                    if unterminatedAt == nil { unterminatedAt = start }
+                    if let hash = value.range(of: " #") {
+                        value = String(value[..<hash.lowerBound]).trimmingCharacters(in: .whitespaces) // this line only
+                    }
                 }
             } else if let hash = value.range(of: " #") {
                 value = String(value[..<hash.lowerBound]).trimmingCharacters(in: .whitespaces)
@@ -127,13 +138,13 @@ public enum EnvParser {
             s.plaintext += 1
             if looksLikeSecretName(name) { s.likelySecretNames.append(name) }
         }
-        // Fallback independent of the grammar above: any `$(` on a line that isn't a complete
-        // single-quoted assignment is flagged, so a parser differential can't hide it.
+        // Fallback: flag any `$(` on a line the grammar did not itself read as literal. After an
+        // unterminated quote nothing is exempt, since another loader may treat the rest as quoted.
         if !s.commandSubstitution {
-            s.commandSubstitution = lines.contains { raw in
-                let l = raw.trimmingCharacters(in: .whitespaces)
-                guard l.contains("$("), !l.hasPrefix("#") else { return false }
-                return !isCompleteSingleQuotedAssignment(l)
+            s.commandSubstitution = lines.indices.contains { idx in
+                guard lines[idx].contains("$(") else { return false }
+                if let u = unterminatedAt, idx >= u { return true }
+                return !literalLines.contains(idx)
             }
         }
         return s
@@ -151,15 +162,6 @@ public enum EnvParser {
             idx = body.index(after: idx)
         }
         return nil
-    }
-
-    /// `KEY='…'` (optionally `export`, optional trailing comment) with nothing after the closing quote.
-    static func isCompleteSingleQuotedAssignment(_ line: String) -> Bool {
-        guard let eq = line.firstIndex(of: "=") else { return false }
-        let value = line[line.index(after: eq)...].trimmingCharacters(in: .whitespaces)
-        guard value.first == "'", let close = value.dropFirst().firstIndex(of: "'") else { return false }
-        let rest = value[value.index(after: close)...].trimmingCharacters(in: .whitespaces)
-        return rest.isEmpty || rest.hasPrefix("#")
     }
 }
 

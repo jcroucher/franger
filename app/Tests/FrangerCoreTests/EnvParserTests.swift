@@ -73,6 +73,18 @@ import Testing
         #expect(!EnvParser.summarise("X='$(literal)' # comment").commandSubstitution)
     }
 
+    @Test func overlongQuotedValueCannotHideSubstitutionBehindSingleQuotes() {
+        // Double-quoted value longer than the line cap: a loader may still treat the later
+        // `X='$(id)'` line as part of it, so it must be flagged, not exempted as a literal.
+        let filler = Array(repeating: "filler", count: EnvParser.maxQuotedLines + 5).joined(separator: "\n")
+        let text = "A=\"start\n\(filler)\nX='$(id)'\n\"\n"
+        #expect(EnvParser.summarise(text).commandSubstitution)
+    }
+
+    @Test func substitutionInsideMultilineDoubleQuotesOnCommentLikeLine() {
+        #expect(EnvParser.summarise("A=\"line1\n# $(id)\n\"\n").commandSubstitution)
+    }
+
     @Test func fullyEncryptedFile() {
         let s = EnvParser.summarise("DOTENV_PUBLIC_KEY_PRODUCTION=\"03ff\"\nSECRET=\"encrypted:AAAA\"\n")
         #expect(s.encrypted == 1 && s.plaintext == 0)
