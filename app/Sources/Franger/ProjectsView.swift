@@ -96,6 +96,11 @@ struct ProjectDetail: View {
                         Label(st.text, systemImage: st.symbol).foregroundStyle(st.color).font(.callout)
                         ForEach(project.frameworks, id: \.self) { Tag(text: $0, color: .accentColor) }
                         if project.isGitRepo { Tag(text: "git") }
+                        let held = model.keysHeld(for: project)
+                        if !held.isEmpty {
+                            Tag(text: "Keys held by Franger: \(held.map(\.fileName).sorted().joined(separator: ", "))", color: .green)
+                                .help("Run it with: frangerctl run --project … -- <command>")
+                        }
                     }
                 }
                 Spacer()

@@ -1,4 +1,5 @@
 import Foundation
+import FrangerCore
 import FrangerSecrets
 import LocalAuthentication
 
@@ -153,9 +154,13 @@ func protectCommand(_ args: [String]) throws -> Int32 {
         print("\nPreview only — nothing was changed. Add --apply to encrypt.")
         return 0
     }
+    let viaRecovery = o.recoveryCodeFile != nil
     let results = try Protector.apply(plan, store: store,
                                       factor: try factor(o, reason: "protect the env files in \((plan.projectPath as NSString).lastPathComponent)"),
                                       removeKeysFiles: o.flags.contains("--remove-keys-file"))
+    audit(.protect, project: plan.projectPath,
+          detail: results.map { "\($0.relativePath): \($0.encryptedKeys.count) value(s) encrypted" }.joined(separator: "; ")
+              + (viaRecovery ? " · unlocked with recovery code" : " · Touch ID"))
     print("")
     for r in results { print("  ✓ \(r.relativePath): \(r.encryptedKeys.count) value(s) encrypted · public key \(r.publicKey.prefix(12))…") }
     print("""
@@ -174,10 +179,26 @@ func runCommand(_ args: [String]) throws -> Int32 {
     guard store.isInitialised else { return fail("set up the key store first: frangerctl keys init") }
     let project = o.project ?? FileManager.default.currentDirectoryPath
     let name = (o.command[0] as NSString).lastPathComponent
-    let prepared = try Launcher.prepare(project: project, files: o.files.isEmpty ? nil : o.files, store: store,
+    let resolved = (project as NSString).resolvingSymlinksInPath
+    let prepared: Launcher.Prepared
+    do {
+        prepared = try Launcher.prepare(project: project, files: o.files.isEmpty ? nil : o.files, store: store,
                                         factor: try factor(o, reason: "run \(name) with the secrets of \((project as NSString).abbreviatingWithTildeInPath)"))
+    } catch {
+        audit(.refused, project: resolved, detail: "\(name): \(error)")
+        throw error
+    }
+    audit(.run, project: resolved, detail: "\(name) · \(prepared.injected.count) variable(s), \(prepared.decrypted) decrypted"
+          + (o.recoveryCodeFile != nil ? " · unlocked with recovery code" : " · Touch ID"))
     var note = "frangerctl: \(prepared.injected.count) variable(s) set (\(prepared.decrypted) decrypted)"
     if !prepared.shadowed.isEmpty { note += "; already set in your environment, so not overridden: \(prepared.shadowed.joined(separator: ", "))" }
     FileHandle.standardError.write(Data((note + "\n").utf8))
     return try Launcher.run(o.command, environment: prepared.environment)
+}
+
+/// Best effort: a history problem never blocks a run, but it is reported. Program name only, never arguments.
+func audit(_ kind: ActivityItem.Kind, project: String, detail: String) {
+    do { try HistoryStore().recordActivity(kind: kind, project: project, detail: detail) } catch {
+        FileHandle.standardError.write(Data("frangerctl: warning: could not record this in history (\(error))\n".utf8))
+    }
 }

@@ -12,6 +12,15 @@ public struct HistoryEvent: Sendable, Hashable, Identifiable {
     public let changedAt: Date?    // when the thing itself changed (e.g. file date), if known
 }
 
+public struct ActivityItem: Sendable, Hashable, Identifiable {
+    public enum Kind: String, Sendable { case run, protect, refused }
+    public let id: Int64
+    public let at: Date
+    public let kind: Kind
+    public let project: String
+    public let detail: String
+}
+
 public struct HistoryScan: Sendable, Hashable, Identifiable {
     public let id: Int64
     public let startedAt: Date
@@ -73,6 +82,8 @@ public final class HistoryStore {
                 kind TEXT NOT NULL, subject_kind TEXT NOT NULL, title TEXT NOT NULL, detail TEXT NOT NULL,
                 severity INTEGER NOT NULL, changed_at REAL);
             CREATE INDEX IF NOT EXISTS events_scan ON events(scan_id);
+            CREATE TABLE IF NOT EXISTS activity(id INTEGER PRIMARY KEY, at REAL NOT NULL, kind TEXT NOT NULL,
+                project TEXT NOT NULL, detail TEXT NOT NULL);
             """)
     }
 
@@ -189,6 +200,26 @@ public final class HistoryStore {
         try run("DELETE FROM scans WHERE started_at < ?", [.real(cutoff)])
         try run("DELETE FROM findings WHERE resolved_at IS NOT NULL AND resolved_at < ?", [.real(cutoff)])
         try run("DELETE FROM items WHERE removed_at IS NOT NULL AND removed_at < ?", [.real(cutoff)])
+        try run("DELETE FROM activity WHERE at < ?", [.real(cutoff)])
+    }
+
+    // MARK: - Secret use (audit trail)
+
+    /// Records a use of protected secrets: which project, which program, how many variables, which factor.
+    /// Callers must pass names and counts only — never values or full command lines (arguments can hold secrets).
+    public func recordActivity(kind: ActivityItem.Kind, project: String, detail: String, at: Date = Date()) throws {
+        try run("INSERT INTO activity(at, kind, project, detail) VALUES(?,?,?,?)",
+                [.real(at.timeIntervalSince1970), .text(kind.rawValue), .text(project), .text(detail)])
+        try prune(now: at)
+    }
+
+    public func recentActivity(limit: Int = 200) throws -> [ActivityItem] {
+        var out: [ActivityItem] = []
+        try query("SELECT id, at, kind, project, detail FROM activity ORDER BY id DESC LIMIT ?", [.int(Int64(limit))]) { row in
+            out.append(ActivityItem(id: row.int64(0), at: Date(timeIntervalSince1970: row.real(1)),
+                                    kind: ActivityItem.Kind(rawValue: row.text(2)) ?? .run, project: row.text(3), detail: row.text(4)))
+        }
+        return out
     }
 
     // MARK: - Reading

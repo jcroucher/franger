@@ -109,4 +109,11 @@ struct HistoryStoreTests {
         #expect(dirMode == 0o700)
         #expect(fileMode == 0o600)
     }
+
+    @Test func activityIsRecordedNewestFirst() throws {
+        let store = try HistoryStore(directory: dir)
+        try store.recordActivity(kind: .protect, project: "/p", detail: ".env: 3 value(s) encrypted")
+        try store.recordActivity(kind: .run, project: "/p", detail: "node · 4 variable(s)")
+        #expect(try store.recentActivity().map(\.kind) == [.run, .protect])
+    }
 }

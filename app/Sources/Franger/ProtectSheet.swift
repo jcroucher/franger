@@ -129,6 +129,15 @@ struct ProtectSheet: View {
                     }
                 }
             }
+            if !plan.compatibility.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Check these before relying on frangerctl run").font(.callout.weight(.semibold))
+                    ForEach(plan.compatibility, id: \.self) { n in
+                        Label { Text(verbatim: n.description) } icon: { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
+                            .font(.callout)
+                    }
+                }
+            }
             if !plan.keysFiles.isEmpty {
                 Toggle("Delete .env.keys once its keys are held by Franger", isOn: $removeKeysFiles)
                     .help("While .env.keys exists, anyone who can read it can decrypt without Touch ID.")
@@ -210,7 +219,10 @@ struct ProtectSheet: View {
                     let context = LAContext()
                     context.localizedReason = "encrypt the env files in \(name)"
                     let store = try KeyStore()
-                    return .done(try Protector.apply(plan, store: store, factor: .secureEnclave(context), removeKeysFiles: remove))
+                    let results = try Protector.apply(plan, store: store, factor: .secureEnclave(context), removeKeysFiles: remove)
+                    try? HistoryStore().recordActivity(kind: .protect, project: plan.projectPath,
+                        detail: results.map { "\($0.relativePath): \($0.encryptedKeys.count) value(s) encrypted" }.joined(separator: "; ") + " · Touch ID (app)")
+                    return .done(results)
                 } catch { return .failed("\(error)") }
             }.value
         }

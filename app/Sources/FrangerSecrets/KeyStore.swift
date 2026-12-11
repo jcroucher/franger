@@ -88,6 +88,12 @@ public final class KeyStore: @unchecked Sendable {
         try Self.makePrivateDirectory(directory + "/projects")
     }
 
+    /// Entries in an existing store, read without creating anything; empty if there is no store yet.
+    public static func heldEntries(directory: String = KeyStore.defaultDirectory) -> [Entry] {
+        guard FileManager.default.fileExists(atPath: directory + "/device.json") else { return [] }
+        return (try? KeyStore(directory: directory).entries()) ?? []
+    }
+
     public var isInitialised: Bool { FileManager.default.fileExists(atPath: directory + "/device.json") }
 
     public func recipients() throws -> [Recipient] {

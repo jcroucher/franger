@@ -40,6 +40,30 @@ The goal comes from PLAN §9: compatible test projects run without plaintext env
 - The existing environment wins over file values, and the first file wins over later ones, as in dotenvx. Overridden names are reported.
 - The child's exit status is returned unchanged; a child killed by a signal gives 128 + the signal number.
 
+## Framework compatibility
+
+`app/scripts/compat/run-compat.sh WORKDIR` protects synthetic projects in WORKDIR (own key store, recovery code, fake values) and checks what each loader hands the app under `frangerctl run`. Results on 11 Dec 2026:
+
+| Loader | App sees | |
+|---|---|---|
+| `node --env-file=.env` | real value | ✓ |
+| Node `process.loadEnvFile()` | real value | ✓ |
+| Ruby `dotenv` 3.2 `Dotenv.load` (also the dotenv-rails default) | real value | ✓ |
+| Ruby `Dotenv.overload` | ciphertext | expected: it overwrites |
+| Docker Compose `environment: API_KEY: ${API_KEY}` (`docker compose config`, no containers run) | real value | ✓ |
+| Docker Compose `env_file: .env` | ciphertext | expected: file passed as written |
+
+Why the defaults work: `run` puts real values in the environment first, and these loaders only fill in variables that are missing. `protect` now searches the project for setups that would see ciphertext, and warns with file and line:
+- overwrite options (Ruby `Dotenv.overload`/`overwrite: true`, JS dotenv `override: true`, python-dotenv `override=True`, phpdotenv mutable loaders);
+- Compose `env_file:`;
+- scripts that call `dotenvx run`.
+
+Not yet tested here: Next.js (`@next/env`), Laravel (no PHP installed), python-dotenv (not installed). Nothing was installed for these tests.
+
+## Audit trail
+
+`frangerctl run` and `protect`, and the app's Protect sheet, record each use in the history database. A record holds the project, the program name, variable counts and the factor used (Touch ID or recovery code). Refused runs are recorded too. Command arguments and values are never recorded, because arguments can contain secrets; a test passes `--password=…` and checks that it isn't stored. The History screen shows these under "Secret use".
+
 ## How it was tested without touching anything real
 
 - Unit tests use temporary folders and a Secure Enclave key **without** a biometry requirement, so no Touch ID prompt appears. That variant is reachable only from tests; the CLI always requires Touch ID.
@@ -51,11 +75,11 @@ The goal comes from PLAN §9: compatible test projects run without plaintext env
 2. **Separate broker process.** Decryption currently happens inside `frangerctl`/the app. PLAN §5.3 wants an XPC broker that checks callers' code signatures. That needs signed builds (M5 signing can be pulled forward for this).
 3. **Keychain storage.** Wrapped blobs move into the data-protection keychain under a Franger access group once the app is signed. This changes where they live, not what protects them.
 4. **FIDO2/YubiKey recipient.** This waits for the `fido2-spike enroll/test` results on real hardware, then becomes a third recipient. M3 adds policy: which factor for which project or environment, and combined factors.
-5. **Framework compatibility** (PLAN §10): Rails, Laravel, Next.js and Docker Compose fixtures. Docker Compose reads `.env` itself, so it needs `run -- docker compose …` to pass variables through, and that must be checked.
+5. **Framework compatibility**: Node, Ruby/Rails dotenv and Compose are checked (above). Still to do: Next.js, Laravel, python-dotenv, and a full `rails server` / `docker compose up` run.
 6. **Upstream cross-check.** Decrypt files written by real dotenvx v2.38.2 and v3 in an isolated CI job, in both directions. Vectors so far come from the independent oracle only.
 7. **Monorepos.** `protect` handles top-level env files by default; nested ones need `--file sub/dir/.env`.
 8. **Migration duty** ([dotenvx.md](../m0/dotenvx.md) §6b): find `dotenvx` keychain items and 1Password/Bitwarden/Armor references, which remain upstream bypasses until removed.
-9. **Run audit trail**: record each `run` (project, command name, variable count) in the history database.
+9. ~~Run audit trail~~ — done (see above).
 
 ## Known limitations
 

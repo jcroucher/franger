@@ -39,8 +39,11 @@ public enum Protector {
         public let projectPath: String
         public let files: [FilePlan]
         public let keysFiles: [String] // .env.keys files next to the env files
+        public let compatibility: [Compatibility.Note] // setups that would read ciphertext after protection
         public var blockers: [String] { files.flatMap { f in f.blockers.map { "\(f.relativePath): \($0)" } } }
-        public var warnings: [String] { files.flatMap { f in f.warnings.map { "\(f.relativePath): \($0)" } } }
+        public var warnings: [String] {
+            files.flatMap { f in f.warnings.map { "\(f.relativePath): \($0)" } } + compatibility.map(\.description)
+        }
     }
 
     public struct FileResult: Sendable {
@@ -135,7 +138,8 @@ public enum Protector {
             plans.append(FilePlan(relativePath: rel, path: path, keysToEncrypt: toEncrypt, alreadyEncrypted: already, keptPlain: plain,
                                   issues: doc.issues, existingPublicKey: existing, keySource: source, blockers: blockers, fingerprint: fp))
         }
-        return Plan(projectPath: root, files: plans, keysFiles: keysFiles.sorted())
+        return Plan(projectPath: root, files: plans, keysFiles: keysFiles.sorted(),
+                    compatibility: plans.isEmpty ? [] : Compatibility.scan(project: root))
     }
 
     // MARK: - Apply
@@ -202,7 +206,7 @@ public enum Protector {
         return results
     }
 
-    static func realpath(_ path: String) -> String? {
+    public static func realpath(_ path: String) -> String? {
         guard let p = Darwin.realpath(path, nil) else { return nil }
         defer { free(p) }
         return String(cString: p)

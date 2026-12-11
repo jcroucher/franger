@@ -27,6 +27,7 @@ struct HistoryView: View {
                                            description: Text("Each scan is saved, and the next one shows what changed."))
                 } else {
                     summary
+                    if !history.activity.isEmpty { ActivityCard(items: history.activity) }
                     let shown = history.scans.filter { showQuietScans || $0.isBaseline || !$0.events.isEmpty }
                     if shown.isEmpty {
                         Text("No changes between recorded scans.").foregroundStyle(.secondary)
@@ -135,5 +136,31 @@ struct EventRow: View {
             }
         }
         .padding(.vertical, 2)
+    }
+}
+
+/// Uses of protected secrets: runs, protections and refusals. Program names and counts only.
+struct ActivityCard: View {
+    let items: [ActivityItem]
+    @State private var expanded = false
+
+    var body: some View {
+        Card(title: "Secret use", symbol: "key.horizontal") {
+            ForEach(items.prefix(expanded ? 200 : 6)) { a in
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Image(systemName: a.kind == .run ? "play.circle.fill" : a.kind == .protect ? "lock.circle.fill" : "hand.raised.circle.fill")
+                        .foregroundStyle(a.kind == .refused ? Color.red : a.kind == .protect ? .green : .blue).frame(width: 18)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(verbatim: a.detail).fontWeight(.medium).lineLimit(2)
+                        Text(verbatim: (a.project as NSString).abbreviatingWithTildeInPath).font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Text(a.at.formatted(date: .abbreviated, time: .shortened)).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            if items.count > 6 {
+                Button(expanded ? "Show less" : "Show all \(items.count)") { expanded.toggle() }.buttonStyle(.link)
+            }
+        }
     }
 }

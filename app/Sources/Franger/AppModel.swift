@@ -1,5 +1,6 @@
 import AppKit
 import FrangerCore
+import FrangerSecrets
 import Foundation
 import Observation
 
@@ -47,6 +48,13 @@ final class AppModel {
     var selectedFinding: Finding?
     var selectedProjectID: String?
     var history = HistoryState()
+    var heldKeys: [KeyStore.Entry] = [] // projects/files whose keys Franger holds
+
+    /// Key entries store the realpath; discovery paths may differ in spelling (e.g. /tmp vs /private/tmp).
+    func keysHeld(for project: Project) -> [KeyStore.Entry] {
+        let real = Protector.realpath(project.path) ?? project.path
+        return heldKeys.filter { $0.projectPath == real }
+    }
 
     init() {
         roots = UserDefaults.standard.stringArray(forKey: "projectRoots") ?? []
@@ -68,6 +76,7 @@ final class AppModel {
             }.value
             self.result = r
             self.history = h
+            self.heldKeys = await Task.detached { KeyStore.heldEntries() }.value
             self.isScanning = false
         }
     }
@@ -104,6 +113,7 @@ struct HistoryState: Sendable {
     var scans: [HistoryScan] = []
     var trackingSince: Date?
     var lastOutcome: HistoryStore.Outcome?
+    var activity: [ActivityItem] = []
     var error: String?
     var disabled = false
 
@@ -120,6 +130,7 @@ struct HistoryState: Sendable {
             h.lastOutcome = outcome
             h.scans = try store.recentScans()
             h.trackingSince = try store.trackingSince()
+            h.activity = try store.recentActivity()
         } catch {
             h.error = "\(error)"
         }
