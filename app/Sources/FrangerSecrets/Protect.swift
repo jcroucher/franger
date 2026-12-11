@@ -112,8 +112,11 @@ public enum Protector {
                     continue
                 }
                 existing = normal
-                if try store.entry(publicKey: normal) != nil {
+                if let held = try store.entry(publicKey: normal) {
                     source = .franger
+                    if held.projectPath != root || held.fileName != rel {
+                        blockers.append("names the key of \(held.projectPath)/\(held.fileName); each key is only used for its own project and file")
+                    }
                 } else {
                     let keysPath = ((path as NSString).deletingLastPathComponent) + "/.env.keys"
                     if (try? KeysFile.privateKey(matching: normal, in: keysPath)) != nil {

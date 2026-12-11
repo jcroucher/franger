@@ -7,13 +7,16 @@ cd "${0:A:h}/.."
 CONFIG=${1:-release}
 
 swift build -c $CONFIG --product Franger
+swift build -c $CONFIG --product frangerctl
 BIN=$(swift build -c $CONFIG --show-bin-path)/Franger
+CTL=$(swift build -c $CONFIG --show-bin-path)/frangerctl
 
 APP=build/Franger.app
 mkdir -p build
 [[ -d $APP ]] && /bin/rm -r $APP
 mkdir -p $APP/Contents/MacOS $APP/Contents/Resources
 cp $BIN $APP/Contents/MacOS/Franger
+cp $CTL $APP/Contents/MacOS/frangerctl
 [[ -f Resources/AppIcon.icns ]] && cp Resources/AppIcon.icns $APP/Contents/Resources/
 
 VERSION=$(git describe --tags --always 2>/dev/null || echo dev)
@@ -33,10 +36,11 @@ cat > $APP/Contents/Info.plist <<PLIST
   <key>LSMinimumSystemVersion</key><string>15.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
   <key>NSHighResolutionCapable</key><true/>
-  <key>NSHumanReadableCopyright</key><string>Open source. Read-only preview (M1).</string>
+  <key>NSHumanReadableCopyright</key><string>Open source. Preview (M2).</string>
 </dict>
 </plist>
 PLIST
 
+codesign --force --sign - --options runtime --timestamp=none $APP/Contents/MacOS/frangerctl
 codesign --force --sign - --options runtime --timestamp=none $APP
 print "Built $PWD/$APP"

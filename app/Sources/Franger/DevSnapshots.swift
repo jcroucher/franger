@@ -28,6 +28,18 @@ enum DevSnapshots {
             try? await Task.sleep(for: .milliseconds(900))
             capture(to: URL(fileURLWithPath: dir).appendingPathComponent(name + ".png"))
         }
+        if ProcessInfo.processInfo.environment["FRANGER_DATA_DIR"] != nil { // only with a throwaway key store
+            model.section = .projects
+            model.selectedProjectID = projectID
+            try? await Task.sleep(for: .milliseconds(600))
+            NotificationCenter.default.post(name: .init("FrangerShowProtect"), object: nil)
+            try? await Task.sleep(for: .milliseconds(1500))
+            if let sheet = NSApp.windows.first(where: { $0.isSheet && $0.isVisible }) {
+                capture(sheet, to: URL(fileURLWithPath: dir).appendingPathComponent("10-protect.png"))
+                NSApp.mainWindow?.endSheet(sheet)
+                try? await Task.sleep(for: .milliseconds(400))
+            }
+        }
         if let first = model.findings.first {
             model.section = .secrets
             model.selectedFinding = first

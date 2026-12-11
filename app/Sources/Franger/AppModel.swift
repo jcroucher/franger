@@ -88,6 +88,12 @@ final class AppModel {
             .first { FileManager.default.fileExists(atPath: $0) && !roots.contains($0) }
     }
 
+    /// frangerctl inside the app bundle when present, else the name for one on PATH.
+    var frangerctlPath: String {
+        let bundled = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/frangerctl").path
+        return FileManager.default.isExecutableFile(atPath: bundled) ? bundled : "frangerctl"
+    }
+
     func reveal(_ path: String) {
         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
     }

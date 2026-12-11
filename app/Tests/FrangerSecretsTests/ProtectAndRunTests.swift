@@ -124,6 +124,30 @@ struct ProtectAndRunTests {
     }
 }
 
+extension ProtectAndRunTests {
+    /// A planted .env that names another project's public key and carries its ciphertexts must not be decrypted.
+    @Test func keysOnlyOpenForTheirOwnProject() throws {
+        let (store, _) = try setUp(env: "SECRET=victim-value\n")
+        _ = try Protector.apply(try Protector.plan(project: project, store: store), store: store, factor: .secureEnclave(LAContext()))
+        let attacker = base + "/attacker"
+        try fm.createDirectory(atPath: attacker, withIntermediateDirectories: true)
+        try fm.copyItem(atPath: project + "/.env", toPath: attacker + "/.env")
+        #expect(throws: Launcher.LaunchError.self) {
+            try Launcher.prepare(project: attacker, store: store, factor: .secureEnclave(LAContext()), baseEnvironment: [:])
+        }
+        // Renaming the file inside the real project doesn't work either.
+        try fm.copyItem(atPath: project + "/.env", toPath: project + "/.env.other")
+        #expect(throws: Launcher.LaunchError.self) {
+            try Launcher.prepare(project: project, files: [".env.other"], store: store, factor: .secureEnclave(LAContext()), baseEnvironment: [:])
+        }
+        // And protect refuses to adopt it.
+        #expect(!(try Protector.plan(project: attacker, store: store)).blockers.isEmpty)
+        // The real project still works.
+        let ok = try Launcher.prepare(project: project, files: [".env"], store: store, factor: .secureEnclave(LAContext()), baseEnvironment: [:])
+        #expect(ok.environment["SECRET"] == "victim-value")
+    }
+}
+
 extension String {
     var resolvingRealPath: String { Protector.realpath(self) ?? self }
 }

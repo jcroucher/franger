@@ -83,6 +83,7 @@ struct ProjectDetail: View {
     let project: Project
     @Environment(AppModel.self) private var model
     @State private var selectedFile: EnvFile.ID?
+    @State private var showProtect = false
 
     var body: some View {
         let st = ProjectStatus(project)
@@ -99,9 +100,9 @@ struct ProjectDetail: View {
                 }
                 Spacer()
                 Button("Show in Finder") { model.reveal(project.path) }
-                Button("Protect Project…") {}
-                    .disabled(true)
-                    .help("Encryption with Touch ID / YubiKey-protected keys arrives in M2")
+                Button("Protect Project…") { showProtect = true }
+                    .disabled(project.envFiles.isEmpty)
+                    .help("Encrypt this project's env files with keys protected by Touch ID")
             }
 
             CodeScanCard(project: project)
@@ -136,6 +137,8 @@ struct ProjectDetail: View {
         }
         .padding(24)
         .onChange(of: project.id) { selectedFile = nil }
+        .sheet(isPresented: $showProtect) { ProtectSheet(project: project) }
+        .onReceive(NotificationCenter.default.publisher(for: .init("FrangerShowProtect"))) { _ in showProtect = true }
         .onReceive(NotificationCenter.default.publisher(for: .init("FrangerSelectFirstEnvFile"))) { _ in
             selectedFile = project.envFiles.first(where: { $0.kind == .environment && $0.plaintextCount > 0 })?.id ?? project.envFiles.first?.id
         }

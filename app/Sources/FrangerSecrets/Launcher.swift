@@ -19,13 +19,15 @@ public enum Launcher {
     }
 
     public enum LaunchError: Error, CustomStringConvertible {
-        case noFiles, notProtected(String), cannotStart(String, Int32)
+        case noFiles, notProtected(String), cannotStart(String, Int32), keyBelongsElsewhere(file: String, owner: String)
 
         public var description: String {
             switch self {
             case .noFiles: "no env files found; name them with --file"
             case .notProtected(let f): "\(f) has encrypted values but Franger holds no key for it"
             case .cannotStart(let cmd, let err): "cannot start \(cmd): \(String(cString: strerror(err)))"
+            case .keyBelongsElsewhere(let file, let owner):
+                "\(file) names the key of \(owner). Franger only uses a key for the project and file it protects, so nothing was decrypted."
             }
         }
     }
@@ -55,6 +57,12 @@ public enum Launcher {
                     if key == nil {
                         guard let pk = doc.publicKeyEntry.flatMap({ try? Dotenvx.normalisePublicKey($0.value) }),
                               let entry = try store.entry(publicKey: pk) else { throw LaunchError.notProtected(rel) }
+                        // The public key comes from the file, which anyone who can edit the project controls.
+                        // A key is only used for the project and file it was created for, so a planted file
+                        // can't borrow another project's key to have its secrets decrypted here.
+                        guard entry.projectPath == root, entry.fileName == rel else {
+                            throw LaunchError.keyBelongsElsewhere(file: rel, owner: "\(entry.projectPath)/\(entry.fileName)")
+                        }
                         key = try store.unwrap(entry, with: factor)
                     }
                     plain = try Dotenvx.decrypt(value, privateKey: key!)

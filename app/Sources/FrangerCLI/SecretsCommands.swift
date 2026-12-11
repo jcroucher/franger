@@ -175,7 +175,7 @@ func runCommand(_ args: [String]) throws -> Int32 {
     let project = o.project ?? FileManager.default.currentDirectoryPath
     let name = (o.command[0] as NSString).lastPathComponent
     let prepared = try Launcher.prepare(project: project, files: o.files.isEmpty ? nil : o.files, store: store,
-                                        factor: try factor(o, reason: "run \(name) in \((project as NSString).lastPathComponent) with its secrets"))
+                                        factor: try factor(o, reason: "run \(name) with the secrets of \((project as NSString).abbreviatingWithTildeInPath)"))
     var note = "frangerctl: \(prepared.injected.count) variable(s) set (\(prepared.decrypted) decrypted)"
     if !prepared.shadowed.isEmpty { note += "; already set in your environment, so not overridden: \(prepared.shadowed.joined(separator: ", "))" }
     FileHandle.standardError.write(Data((note + "\n").utf8))

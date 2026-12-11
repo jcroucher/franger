@@ -17,7 +17,7 @@ let package = Package(
         // Read-only scanning and audit logic. No UI, no network.
         .target(name: "FrangerCore"),
         // SwiftUI app.
-        .executableTarget(name: "Franger", dependencies: ["FrangerCore"]),
+        .executableTarget(name: "Franger", dependencies: ["FrangerCore", "FrangerSecrets"]),
         // Developer CLI: same core, text output. Useful for testing scans headlessly.
         .executableTarget(name: "FrangerCLI", dependencies: ["FrangerCore", "FrangerSecrets"]),
         // Secrets: Dotenvx-format encryption, key custody (recipients), migration and the scoped launcher.
