@@ -12,9 +12,9 @@ Machine: Apple Silicon, macOS 27.2.1, Touch ID, SIP on, FileVault on. Build: uns
 | Data-protection keychain, no ACL | **Fails** `-34018` | Needs entitlements (`application-identifier` / `keychain-access-groups`), and those need a provisioning profile. |
 | Data-protection keychain + `.biometryCurrentSet` | **Fails** `-34018` | Same cause. |
 | CryptoKit `SecureEnclave.P256.KeyAgreement` key, no ACL | Works | 284-byte opaque blob that the app stores. Restored from the blob and used to wrap and unwrap a 32-byte secret (ECDH → HKDF-SHA256 → AES-GCM). |
-| SE key with `[.privateKeyUsage, .biometryCurrentSet]` | Creation works | Use should require Touch ID. **Pending:** run `auth-spike se-touch` to confirm the prompt and check whether one `LAContext` covers two uses. |
-| Biometric-only `LAContext.evaluatePolicy` | Pending | Run `auth-spike touch`. |
-| CryptoTokenKit tokens | Only `com.apple.setoken` (Secure Enclave) | No YubiKey attached. **Pending:** re-run `status` with a YubiKey that has a PIV key in slot 9d. |
+| SE key with `[.privateKeyUsage, .biometryCurrentSet]` | **Works** | `se-touch`: wrapped a 32-byte secret, then unwrapped it after Touch ID; the secret came back intact. A second unwrap with the same `LAContext` also succeeded. Whether that second use prompted again is not yet recorded. |
+| Biometric-only `LAContext.evaluatePolicy` | **Works** | `touch`: prompt shown, approval succeeded. Cancel path not yet tested. |
+| CryptoTokenKit tokens | Only `com.apple.setoken` (Secure Enclave) | YubiKey (OTP+FIDO+CCID) attached: the CCID reader and Apple's `pivtoken` driver are present, but **no token appears**. Apple's driver only exposes PIV slots that hold a key and a certificate, and this key's PIV slots are empty. Needs provisioning (ykman) before PIV can be tested. |
 
 ## What this means for the design
 
@@ -33,8 +33,8 @@ Machine: Apple Silicon, macOS 27.2.1, Touch ID, SIP on, FileVault on. Build: uns
 
 ## Still to test (needs hardware or a user at the keyboard)
 
-- [ ] `auth-spike touch`: biometric-only prompt, and the cancel path.
-- [ ] `auth-spike se-touch`: SE unwrap needs Touch ID, and whether a reused `LAContext` prompts again (sets the semantics of "per session" grants).
+- [x] `auth-spike touch`: biometric-only prompt works. Cancel path still to test.
+- [x] `auth-spike se-touch`: SE unwrap works after Touch ID. Still to record whether a reused `LAContext` prompts again (sets the semantics of "per session" grants).
 - [ ] YubiKey PIV: `ykman piv keys generate --algorithm ECCP256 9d …` plus a certificate, then `auth-spike status` should list the token key. Then extend the spike to ECDH-unwrap with the PIV key and check the PIN and touch policy prompts.
 - [ ] YubiKey FIDO2: decide between AuthenticationServices security-key assertions (probably need an associated domain for the RP ID; *inferred, verify*) and libfido2 (BSD-2, talks to USB HID directly). Test `hmac-secret` as a hardware-bound key-derivation option.
 - [ ] Repeat `status` from a binary signed with the Apple Development identity and a provisioning profile, to confirm the data-protection keychain works there.
