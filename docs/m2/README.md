@@ -23,6 +23,7 @@ The goal comes from PLAN §9: compatible test projects run without plaintext env
 - The child process never receives `DOTENV_PRIVATE_KEY*`, `DOTENV_KEY` or `FRANGER_*` variables, even if the parent has them.
 - Key store files are 0600 inside a 0700 folder and hold only wrapped keys. Tests check them for the raw key in hex, base64 and raw bytes, and for the recovery code.
 - A wrapped key moved onto another entry fails to unwrap. A wrong recovery code fails.
+- **A key is only used for the project and file it was created for.** The public key in an env file is attacker-editable. Without this rule, a planted `.env` could name another project's key and carry its ciphertexts, and a Touch ID prompt for the wrong project would decrypt them. Both `run` and `protect` refuse such a file. The Touch ID reason names the project path. A project that moves needs re-linking (not built yet).
 
 **Migration**
 - Preview changes nothing.
@@ -46,7 +47,7 @@ The goal comes from PLAN §9: compatible test projects run without plaintext env
 
 ## Not done yet (next stages)
 
-1. **App UI**: a "Protect Project…" preview and apply sheet, and per-project run presets.
+1. **App UI**: the Protect Project… sheet exists (key setup with a one-time recovery code, preview, Encrypt with Touch ID). Still missing: run presets, re-linking moved projects, showing which projects Franger holds keys for.
 2. **Separate broker process.** Decryption currently happens inside `frangerctl`/the app. PLAN §5.3 wants an XPC broker that checks callers' code signatures. That needs signed builds (M5 signing can be pulled forward for this).
 3. **Keychain storage.** Wrapped blobs move into the data-protection keychain under a Franger access group once the app is signed. This changes where they live, not what protects them.
 4. **FIDO2/YubiKey recipient.** This waits for the `fido2-spike enroll/test` results on real hardware, then becomes a third recipient. M3 adds policy: which factor for which project or environment, and combined factors.
