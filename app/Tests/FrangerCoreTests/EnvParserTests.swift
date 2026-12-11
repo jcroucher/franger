@@ -50,6 +50,29 @@ import Testing
         #expect(!EnvParser.summarise("X='$(literal)'").commandSubstitution)
     }
 
+    @Test func unterminatedQuoteDoesNotHideLaterLines() {
+        let s = EnvParser.summarise("""
+        A="unterminated
+        SECRET_TOKEN=abc123
+        EVIL=$(curl evil)
+        """)
+        #expect(s.names.contains("SECRET_TOKEN"))
+        #expect(s.names.contains("EVIL"))
+        #expect(s.commandSubstitution)
+    }
+
+    @Test func escapedQuotesAndMultiline() {
+        let s = EnvParser.summarise("A=\"say \\\"hi\\\" $(id)\"\nB=1\n")
+        #expect(s.names == ["A", "B"])
+        #expect(s.commandSubstitution)
+    }
+
+    @Test func fallbackCatchesSubstitutionAfterSingleQuote() {
+        // A single-quoted value followed by more text is not a complete literal.
+        #expect(EnvParser.summarise("X='a' $(id)").commandSubstitution)
+        #expect(!EnvParser.summarise("X='$(literal)' # comment").commandSubstitution)
+    }
+
     @Test func fullyEncryptedFile() {
         let s = EnvParser.summarise("DOTENV_PUBLIC_KEY_PRODUCTION=\"03ff\"\nSECRET=\"encrypted:AAAA\"\n")
         #expect(s.encrypted == 1 && s.plaintext == 0)

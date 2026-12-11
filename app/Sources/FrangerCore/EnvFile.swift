@@ -99,12 +99,23 @@ public enum EnvParser {
             var value = line[line.index(after: eq)...].trimmingCharacters(in: .whitespaces)
             var singleQuoted = false
             if let q = value.first, q == "\"" || q == "'" || q == "`" {
-                singleQuoted = q == "'"
+                // Quoted value; may span lines. Only treat it as quoted if an unescaped closing quote
+                // exists — an unterminated quote must not swallow (and hide) the rest of the file.
                 var body = String(value.dropFirst())
-                // Multiline quoted values: keep consuming lines until the closing quote.
-                while !body.contains(q) && i < lines.count { body += "\n" + lines[i]; i += 1 }
-                if let close = body.firstIndex(of: q) { body = String(body[..<close]) }
-                value = body
+                var consumed = 0
+                var close = closingQuote(in: body, quote: q)
+                while close == nil && i + consumed < lines.count && consumed < maxQuotedLines {
+                    body += "\n" + lines[i + consumed]
+                    consumed += 1
+                    close = closingQuote(in: body, quote: q)
+                }
+                if let close {
+                    i += consumed
+                    value = String(body[..<close])
+                    singleQuoted = q == "'"
+                } else if let hash = value.range(of: " #") {
+                    value = String(value[..<hash.lowerBound]).trimmingCharacters(in: .whitespaces) // unterminated: this line only
+                }
             } else if let hash = value.range(of: " #") {
                 value = String(value[..<hash.lowerBound]).trimmingCharacters(in: .whitespaces)
             }
@@ -116,7 +127,39 @@ public enum EnvParser {
             s.plaintext += 1
             if looksLikeSecretName(name) { s.likelySecretNames.append(name) }
         }
+        // Fallback independent of the grammar above: any `$(` on a line that isn't a complete
+        // single-quoted assignment is flagged, so a parser differential can't hide it.
+        if !s.commandSubstitution {
+            s.commandSubstitution = lines.contains { raw in
+                let l = raw.trimmingCharacters(in: .whitespaces)
+                guard l.contains("$("), !l.hasPrefix("#") else { return false }
+                return !isCompleteSingleQuotedAssignment(l)
+            }
+        }
         return s
+    }
+
+    static let maxQuotedLines = 200
+
+    /// Index of the first closing `quote` not preceded by a backslash (backslash escapes apply to " and `).
+    static func closingQuote(in body: String, quote: Character) -> String.Index? {
+        var escaped = false
+        var idx = body.startIndex
+        while idx < body.endIndex {
+            let c = body[idx]
+            if escaped { escaped = false } else if c == "\\" && quote != "'" { escaped = true } else if c == quote { return idx }
+            idx = body.index(after: idx)
+        }
+        return nil
+    }
+
+    /// `KEY='…'` (optionally `export`, optional trailing comment) with nothing after the closing quote.
+    static func isCompleteSingleQuotedAssignment(_ line: String) -> Bool {
+        guard let eq = line.firstIndex(of: "=") else { return false }
+        let value = line[line.index(after: eq)...].trimmingCharacters(in: .whitespaces)
+        guard value.first == "'", let close = value.dropFirst().firstIndex(of: "'") else { return false }
+        let rest = value[value.index(after: close)...].trimmingCharacters(in: .whitespaces)
+        return rest.isEmpty || rest.hasPrefix("#")
     }
 }
 

@@ -37,10 +37,11 @@ struct FindingDetail: View {
                 }
                 Spacer()
             }
-            field("Evidence", finding.evidence, mono: true)
-            field("Why it matters", finding.why)
-            field("What to do", finding.recommendation)
-            if let l = finding.limitations { field("Limitations", l) }
+            // Evidence and limitations can contain scanned paths/names: always literal, never Markdown.
+            field("Evidence", finding.evidence, mono: true, trusted: false)
+            field("Why it matters", finding.why, trusted: true)
+            field("What to do", finding.recommendation, trusted: true)
+            if let l = finding.limitations { field("Limitations", l, trusted: false) }
             Text("First seen \(finding.firstSeen.formatted(date: .abbreviated, time: .shortened)) · rule \(finding.rule)")
                 .font(.caption).foregroundStyle(.tertiary)
             HStack {
@@ -56,10 +57,13 @@ struct FindingDetail: View {
 
     var revealPath: String? { finding.path }
 
-    func field(_ label: String, _ text: String, mono: Bool = false) -> some View {
+    /// `trusted` = Franger's own static wording (Markdown allowed for `code`). Anything derived from
+    /// scanned content must pass `trusted: false` so links/formatting in filenames can't render.
+    func field(_ label: String, _ text: String, mono: Bool = false, trusted: Bool) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(label).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
-            Text(.init(text)).font(mono ? .callout.monospaced() : .body).textSelection(.enabled)
+            (trusted ? Text(LocalizedStringKey(text)) : Text(verbatim: text))
+                .font(mono ? .callout.monospaced() : .body).textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
