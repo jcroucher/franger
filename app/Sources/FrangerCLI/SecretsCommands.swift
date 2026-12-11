@@ -160,7 +160,7 @@ func protectCommand(_ args: [String]) throws -> Int32 {
     for r in results { print("  ✓ \(r.relativePath): \(r.encryptedKeys.count) value(s) encrypted · public key \(r.publicKey.prefix(12))…") }
     print("""
 
-        Done. Run the project with: frangerctl run --project \(plan.projectPath) -- <command>
+        Done. Run the project with: frangerctl run --project \(shellQuoted(plan.projectPath)) -- <command>
         Plaintext copies may remain in backups, APFS snapshots and git history. If a file was ever committed
         or shared, rotate the secrets in it.
         """)

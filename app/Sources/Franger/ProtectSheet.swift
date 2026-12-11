@@ -153,7 +153,7 @@ struct ProtectSheet: View {
                 Text(verbatim: "\(r.relativePath): \(r.encryptedKeys.count) value(s) encrypted" + (r.importedFromKeysFile ? " · key imported from .env.keys" : ""))
             }
             Text("Run the project with its secrets:").padding(.top, 6)
-            Text(verbatim: "\(model.frangerctlPath) run --project \(project.path) -- <command>")
+            Text(verbatim: "\(shellQuoted(model.frangerctlPath)) run --project \(shellQuoted(project.path)) -- <command>")
                 .font(.callout.monospaced()).textSelection(.enabled)
                 .padding(10).frame(maxWidth: .infinity, alignment: .leading)
                 .background(.quaternary, in: RoundedRectangle(cornerRadius: 6))

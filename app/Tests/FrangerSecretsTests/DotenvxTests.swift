@@ -68,4 +68,20 @@ struct DotenvxTests {
         s.wipe()
         #expect(s.withBytes { Array($0) } == [0, 0, 0])
     }
+
+    @Test func shellQuotingIsLiteral() throws {
+        #expect(shellQuoted("/Users/me/Projects/app") == "/Users/me/Projects/app")
+        let hostile = ["x$(touch pwned)", "a b", "it's", "x;rm -rf ~", "`id`", "", "ünï"]
+        for name in hostile {
+            // Ask a real shell to echo the quoted value back: it must come back unchanged and run nothing.
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/bin/sh")
+            p.arguments = ["-c", "printf %s " + shellQuoted(name)]
+            p.currentDirectoryURL = FileManager.default.temporaryDirectory
+            let out = Pipe(); p.standardOutput = out
+            try p.run(); p.waitUntilExit()
+            #expect(String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self) == name)
+        }
+        #expect(!FileManager.default.fileExists(atPath: FileManager.default.temporaryDirectory.appendingPathComponent("pwned").path))
+    }
 }

@@ -132,3 +132,10 @@ public enum Launcher {
         return low == 0 ? (status >> 8) & 0xff : 128 + low
     }
 }
+
+/// Single-quotes a value for display in a copy-pasteable shell command. Folder names come from repositories
+/// and can contain `$(…)`, `;` or quotes; quoted like this they are always taken literally by the shell.
+public func shellQuoted(_ s: String) -> String {
+    if !s.isEmpty, s.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "/._-+:@,".contains($0)) }) { return s }
+    return "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
+}
