@@ -118,11 +118,16 @@ func factor(_ o: Options, store: KeyStore, reason: String) throws -> (KeyStore.F
     return (.offering([.secureEnclave(context), .yubiKey(yk)]), yk)
 }
 
+/// The NUL-terminated text in a readpassphrase buffer.
+func cString(_ buf: [CChar]) -> String {
+    String(decoding: buf.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+}
+
 func readPIN() -> String? {
     var buf = [CChar](repeating: 0, count: 128)
     defer { memset_s(&buf, buf.count, 0, buf.count) }
     guard readpassphrase("YubiKey PIN: ", &buf, buf.count, 0) != nil else { return nil }
-    return String(cString: buf)
+    return cString(buf)
 }
 
 /// For the audit trail: which factors approved, never any secret.
@@ -215,7 +220,7 @@ func keysCommand(_ args: [String]) throws -> Int32 {
         var buf = [CChar](repeating: 0, count: 128)
         defer { memset_s(&buf, buf.count, 0, buf.count) }
         guard readpassphrase("New recovery code: ", &buf, buf.count, RPP_ECHO_ON) != nil,
-              let typed = try? RecoveryCode.privateKey(from: String(cString: buf)),
+              let typed = try? RecoveryCode.privateKey(from: cString(buf)),
               typed.publicKey.x963Representation == (try RecoveryCode.privateKey(from: code)).publicKey.x963Representation else {
             print("That didn't match. Nothing was changed; your current recovery code still works.")
             return 1
