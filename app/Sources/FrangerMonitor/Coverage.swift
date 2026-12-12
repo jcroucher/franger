@@ -50,7 +50,8 @@ public enum Coverage {
             out.append(.init(level: .warning, text: "\(h.truncatedPaths) path(s) were too long and arrived cut short."))
         }
         if h.lines > 0 {
-            let missing = [EventKind.clone, .copyfile, .rename].filter { h.byType[$0.rawValue] == nil }
+            // copyfile is rare (it never fired in the M4 live run), so only clone and rename say the subscription is right.
+            let missing = [EventKind.clone, .rename].filter { h.byType[$0.rawValue] == nil }
             if !missing.isEmpty {
                 out.append(.init(level: .warning, text: "No \(missing.map(\.rawValue).joined(separator: "/")) events seen: copies and moves of credential files go unnoticed unless eslogger is started with them."))
             }
@@ -67,6 +68,7 @@ public enum Coverage {
         .init(level: .info, text: "Notification only: eslogger reports opens after they happen and can't block them. Blocking needs Apple's Endpoint Security entitlement (M6)."),
         .init(level: .info, text: "Not visible: Keychain reads through the Keychain API, memory reads, and anything sent over the network."),
         .init(level: .info, text: "A file being opened doesn't prove a secret was taken. Franger reports what it saw, nothing more."),
+        .init(level: .info, text: "Copies made by reading and writing (as `cp` does) have no copy event; Franger reports them as possible copies when a create follows a credential read."),
         .init(level: .info, text: "Runs from your terminal, so its Full Disk Access is the terminal's. A background helper with its own permission needs a signed build (M5)."),
     ]
 }

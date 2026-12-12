@@ -7,7 +7,7 @@ Status: built and tested on synthetic eslogger output. **No live run against rea
 Franger watches which programs open credential files: SSH keys, cloud credentials, Kubernetes/Docker config, package and Git tokens, `.env` and `.env.keys` files, keychain files, browser password and cookie stores, password-manager vaults, Franger's own key store, and the env files Franger protects. It turns those opens into incidents, and records each access with its provenance: the program, its signature, its process ids and the app that launched it.
 
 ```
-sudo /usr/bin/eslogger open exec close create rename unlink clone copyfile --format json | frangerctl monitor --stdin
+sudo /usr/bin/eslogger open exec create rename unlink clone copyfile --format json | frangerctl monitor --stdin
 ```
 
 - **Only Apple's signed `eslogger` runs as root.** `frangerctl monitor` reads its output as you, and refuses to run as root, because files in your data folder must stay yours.
@@ -56,7 +56,7 @@ Repeats are folded in two places:
 
 | | Measured | Budget (test) |
 |---|---|---|
-| Parser + rules + engine, release build | **66,000–68,000 lines/s** (500k synthetic ~1.7 KB lines, half under `~`) | > 50,000/s |
+| Parser + rules + engine, release build | **~141,000 lines/s** (500k synthetic ~1.7 KB lines; most under `~`, opened by a program that also lives under `~`) | > 50,000/s |
 | Same, debug build | ~50,000 lines/s | > 25,000/s |
 | Memory growth over 500k lines | 4–24 MB | < 64 MB |
 
@@ -128,7 +128,28 @@ Your real `~/.ssh` and similar files are monitored too during the run. Accesses 
 - **eslogger is a firehose.** It serialises every open on the Mac. Most of its ~64% CPU goes on events that Franger then discards. Adding `close`, `create` and similar makes this worse. The native ES client (M6) can mute everything but target paths (`es_mute_path` with inverted muting); `RuleSet.isInteresting` is already the predicate it would use.
 - **Notification only.** eslogger can't block. Blocking needs the Endpoint Security entitlement (M6).
 - **Full Disk Access follows the responsible process.** Run from a terminal, the monitor depends on that terminal's permission, and it stops when the terminal does. The production design is a launchd helper (`SMAppService`) with its own FDA grant, which needs a signed build (M5/M6).
-- **Unverified event layouts.** The `close`, `create`, `rename`, `unlink`, `clone` and `copyfile` bodies follow Apple's ES field names and haven't been seen in a live run. Until the live check confirms them, the coverage panel says so.
+- **Unverified event layouts.** Only `copyfile` is still unconfirmed: it was subscribed in the live run but never fired. The others are confirmed (see Live run).
 - **Owner allowlists are minimal.** They cover only apps verified on the development Mac. Other browsers and password managers will show their own store accesses as unexpected until their team IDs are added.
 - **Responsible-process names** come from exec events seen during the run, or from a live `proc_pidpath` lookup. In a replay, or for processes started before the monitor, the name may be missing.
 - **Learning trusts what's already there.** If something malicious runs during the learning week, it becomes part of the baseline. The other incident kinds are not affected by learning.
+
+## Live run (2026-12-12)
+
+`scripts/monitor/live-check.sh`, 45 s on the development Mac, eslogger subscribed to `open exec close create rename unlink clone copyfile`.
+
+- **Events:** about 11,000/s handled, of which `open` 243k and `close` 251k (half the stream), then `create` 604, `unlink` 460, `exec` 379, `rename` 209, `clone` 30. `copyfile` 0. No drops, no parse failures, no unknown shapes, schema 1 / version 11.
+- **Shapes confirmed:** `clone` (ditto copy, with source and target), `rename` (mv, with destination), `create`, `unlink`.
+- **`cp` makes no clone event.** On this macOS it reads the source and creates the target, so the run saw an open of the SSH key and nothing more. The engine now reports a *possible copy* when a create follows the same process's credential read within 2 s.
+- **Too slow, fixed.** The monitor ran at ~95% of a core and fell about 30 s behind: the simulated accesses at 5 s were only seen at the end. Peak memory was 175 MB. Causes:
+  - every path under the home folder, including the process's own executable path, ran all 37 rules, several of which bridged to NSString;
+  - the bridged strings were autoreleased and never drained in the CLI's read loop.
+
+  Fixes:
+  - each rule now has its own byte-prefix gate;
+  - only paths in the event body are scanned;
+  - the read loop drains an autorelease pool per chunk;
+  - `close` is no longer subscribed, which halves the stream for both eslogger and Franger.
+
+  The realistic benchmark went from 43k to 141k lines/s.
+- **eslogger** itself peaked at 83% of a core with `close`. Expect that to roughly halve without it. Only a native ES client (M6) fixes the rest.
+- **Real finding on the Mac:** an ad-hoc-signed "Google Chrome for Testing" (Puppeteer's download, started by an agent terminal) opened the login keychain file. That is expected for a browser, but it is unsigned, so it is reported. `frangerctl monitor exclude` with its accessor silences it.

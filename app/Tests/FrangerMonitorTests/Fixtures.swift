@@ -66,6 +66,12 @@ enum Fixture {
              proc: proc, seq: seq, global: global)
     }
 
+    static func create(_ dir: String, name: String, proc: Proc = Proc(), seq: Int, global: Int,
+                       time: String = "2026-12-11T04:18:53.383008914Z") -> String {
+        line("create", body: #"{"destination_type":1,"destination":{"new_path":{"dir":\#(file(dir)),"filename":"\#(name)","mode":420}}}"#,
+             proc: proc, seq: seq, global: global, time: time)
+    }
+
     static let rules = RuleSet.defaults(home: home, frangerData: "/fixture/franger-data", protectedEnvFiles: ["/fixture/app/.env"])
 
     /// Runs lines through the eslogger provider via a pipe-like file and the engine. Returns both.

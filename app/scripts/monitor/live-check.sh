@@ -18,7 +18,7 @@ export FRANGER_DATA_DIR=$SIM/data
 swift build -c release --product frangerctl >/dev/null
 CTL=$(swift build -c release --show-bin-path)/frangerctl
 
-[[ -d $SIM ]] && /bin/rm -r $SIM
+[[ -d $SIM ]] && /bin/rm -rf $SIM   # -f: the last run left a root-owned pid file
 mkdir -p $SIM/home/.ssh $SIM/home/.aws $SIM/project $SIM/bin $SIM/copies $OUT
 print 'fake key, not real' > $SIM/home/.ssh/id_ed25519
 print '[default]\naws_access_key_id=AKIAFAKEFAKEFAKEFAKE' > $SIM/home/.aws/credentials
@@ -31,7 +31,7 @@ cc -o $SIM/bin/reader $SIM/bin/reader.c
 sudo -v
 print "Monitoring for ${DURATION}s; simulated access starts after 5s..."
 # eslogger runs as root via sudo; frangerctl runs as you. The pid file lets us stop only this eslogger.
-sudo /bin/sh -c "echo \$\$ > $OUT/eslogger.pid; exec /usr/bin/eslogger open exec close create rename unlink clone copyfile --format json" 2>$OUT/eslogger.stderr \
+sudo /bin/sh -c "echo \$\$ > $OUT/eslogger.pid; exec /usr/bin/eslogger open exec create rename unlink clone copyfile --format json" 2>$OUT/eslogger.stderr \
   | $CTL monitor --stdin --sim-home $SIM/home --learning-hours 0 --duration $DURATION >$OUT/monitor.out 2>$OUT/monitor.err &
 PIPE=$!
 
@@ -51,8 +51,8 @@ print "simulating..."
 /bin/cat $SIM/project/.env >/dev/null                          # plain .env read by Apple's cat
 /usr/bin/head -1 $SIM/home/.aws/credentials >/dev/null         # cloud credentials
 $SIM/bin/reader $SIM/home/.ssh/id_ed25519 $SIM/home/.aws/credentials  # unsigned program, two kinds: incidents
-/bin/cp $SIM/home/.ssh/id_ed25519 $SIM/copies/key              # copy (APFS clone)
-/usr/bin/ditto $SIM/home/.aws/credentials $SIM/copies/aws      # copy (copyfile or open+write)
+/bin/cp $SIM/home/.ssh/id_ed25519 $SIM/copies/key              # copy: open + create, no clone event (M4 run)
+/usr/bin/ditto $SIM/home/.aws/credentials $SIM/copies/aws      # copy: clone event (M4 run)
 /bin/mv $SIM/project/.env.keys $SIM/copies/keys.moved          # rename
 /usr/bin/python3 -c "open('$SIM/home/.ssh/id_ed25519').read(); open('$SIM/home/.aws/credentials').read()" 2>/dev/null || true
 print "waiting for the run to finish..."
@@ -71,9 +71,9 @@ check "cat read of .env seen"                  "[dotenv] ${SIM#/private}/project
 check "head read of aws credentials seen"      "com.apple.head"
 check "unsigned reader flagged"                "Unsigned program opened SSH key"
 check "one program, two kinds of credentials"  "One program opened 2 kinds of credentials"
-check "cp clone of ssh key flagged"            "SSH key copied by com.apple.cp"
+check "cp copy of ssh key flagged"             "SSH key possibly copied by com.apple.cp"
 check "mv of .env.keys flagged"                ".env.keys file moved by com.apple.mv"
-check "ditto copy of aws credentials seen"     "ditto"
+check "ditto clone of aws credentials flagged" "Cloud credentials copied by com.apple.ditto"
 grep -q "not-a-real-key" $SIM/data/monitor.sqlite* && print "FAIL  file contents found in the database" || print "PASS  no file contents in the database"
 print "\nDetails: FRANGER_DATA_DIR=$SIM/data $CTL monitor status"
 print "Please paste everything from '== monitor summary ==' down."

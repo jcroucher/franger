@@ -5,8 +5,10 @@ import Foundation
 public enum EventKind: String, Sendable, Codable, CaseIterable {
     case open, exec, close, create, rename, unlink, clone, copyfile
 
-    /// What `eslogger` needs on its command line to cover everything Franger understands.
-    public static var esloggerArguments: [String] { allCases.map(\.rawValue) }
+    /// What `eslogger` is started with. Not `close`: it doubles the firehose (half of all events in the M4 live run)
+    /// and adds little over `open`, whose flags already say whether a file was opened for writing. The parser still
+    /// reads `close` if a capture has it.
+    public static var esloggerArguments: [String] { allCases.filter { $0 != .close }.map(\.rawValue) }
 
     /// Events that duplicate a file (or move it), so a credential file may now exist somewhere unwatched.
     public var isCopyOrMove: Bool { self == .clone || self == .copyfile || self == .rename }

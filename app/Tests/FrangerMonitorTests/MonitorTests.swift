@@ -211,6 +211,25 @@ struct IncidentTests {
         #expect(out.incidents.first(where: { $0.kind == .unattributed })?.process.accessorKey.hasPrefix("binary:/private/tmp/sim/bin/reader") == true)
     }
 
+    /// Live M4 run: `cp` of an SSH key produced open + create, no clone event.
+    @Test func readThenCreateIsAPossibleCopy() throws {
+        let cp = Fixture.Proc(path: "/bin/cp", signingID: "com.apple.cp", pid: 904, responsible: 800)
+        let other = Fixture.Proc(path: "/bin/cp", signingID: "com.apple.cp", pid: 905, responsible: 800)
+        let (_, engine) = try Fixture.run([
+            Fixture.open("\(h)/.ssh/id_ed25519", proc: cp, seq: 1, global: 1, time: "2026-12-11T04:18:53.100000000Z"),
+            Fixture.create("/private/tmp/out", name: "key", proc: cp, seq: 1, global: 2, time: "2026-12-11T04:18:53.200000000Z"),
+            // A different process creating a file, and a create long after a read, are not copies.
+            Fixture.create("/private/tmp/out", name: "other", proc: other, seq: 2, global: 3, time: "2026-12-11T04:18:53.300000000Z"),
+            Fixture.open("\(h)/.aws/credentials", proc: other, seq: 2, global: 4, time: "2026-12-11T04:18:54.000000000Z"),
+            Fixture.create("/private/tmp/out", name: "late", proc: other, seq: 3, global: 5, time: "2026-12-11T04:19:30.000000000Z"),
+        ])
+        let copies = engine.drain().incidents.filter { $0.kind == .copied }
+        #expect(copies.count == 1)
+        #expect(copies.first?.title == "SSH key possibly copied by com.apple.cp")
+        #expect(copies.first?.severity == .high)
+        #expect(copies.first?.detail.contains("/tmp/out/key") == true)
+    }
+
     @Test func frangerStoreAccessByOthers() throws {
         let p = Fixture.Proc(path: "/usr/bin/python3", signingID: "com.apple.python3", pid: 60)
         var trust = TrustPolicy()
@@ -319,12 +338,16 @@ struct ThroughputTests {
         let out = try FileHandle(forWritingTo: URL(fileURLWithPath: path))
         var chunk = ""
         var bytes = 0
+        // Developer tools often run from inside the home folder (node, language servers, agent CLIs).
+        let homeTool = Fixture.Proc(path: "\(Fixture.home)/.local/share/tool/bin/node", signingID: nil, teamID: nil, platform: false, flags: 0x2)
         for i in 1...n {
             let line: String
             if i % 5000 == 0 {
                 line = Fixture.open("\(Fixture.home)/.ssh/id_ed25519", proc: Fixture.Proc(pid: 1000 + i), seq: i, global: i)
-            } else if i % 2 == 0 { // half the noise is under the home folder, where the cheap gate can't help
-                line = Fixture.open("\(Fixture.home)/Projects/app/node_modules/pkg\(i % 977)/index.js", seq: i, global: i)
+            } else if i % 2 == 0 { // half the noise is under the home folder, opened by a program that lives there too
+                line = Fixture.open("\(Fixture.home)/Projects/app/node_modules/pkg\(i % 977)/index.js", proc: homeTool, seq: i, global: i)
+            } else if i % 3 == 0 {
+                line = Fixture.open("\(Fixture.home)/Library/Caches/com.example.app/Cache.db-wal", proc: homeTool, seq: i, global: i)
             } else {
                 line = Fixture.open("/System/Library/Frameworks/Foo.framework/Versions/A/Resources/file\(i % 977).plist", seq: i, global: i)
             }
@@ -350,7 +373,7 @@ struct ThroughputTests {
         #if DEBUG
         #expect(rate > 25_000) // debug builds: ~3x the M0 average
         #else
-        #expect(rate > 50_000) // release (what the app ships): measured ~68k/s on an M-series Mac
+        #expect(rate > 50_000) // release (what the app ships): measured ~141k/s on an M-series Mac with per-rule gates
         #endif
         #expect(growth < 64 * 1_048_576)
     }

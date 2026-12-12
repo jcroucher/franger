@@ -3,45 +3,75 @@ import Foundation
 /// A sensitive-asset rule. Rules carry an explicit priority; every matching rule is recorded and the
 /// highest-priority one sets the category (M0 lesson: `.env` matched `dotenv` before `watch:`).
 public struct AssetRule: Sendable {
+    /// Where a rule can match, checked on raw bytes before its (slower) closure runs. Most of the firehose is
+    /// opens under the home folder, so "anywhere under home" is not a useful gate; each rule names its own folders.
+    public enum Scope: Sendable {
+        case anywhere                 // custom rules: always ask the closure
+        case under([String])          // the path starts with one of these (folders end in "/", files are exact)
+        case name                     // name-based (.env*, .kdbx): any folder
+    }
+
     public let id: String
     public let category: AssetCategory
     public let priority: Int
+    public let scope: Scope
+    let prefixes: [[UInt8]]
     let matches: @Sendable (String) -> Bool
 
-    public init(id: String, category: AssetCategory, priority: Int, matches: @escaping @Sendable (String) -> Bool) {
+    public init(id: String, category: AssetCategory, priority: Int, scope: Scope = .anywhere,
+                matches: @escaping @Sendable (String) -> Bool) {
         self.id = id
         self.category = category
         self.priority = priority
+        self.scope = scope
+        if case .under(let p) = scope { prefixes = p.map { Array($0.utf8) } } else { prefixes = [] }
         self.matches = matches
+    }
+
+    func applies(to path: String, nameGate: Bool) -> Bool {
+        switch scope {
+        case .anywhere: return matches(path)
+        case .name: return nameGate && matches(path)
+        case .under:
+            var hit = false
+            path.utf8.withContiguousStorageIfAvailable { b in
+                hit = prefixes.contains { p in p.count <= b.count && memcmp(b.baseAddress!, p, p.count) == 0 }
+            } ?? { hit = prefixes.contains { path.utf8.starts(with: $0) } }()
+            return hit && matches(path)
+        }
     }
 }
 
 public struct RuleSet: Sendable {
     public private(set) var rules: [AssetRule]
-    /// Fast gate for the firehose: when set, a path can only match if it is under one of these folders or its
-    /// name is a `.env*` / `.kdbx` file. `defaults` sets it; custom rule sets check every rule.
-    let roots: [String]?
 
-    public init(rules: [AssetRule], roots: [String]? = nil) {
+    public init(rules: [AssetRule]) {
         self.rules = rules.sorted { $0.priority > $1.priority }
-        self.roots = roots.map { $0.map { $0.hasSuffix("/") ? $0 : $0 + "/" } }
+    }
+
+    /// The file name starts with ".env" or ends with ".kdbx": the only rules that can match in any folder.
+    static func nameGate(_ path: String) -> Bool {
+        let u = path.utf8
+        guard let slash = u.lastIndex(of: UInt8(ascii: "/")) else { return false }
+        let name = u[u.index(after: slash)...]
+        return name.starts(with: ".env".utf8) || name.reversed().starts(with: "xbdk.".utf8)
     }
 
     /// All matching rules, highest priority first.
-    public func match(_ path: String) -> [AssetRule] { rules.filter { $0.matches(path) } }
+    public func match(_ path: String) -> [AssetRule] {
+        let gate = Self.nameGate(path)
+        return rules.filter { $0.applies(to: path, nameGate: gate) }
+    }
 
+    /// Called for every path in the firehose; must stay cheap for paths no rule can match.
     public func isInteresting(_ path: String) -> Bool {
-        if let roots, !roots.contains(where: { path.hasPrefix($0) }) {
-            guard let slash = path.lastIndex(of: "/") else { return false }
-            let name = path[path.index(after: slash)...]
-            guard name.hasPrefix(".env") || name.hasSuffix(".kdbx") else { return false }
-        }
-        return rules.contains { $0.matches(path) }
+        let gate = Self.nameGate(path)
+        return rules.contains { $0.applies(to: path, nameGate: gate) }
     }
 
     /// Adds another rule set's rules (e.g. the defaults for a simulated home folder in the live check).
     public func merged(with other: RuleSet) -> RuleSet {
-        RuleSet(rules: rules + other.rules, roots: roots.flatMap { r in other.roots.map { r + $0 } })
+        RuleSet(rules: rules + other.rules)
     }
 
     /// Default rules for this user. Paths must be canonical (`/private/tmp/...`), as ES reports them.
@@ -50,61 +80,62 @@ public struct RuleSet: Sendable {
     /// - watched: extra folders to watch (tests and the live check use these).
     public static func defaults(home: String = NSHomeDirectory(), frangerData: String?, protectedEnvFiles: [String] = [],
                                 watched: [String] = []) -> RuleSet {
-        func under(_ dir: String) -> @Sendable (String) -> Bool {
-            let prefix = dir.hasSuffix("/") ? dir : dir + "/"
-            return { $0.hasPrefix(prefix) }
-        }
         let h = home
+        let appSupport = h + "/Library/Application Support/"
+        func rule(_ id: String, _ c: AssetCategory, _ priority: Int, under dir: String) -> AssetRule {
+            AssetRule(id: id, category: c, priority: priority, scope: .under([dir + "/"]), matches: { _ in true })
+        }
+        func exact(_ id: String, _ c: AssetCategory, _ path: String) -> AssetRule {
+            AssetRule(id: id, category: c, priority: 60, scope: .under([path])) { $0 == path }
+        }
         var rules: [AssetRule] = [
-            AssetRule(id: "ssh-key", category: .sshKey, priority: 60) { p in
+            AssetRule(id: "ssh-key", category: .sshKey, priority: 60, scope: .under([h + "/.ssh/"])) { p in
                 guard p.hasPrefix(h + "/.ssh/") else { return false }
                 let name = (p as NSString).lastPathComponent
                 return !["known_hosts", "known_hosts.old", "config", "authorized_keys"].contains(name) && !name.hasSuffix(".pub")
             },
-            AssetRule(id: "aws", category: .cloudCredentials, priority: 60, matches: under(h + "/.aws")),
-            AssetRule(id: "gcloud", category: .cloudCredentials, priority: 60, matches: under(h + "/.config/gcloud")),
-            AssetRule(id: "azure", category: .cloudCredentials, priority: 60, matches: under(h + "/.azure")),
-            AssetRule(id: "kube-config", category: .containerConfig, priority: 60, matches: under(h + "/.kube")),
-            AssetRule(id: "docker-config", category: .containerConfig, priority: 60) { $0 == h + "/.docker/config.json" },
-            AssetRule(id: "gh-cli", category: .packageTokens, priority: 60) { $0 == h + "/.config/gh/hosts.yml" },
-            AssetRule(id: "netrc", category: .packageTokens, priority: 60) { $0 == h + "/.netrc" },
-            AssetRule(id: "npmrc", category: .packageTokens, priority: 60) { $0 == h + "/.npmrc" },
-            AssetRule(id: "gem-credentials", category: .packageTokens, priority: 60) { $0 == h + "/.gem/credentials" },
-            AssetRule(id: "git-credentials", category: .packageTokens, priority: 60) { $0 == h + "/.git-credentials" },
-            AssetRule(id: "env-keys", category: .envKeys, priority: 80) { ($0 as NSString).lastPathComponent == ".env.keys" },
-            AssetRule(id: "dotenv", category: .dotenv, priority: 40) { p in
+            rule("aws", .cloudCredentials, 60, under: h + "/.aws"),
+            rule("gcloud", .cloudCredentials, 60, under: h + "/.config/gcloud"),
+            rule("azure", .cloudCredentials, 60, under: h + "/.azure"),
+            rule("kube-config", .containerConfig, 60, under: h + "/.kube"),
+            exact("docker-config", .containerConfig, h + "/.docker/config.json"),
+            exact("gh-cli", .packageTokens, h + "/.config/gh/hosts.yml"),
+            exact("netrc", .packageTokens, h + "/.netrc"),
+            exact("npmrc", .packageTokens, h + "/.npmrc"),
+            exact("gem-credentials", .packageTokens, h + "/.gem/credentials"),
+            exact("git-credentials", .packageTokens, h + "/.git-credentials"),
+            AssetRule(id: "env-keys", category: .envKeys, priority: 80, scope: .name) { ($0 as NSString).lastPathComponent == ".env.keys" },
+            AssetRule(id: "dotenv", category: .dotenv, priority: 40, scope: .name) { p in
                 let name = (p as NSString).lastPathComponent
                 guard name == ".env" || name.hasPrefix(".env.") else { return false }
                 return ![".example", ".sample", ".template", ".dist", ".defaults"].contains { name.hasSuffix($0) } && name != ".env.keys"
             },
-            AssetRule(id: "keychain-file", category: .keychainFile, priority: 50, matches: under(h + "/Library/Keychains")),
-            AssetRule(id: "chromium-secrets", category: .browserSecrets, priority: 50) { p in
+            rule("keychain-file", .keychainFile, 50, under: h + "/Library/Keychains"),
+            AssetRule(id: "chromium-secrets", category: .browserSecrets, priority: 50, scope: .under([appSupport])) { p in
                 (p.contains("/Google/Chrome/") || p.contains("/BraveSoftware/") || p.contains("/Microsoft Edge/")
                     || p.contains("/Arc/User Data/") || p.contains("/Chromium/"))
                     && (p.hasSuffix("/Login Data") || p.hasSuffix("/Cookies") || p.hasSuffix("/Web Data") || p.hasSuffix("/Local State"))
             },
-            AssetRule(id: "firefox-secrets", category: .browserSecrets, priority: 50) { p in
+            AssetRule(id: "firefox-secrets", category: .browserSecrets, priority: 50, scope: .under([appSupport + "Firefox/Profiles/"])) { p in
                 p.contains("/Firefox/Profiles/") && (p.hasSuffix("/logins.json") || p.hasSuffix("/key4.db") || p.hasSuffix("/cookies.sqlite"))
             },
-            AssetRule(id: "safari-cookies", category: .browserSecrets, priority: 50) { $0.hasSuffix("/Cookies/Cookies.binarycookies") },
-            AssetRule(id: "password-manager", category: .passwordManager, priority: 50) { p in
-                p.contains("/Group Containers/2BUA8C4S2C.com.1password") || p.contains("/Application Support/Bitwarden/")
-                    || p.contains("/Application Support/KeePassXC/") || p.hasSuffix(".kdbx")
-            },
+            AssetRule(id: "safari-cookies", category: .browserSecrets, priority: 50, scope: .under([h + "/Library/"])) { $0.hasSuffix("/Cookies/Cookies.binarycookies") },
+            AssetRule(id: "password-manager", category: .passwordManager, priority: 50,
+                      scope: .under([h + "/Library/Group Containers/2BUA8C4S2C.com.1password", appSupport + "Bitwarden/",
+                                     appSupport + "KeePassXC/"])) { _ in true },
+            AssetRule(id: "keepass-db", category: .passwordManager, priority: 50, scope: .name) { $0.hasSuffix(".kdbx") },
         ]
         if let frangerData {
-            rules.append(AssetRule(id: "franger-data", category: .frangerData, priority: 100, matches: under(frangerData)))
+            rules.append(rule("franger-data", .frangerData, 100, under: frangerData.hasSuffix("/") ? String(frangerData.dropLast()) : frangerData))
         }
         let protected = Set(protectedEnvFiles)
         if !protected.isEmpty {
-            rules.append(AssetRule(id: "protected-env", category: .protectedEnv, priority: 90) { protected.contains($0) })
+            rules.append(AssetRule(id: "protected-env", category: .protectedEnv, priority: 90, scope: .under(Array(protected))) { protected.contains($0) })
         }
         for w in watched {
-            rules.append(AssetRule(id: "watch:" + PathDisplay.familiar(w, home: h), category: .watched, priority: 10, matches: under(w)))
+            rules.append(rule("watch:" + PathDisplay.familiar(w, home: h), .watched, 10, under: w.hasSuffix("/") ? String(w.dropLast()) : w))
         }
-        // Everything but the name-based rules (.env*, .kdbx) lives under one of these.
-        let roots = [h] + [frangerData].compactMap { $0 } + watched + protected.map { ($0 as NSString).deletingLastPathComponent }
-        return RuleSet(rules: rules, roots: roots)
+        return RuleSet(rules: rules)
     }
 }
 

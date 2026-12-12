@@ -33,7 +33,9 @@ public struct MonitorHealth: Sendable, Codable, Hashable {
     /// Versions the parser was checked against in a live run (docs/m0/eslogger.md).
     public static let verifiedSchemas: Set<String> = ["schema 1 / version 11"]
     /// Event shapes seen in a live run; the rest are parsed from the ES headers' field names and unverified.
-    public static let verifiedKinds: Set<EventKind> = [.open, .exec]
+    /// M4 live run (2026-12-12): clone (ditto), rename (mv), create and unlink parsed with no unknown shapes.
+    /// copyfile was subscribed but never fired.
+    public static let verifiedKinds: Set<EventKind> = [.open, .exec, .close, .create, .rename, .unlink, .clone]
 
     public var dropped: Int { droppedGlobal + droppedByType.values.reduce(0, +) }
     public var schemaDrift: [String] { schemaVersions.filter { !Self.verifiedSchemas.contains($0) } }
@@ -84,7 +86,7 @@ public final class EsloggerParser {
         health.lines += 1
         health.lastEventAt = Date()
         let bytes = line.bindMemory(to: UInt8.self)
-        guard let type = Self.eventType(bytes) else {
+        guard let (type, eventStart) = Self.eventType(bytes) else {
             health.parseFailures += 1
             return nil
         }
@@ -97,7 +99,9 @@ public final class EsloggerParser {
                 health.parseFailures += 1
                 return nil
             }
-            switch Self.paths(bytes) {
+            // Only the event body's paths decide relevance (the process block's executable path doesn't), so skip
+            // the process block when it comes first, as it does in eslogger's output.
+            switch Self.paths(UnsafeBufferPointer(rebasing: bytes[eventStart...])) {
             // No path at all in an open/close is odd: decode fully, which counts it as an unknown shape.
             case .some(let paths) where !paths.isEmpty && !paths.contains(where: interest): return nil
             default: break // interesting, or escapes we don't decode by hand: fall through to the full parse
@@ -190,7 +194,9 @@ public final class EsloggerParser {
         }
         let time = (obj["time"] as? String).flatMap(Self.date) ?? Date()
         let e = AccessEvent(kind: kind, time: time, process: process, paths: paths, write: write)
-        return kind == .exec || paths.contains(where: { interest($0.path) }) ? e : nil
+        // Creates go to the engine too (they are rare): `cp` copies with read + create + write, no clone event, so
+        // "read a credential file, then create a file" is the only sign of that copy.
+        return kind == .exec || kind == .create || paths.contains(where: { interest($0.path) }) ? e : nil
     }
 
     static func process(_ p: [String: Any]?) -> ProcessIdentity? {
@@ -273,7 +279,8 @@ public final class EsloggerParser {
         return j
     }
 
-    static func eventType(_ b: UnsafeBufferPointer<UInt8>) -> String? {
+    /// The event's type and the offset of its body, from `"event":{"<type>":`.
+    static func eventType(_ b: UnsafeBufferPointer<UInt8>) -> (String, Int)? {
         var from = 0
         while let i = find(eventKey, in: b, from: from) {
             from = i + 1
@@ -284,7 +291,7 @@ public final class EsloggerParser {
             guard start < b.count, let q = memchr(b.baseAddress! + start, Int32(UInt8(ascii: "\"")), b.count - start) else { return nil }
             let end = b.baseAddress!.distance(to: q.assumingMemoryBound(to: UInt8.self))
             guard end > start, end - start < 40 else { return nil }
-            return String(decoding: UnsafeBufferPointer(rebasing: b[start..<end]), as: UTF8.self)
+            return (String(decoding: UnsafeBufferPointer(rebasing: b[start..<end]), as: UTF8.self), end)
         }
         return nil
     }
@@ -367,7 +374,7 @@ public final class EsloggerProvider: EventProvider {
             let n = read.withUnsafeMutableBytes { Darwin.read(fd, $0.baseAddress, chunk) }
             if n < 0 && errno == EINTR { continue }
             if n <= 0 { break }
-            read.withUnsafeBufferPointer { r in
+            autoreleasepool { read.withUnsafeBufferPointer { r in
                 let base = r.baseAddress!
                 var start = 0
                 while start < n, let nl = memchr(base + start, 0x0A, n - start) {
@@ -391,7 +398,7 @@ public final class EsloggerProvider: EventProvider {
                         skipping = true
                     }
                 }
-            }
+            } } // Foundation bridging inside the parser autoreleases; drain per chunk so memory stays flat
         }
         if !buffer.isEmpty && !skipping { buffer.withUnsafeBytes { emit($0, handle) } }
     }

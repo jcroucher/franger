@@ -9,6 +9,7 @@ public final class MonitorEngine {
         public var correlationWindow: TimeInterval = 120   // multi-category: accesses this close together
         public var dedupeWindow: TimeInterval = 600         // fold repeats of the same incident
         public var repeatWindow: TimeInterval = 5           // same process, same file, same kind: record once
+        public var copyWindow: TimeInterval = 2             // read a credential file, then create a file: possible copy
         public var learningPeriod: TimeInterval = 7 * 86_400 // baseline learning before "new accessor" alerts
         public var liveProcessLookup = false                // resolve "launched from" via proc_pidpath (live only)
         public var maxGroups = 2048
@@ -36,6 +37,7 @@ public final class MonitorEngine {
     var groupReported: [String: Int] = [:] // "pid:N" / "parent:N" → kinds already reported
     var unattributedPids: Set<Int> = []
     var recent: [String: Date] = [:]
+    var lastRead: [Int: SensitiveAccess] = [:] // pid → its latest unexpected read of a credential file
     var pending: [SensitiveAccess] = []
     var pendingIncidents: [(Incident, String)] = []
     var pendingBaseline: Set<String> = []
@@ -84,7 +86,10 @@ public final class MonitorEngine {
             matched = rules.match(destination)
             subject = destination
         }
-        guard let top = matched.first else { return }
+        guard let top = matched.first else {
+            if e.kind == .create { possibleCopy(e, to: primary.path) }
+            return
+        }
 
         let key = "\(e.process.pid)|\(e.kind.rawValue)|\(subject)"
         if let last = recent[key], e.time.timeIntervalSince(last) < config.repeatWindow, e.time >= last {
@@ -104,6 +109,32 @@ public final class MonitorEngine {
         pending.append(access)
         correlate(access)
         learn(access)
+        if e.kind == .open, !e.write, !t.isExpected, top.category.isCredentialStore || top.category == .dotenv {
+            lastRead[e.process.pid] = access
+            if lastRead.count > config.maxGroups { lastRead = lastRead.filter { e.time.timeIntervalSince($0.value.time) < config.copyWindow } }
+        }
+    }
+
+    /// `cp` (and most copy code) reads the source and creates the target with no clone or copyfile event. A create
+    /// right after the same process read a credential file is reported as a possible copy.
+    func possibleCopy(_ e: AccessEvent, to destination: String) {
+        guard let read = lastRead[e.process.pid] else { return }
+        let gap = e.time.timeIntervalSince(read.time)
+        guard gap >= 0, gap < config.copyWindow else { return }
+        lastRead[e.process.pid] = nil
+        guard !excluded(e.process.accessorKey, read.category, at: e.time) else { return }
+        var a = read
+        a.time = e.time
+        a.kind = .create
+        a.destination = destination
+        a.write = true
+        stats.sensitive += 1
+        accesses.append(a)
+        pending.append(a)
+        let who = e.process.signingID ?? e.process.displayName
+        raise(.copied, read.category == .dotenv ? .medium : .high, "\(read.category.label) possibly copied by \(who)",
+              "\(who) read \(PathDisplay.familiar(read.path)) and created \(PathDisplay.familiar(destination)) straight after, which is "
+                + "what a copy looks like. Franger can't see the data itself, only the order of events.", a)
     }
 
     func responsiblePath(_ p: ProcessIdentity) -> String? {
