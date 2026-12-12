@@ -1,5 +1,6 @@
 import AppKit
 import FrangerMonitor
+import FrangerSecrets
 import Observation
 import SwiftUI
 
@@ -255,7 +256,7 @@ struct IncidentRow: View {
                     if let r = incident.responsiblePath { row("Launched from", r) }
                     row("Files", incident.paths.map { PathDisplay.familiar($0) }.joined(separator: "\n"))
                     row("First seen", incident.firstSeen.formatted(date: .abbreviated, time: .standard))
-                    row("Exclude with", "frangerctl monitor exclude '\(incident.accessorKey)' --days 30")
+                    row("Exclude with", "frangerctl monitor exclude \(shellQuoted(incident.accessorKey)) --days 30")
                 }
                 .font(.callout)
                 .padding(.top, 4)

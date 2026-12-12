@@ -261,7 +261,7 @@ func monitorStatus() throws -> Int32 {
         print("  [\(i.severity.label)] \(i.title) ×\(i.count) (last \(i.lastSeen.formatted()))")
         print("      \(i.detail)")
         print("      \(p.executablePath) · \(p.signingID ?? "no signing ID") · \(p.teamID.map { "team \($0)" } ?? (p.platformBinary ? "Apple" : "unsigned/ad-hoc")) · pid \(p.pid)"
-              + (i.responsiblePath.map { " · launched from \($0)" } ?? "") + "\n      accessor: \(i.accessorKey)")
+              + (i.responsiblePath.map { " · launched from \($0)" } ?? "") + "\n      accessor (pass to exclude as is): \(shellQuoted(i.accessorKey))")
     }
     return 0
 }
