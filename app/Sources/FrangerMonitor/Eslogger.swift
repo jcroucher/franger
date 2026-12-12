@@ -31,7 +31,10 @@ public struct MonitorHealth: Sendable, Codable, Hashable {
     public init() {}
 
     /// Versions the parser was checked against in a live run (docs/m0/eslogger.md).
-    public static let verifiedSchemas: Set<String> = ["schema 1 / version 11"]
+    public static let verifiedSchemas: Set<String> = ["schema 1 / version 11", "franger-es 1"]
+    /// `provider` value for Franger's own Endpoint Security client.
+    public static let nativeProvider = "endpoint-security"
+    public var isNative: Bool { provider == Self.nativeProvider }
     /// Event shapes seen in a live run; the rest are parsed from the ES headers' field names and unverified.
     /// M4 live run (2026-12-12): clone (ditto), rename (mv), create and unlink parsed with no unknown shapes.
     /// copyfile was subscribed but never fired.
@@ -340,6 +343,12 @@ public final class EsloggerParser {
 public protocol EventProvider: AnyObject {
     var name: String { get }
     var health: MonitorHealth { get }
+    /// The lock held while each event is parsed and handled (see `EsloggerProvider.init`).
+    var lock: NSLock? { get }
+    /// Marks the health as current (called by the session's timer, under the lock).
+    func touch()
+    /// Records that the stream ended, with an error if it never worked.
+    func markEnded(error: String?)
     /// Reads until the source ends. `handle` runs on the calling thread, for relevant events only.
     func run(_ handle: (AccessEvent) -> Void)
 }
@@ -363,6 +372,8 @@ public final class EsloggerProvider: EventProvider {
     }
 
     public var health: MonitorHealth { parser.health }
+    public func touch() { parser.touch() }
+    public func markEnded(error: String?) { parser.markEnded(error: error) }
 
     public func run(_ handle: (AccessEvent) -> Void) {
         let chunk = 1 << 16

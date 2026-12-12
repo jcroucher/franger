@@ -7,6 +7,7 @@ let package = Package(
     products: [
         .executable(name: "Franger", targets: ["Franger"]),
         .executable(name: "frangerctl", targets: ["FrangerCLI"]),
+        .executable(name: "franger-es", targets: ["FrangerESHost"]),
     ],
     dependencies: [
         // secp256k1 for the Dotenvx file format (CryptoKit has no secp256k1). MIT; wraps bitcoin-core/secp256k1.
@@ -28,6 +29,11 @@ let package = Package(
         .target(name: "FrangerFIDO2", dependencies: ["CFido2", "FrangerSecrets"]),
         // Credential-access monitoring: eslogger provider, asset rules, correlation, baseline. No privileges of its own.
         .target(name: "FrangerMonitor"),
+        // Native Endpoint Security client (PLAN §7.1): full mode (Apple's entitlement) and developer mode (SIP off).
+        .target(name: "FrangerES", dependencies: ["FrangerMonitor"],
+                linkerSettings: [.linkedLibrary("EndpointSecurity")]),
+        // franger-es: runs the client as root and streams pre-filtered events to `frangerctl monitor --native-stdin`.
+        .executableTarget(name: "FrangerESHost", dependencies: ["FrangerES", "FrangerMonitor"]),
         // Secrets: Dotenvx-format encryption, key custody (recipients), migration and the scoped launcher.
         .target(name: "FrangerSecrets", dependencies: [.product(name: "P256K", package: "swift-secp256k1")]),
         .testTarget(name: "FrangerCoreTests", dependencies: ["FrangerCore"]),

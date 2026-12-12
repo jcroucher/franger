@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Developer mode only (docs/run-modes.md). Claims the Endpoint Security entitlement without Apple's provisioning
+     profile, which macOS accepts only with System Integrity Protection off. With SIP on, macOS kills the binary at
+     launch. The signed release gets this entitlement from Apple's profile instead (M5). -->
+<plist version="1.0">
+<dict>
+  <key>com.apple.developer.endpoint-security.client</key><true/>
+</dict>
+</plist>

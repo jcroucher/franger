@@ -1,4 +1,5 @@
 import AppKit
+import FrangerCore
 import FrangerMonitor
 import FrangerSecrets
 import Observation
@@ -46,9 +47,24 @@ struct MonitorSnapshot: Sendable {
 @MainActor @Observable
 final class MonitorModel {
     var snapshot = MonitorSnapshot()
+    /// System Integrity Protection, checked once at launch (changing it needs a restart anyway).
+    var sipEnabled: Bool?
     private var polling: Task<Void, Never>?
 
+    /// Which of the three run modes is in effect right now (PLAN §7.1).
+    var runMode: RunMode { RunMode.evaluate(health: snapshot.health, sipEnabled: sipEnabled) }
+
+    /// Whether Franger's native client can run here: the signed release carries Apple's profile; a build from
+    /// source needs SIP off (and `build-app.sh --developer-mode`).
+    var nativeClientPossible: Bool {
+        Bundle.main.url(forResource: "embedded", withExtension: "provisionprofile") != nil || sipEnabled == false
+    }
+
     init() {
+        Task { [weak self] in
+            let sip = await Task.detached { SystemAudit.sipEnabled() }.value
+            self?.sipEnabled = sip
+        }
         polling = Task { [weak self] in
             while !Task.isCancelled {
                 let s = await Task.detached { MonitorSnapshot.load() }.value
@@ -63,6 +79,10 @@ struct LiveMonitorView: View {
     /// In the playground (sandbox) the monitor must write where this window reads, so the command carries the folder.
     var monitorCommand: String {
         let env = AppModel.sandboxDirectory.map { "FRANGER_DATA_DIR=\(shellQuoted($0)) " } ?? ""
+        if model.monitor.nativeClientPossible {
+            let es = (model.frangerctlPath as NSString).deletingLastPathComponent + "/franger-es"
+            return env + Coverage.nativeCommand(frangerctl: env + shellQuotedPath(model.frangerctlPath), frangerES: shellQuotedPath(es))
+        }
         return Coverage.command(frangerctl: env + shellQuotedPath(model.frangerctlPath))
     }
 
@@ -125,9 +145,12 @@ struct LiveMonitorView: View {
                         .font(.callout).foregroundStyle(.secondary)
                 }
             }
+            ModeLine(mode: model.monitor.runMode)
             if !snap.isRunning {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Start it from a terminal app that has Full Disk Access (System Settings › Privacy & Security). Only Apple's eslogger runs with sudo; Franger runs as you.")
+                    Text(model.monitor.nativeClientPossible
+                         ? "Start it from a terminal app that has Full Disk Access (System Settings › Privacy & Security). Franger's own Endpoint Security client runs with sudo and does nothing but report events; the database stays yours."
+                         : "Start it from a terminal app that has Full Disk Access (System Settings › Privacy & Security). Only Apple's eslogger runs with sudo; Franger runs as you.")
                         .font(.callout)
                     HStack(alignment: .top) {
                         Text(verbatim: monitorCommand)

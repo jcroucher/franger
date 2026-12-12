@@ -3,7 +3,7 @@
 **What it is:** a local-first macOS security app for developers. It finds exposed credentials, protects them with Touch ID and YubiKey, audits the Mac and watches for credential theft.
 **Audience:** developers and technical professionals.
 **Principles:** local-first, secure by default, minimal setup, honest about coverage, transparent dependencies.
-**Status (12 Dec 2026):** M0–M4 are built and tested, in a local repository only. The Endpoint Security entitlement request is ready (`docs/entitlement-request.md`). Next: M4.5 (infostealer defence that needs no entitlement) and M5 (signed release).
+**Status (12 Dec 2026):** M0–M4 are built and tested, in a local repository only. The Endpoint Security entitlement was requested on 12 Dec 2026 (`docs/entitlement-request.md`). Development assumes it will be granted, and everything keeps working without it (§7.1). Next: M4.5 (infostealer defence that needs no entitlement), M5 (signed release), and the native client (M6, started).
 
 ## 1. Vision
 
@@ -47,7 +47,7 @@ It complements antivirus (e.g. Intego); it is not one. It favours carefully chos
 - **Untrusted input:** paths, file names, process arguments, scanner output and repository contents are untrusted. Never run commands found in scanned content. Never run `git` or project scripts in a project being scanned.
 - **No secret values anywhere they could leak:** not in logs, the database, crash reports, exports, command arguments or routine UI. Store redacted evidence only. Where deduplication needs a fingerprint, use a locally keyed HMAC, never a plain hash.
 - **Honest coverage:** a file-open event doesn't prove a secret was read or stolen. Unknown is never shown as safe. Every page states what it doesn't cover.
-- **Read-only by default:** changes (encrypting, fixing settings) need explicit review and approval under the user's policy. Never weaken a macOS protection to make a feature work.
+- **Read-only by default:** changes (encrypting, fixing settings) need explicit review and approval under the user's policy. Franger never weakens a macOS protection itself. Developer mode (§7.1) asks the user to turn SIP off knowingly, says plainly what that costs, and the System Audit keeps reporting it.
 - **Least privilege:** the UI never runs as root; privileged parts are small and separate (§7). Features that don't need root or Full Disk Access don't ask for them.
 - **No runtime downloads:** nothing is downloaded, updated or installed on the user's Mac except by a new Franger release (§8).
 
@@ -225,10 +225,26 @@ flowchart TD
 | Franger.app | user | nothing secret | UI, setup, findings |
 | `frangerctl` | user | nothing at rest | the same policies as the app, via the broker (direct today) |
 | Session agent / broker (M5) | user, in the login session | keys, briefly | prompts, key release, launcher, mounting and unmounting vaults |
-| ES system extension (M6) | root | no keys, no UI | monitoring, stealer rules, the gatekeeper for protected files and credential stores; its policy lists are writable only by itself |
+| Native ES client (`franger-es`; system extension in full mode) | root | no keys, no UI | monitoring, stealer rules, the gatekeeper for protected files and credential stores; its policy lists are writable only by itself. Notification client built (M6, started) |
 | Scanners | user, constrained | no keys | bundled binaries run without a shell, with explicit arguments, environment and limits |
 
 Swift throughout; another language only where a component or a measured need requires it. Parts talk over mutually authenticated XPC with narrow message types. Storage is SQLite with owner-only permissions.
+
+### 7.1 Run modes
+
+Franger must work for three groups: users of the signed release once Apple grants the entitlement, people building from source who want everything, and anyone who wants nothing to set up. The mode is decided by what is actually running, shown in the app (Settings), and explained per feature. Setup steps: `docs/run-modes.md`.
+
+| Mode | How macOS allows it | Monitoring | Blocking (§5.5, §5.3) | Everything else |
+|---|---|---|---|---|
+| **Full** | CCFuse-signed release; Apple's ES entitlement via a provisioning profile; SIP on | Native client, in the background (system extension) | Yes | Yes |
+| **Developer** | Built from source with `build-app.sh --developer-mode`, which claims the entitlement without a profile. macOS accepts that only with **SIP off** (with SIP on, it kills the binary at launch, as checked on 12 Dec 2026). Test Macs and VMs only. | Native client (`franger-es`), started from Terminal; a launch daemon later | Yes | Yes |
+| **Reduced** | Nothing special | Apple's `eslogger`, started from Terminal with sudo | No: warns after the fact. Protected files are encrypted while locked, but readable by any app while unlocked | Yes |
+
+**One native client for both native modes:** `FrangerES` (the client) and `franger-es` (its host) are the same code; only packaging differs (a system extension in full mode, a root process or launch daemon in developer mode). It runs as root, holds no keys and has no UI. It pre-filters events with Franger's rules and streams them to the user-side monitor (`frangerctl monitor --native-stdin`), which keeps the database, as with eslogger. AUTH decisions (M6–M8) are made in the client itself, from policy lists only it can write.
+
+**Detection:** a running, fresh native client with SIP on means full mode; with SIP off, developer mode; anything else is reduced mode. `franger-es probe` explains why the native client can't run on a given Mac (not root, no Full Disk Access, not entitled).
+
+**Rules:** features never silently degrade. Every page that depends on the mode says what it does in the current one. Nothing claims blocking in reduced mode.
 
 ## 8. Components and supply chain
 
@@ -304,7 +320,7 @@ Explain each macOS permission at the moment it's needed.
 | M4 — monitoring | eslogger provider, asset rules, correlation, baseline, Live Monitor | Simulated access detected with provenance; resource limits met | Done; live run passed (`docs/m4`) |
 | M4.5 — infostealer defence, no entitlement | Credential inventory, safe installs, stealer rules as alerts, incident mode, the M4.5 audit areas (§5.4) | A simulated npm stealer finds nothing in a safe install; each behaviour is alerted; incident mode lists the right actions | Next |
 | M5 — release hardening | Developer ID signing and notarisation, broker and session agent, libraries built from source, licence notices, updates, security review | Signed, notarised release; independent review of privileged boundaries | Next, in parallel |
-| M6 — native Endpoint Security | System extension replacing eslogger; stealer rules become blocking | Stable native monitoring; tested blocking and safe failure | Needs the entitlement |
+| M6 — native Endpoint Security | Native client in all three modes' terms (§7.1): notifications first, then AUTH; system-extension packaging; stealer rules become blocking | Stable native monitoring in full and developer mode; tested blocking and safe failure; reduced mode unchanged | Started: notification client, `franger-es`, mode detection and UI built. Developer mode to be verified in a SIP-off VM; full mode needs the entitlement |
 | M7 — protected files | Vaults, file and folder modes, gatekeeper, protected-items list, Finder action | Real apps run unchanged on protected data; unapproved access denied and reported; lock, restore and crash recovery tested | After M6 |
 | M8 — credential firewall | Gatekeeper presets for browser, Keychain, SSH and cloud stores | A simulated stealer is denied every preset store, without breaking normal browser, SSH or CLI use | After M7 |
 | Later | Network correlation, Git history scanning, app and certificate audit, AI-agent audit | — | — |
@@ -349,7 +365,8 @@ No public release before M5. Nothing is advertised as YubiKey-protected beyond w
 - the Dotenvx format, implemented natively rather than using its CLI;
 - YubiKey via FIDO2 hmac-secret rather than PIV;
 - hardware-bound key wrapping rather than approval-only;
-- the ES entitlement is requested through the CCFuse team;
+- the ES entitlement was requested through the CCFuse team on 12 Dec 2026;
+- three run modes (full, developer, reduced) sharing one native client (§7.1);
 - components bundled at build time, never downloaded at runtime.
 
 ## 13. References

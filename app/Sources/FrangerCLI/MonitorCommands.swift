@@ -3,6 +3,7 @@ import FrangerMonitor
 import FrangerSecrets
 
 // frangerctl monitor --stdin [options]        read eslogger JSON from stdin (pipe from `sudo /usr/bin/eslogger ...`)
+// frangerctl monitor --native-stdin [options] read Franger's native client from stdin (pipe from `sudo franger-es stream ...`)
 // frangerctl monitor replay FILE [options]    the same, from a saved eslogger capture
 //     --watch DIR          also watch a folder (repeatable)
 //     --sim-home DIR       also apply the home-folder rules to DIR (live check with synthetic files)
@@ -11,13 +12,13 @@ import FrangerSecrets
 //     --quiet              print incidents only
 // frangerctl monitor status                   health, coverage gaps, recent incidents
 // frangerctl monitor exclude ACCESSOR [--category C] [--days N] [--note TEXT]
-// frangerctl monitor command                  print the eslogger pipeline to run
+// frangerctl monitor command [--native]       print the pipeline to run (eslogger, or franger-es)
 //
 // The monitor runs as you. Only eslogger needs sudo; frangerctl refuses to run as root.
 
 let monitorUsage = """
-      frangerctl monitor --stdin | replay FILE [--watch DIR]... [--sim-home DIR] [--learning-hours N] [--duration SECS] [--quiet]
-      frangerctl monitor status | command | exclude ACCESSOR [--category C] [--days N] [--note TEXT]
+      frangerctl monitor --stdin | --native-stdin | replay FILE [--watch DIR]... [--sim-home DIR] [--learning-hours N] [--duration SECS] [--quiet]
+      frangerctl monitor status | command [--native] | exclude ACCESSOR [--category C] [--days N] [--note TEXT]
     """
 
 func runMonitorCommand(_ args: [String]) -> Int32? {
@@ -26,6 +27,7 @@ func runMonitorCommand(_ args: [String]) -> Int32? {
     do {
         switch a.first {
         case "--stdin": try monitorRun(input: nil, options: Array(a.dropFirst()))
+        case "--native-stdin": try monitorRun(input: nil, native: true, options: Array(a.dropFirst()))
         case "replay":
             a.removeFirst()
             guard let file = a.first else { throw CLIError("replay needs a file") }
@@ -33,7 +35,9 @@ func runMonitorCommand(_ args: [String]) -> Int32? {
         case "status": return try monitorStatus()
         case "exclude": return try monitorExclude(Array(a.dropFirst()))
         case "command":
-            print(Coverage.command(frangerctl: frangerctlInvocation()))
+            print(a.dropFirst().first == "--native"
+                  ? Coverage.nativeCommand(frangerctl: frangerctlInvocation(), frangerES: frangerESInvocation())
+                  : Coverage.command(frangerctl: frangerctlInvocation()))
             return 0
         default:
             print("usage:\n" + monitorUsage)
@@ -42,6 +46,13 @@ func runMonitorCommand(_ args: [String]) -> Int32? {
     } catch {
         return fail("\(error)")
     }
+}
+
+/// franger-es next to this frangerctl (inside Franger.app, or the build folder), else the bare name.
+func frangerESInvocation() -> String {
+    let me = PathDisplay.canonical(CommandLine.arguments[0])
+    let sibling = (me as NSString).deletingLastPathComponent + "/franger-es"
+    return me.hasPrefix("/") && FileManager.default.isExecutableFile(atPath: sibling) ? shellQuoted(sibling) : "franger-es"
 }
 
 func frangerctlInvocation() -> String {
@@ -98,7 +109,7 @@ func monitorTrust() -> TrustPolicy {
 }
 
 /// Live (stdin) or replay.
-func monitorRun(input: String?, options: [String]) throws -> Never {
+func monitorRun(input: String?, native: Bool = false, options: [String]) throws -> Never {
     let o = try MonitorOptions(options)
     let store = try MonitorStore()
     let rules = monitorRules(o)
@@ -114,12 +125,15 @@ func monitorRun(input: String?, options: [String]) throws -> Never {
     } else {
         fd = STDIN_FILENO
         if isatty(fd) != 0 {
-            throw CLIError("pipe eslogger into this, e.g.\n  \(Coverage.command(frangerctl: frangerctlInvocation()))")
+            let example = native ? Coverage.nativeCommand(frangerctl: frangerctlInvocation(), frangerES: frangerESInvocation())
+                                 : Coverage.command(frangerctl: frangerctlInvocation())
+            throw CLIError("pipe \(native ? "franger-es" : "eslogger") into this, e.g.\n  \(example)")
         }
     }
-    let session = MonitorSession(options: o, live: input == nil, store: store, engine: engine,
-                                 provider: EsloggerProvider(fileDescriptor: fd, interest: rules.isInteresting, lock: NSLock(),
-                                                            label: input == nil ? "eslogger" : "replay"))
+    let provider: EventProvider = native
+        ? NativeStreamProvider(fileDescriptor: fd, interest: rules.isInteresting, lock: NSLock())
+        : EsloggerProvider(fileDescriptor: fd, interest: rules.isInteresting, lock: NSLock(), label: input == nil ? "eslogger" : "replay")
+    let session = MonitorSession(options: o, live: input == nil, store: store, engine: engine, provider: provider)
     FileHandle.standardError.write(Data(("Franger monitor: \(rules.rules.count) rules, data in \(PathDisplay.familiar(MonitorStore.defaultDirectory))"
         + (engine.isLearning ? ", learning the baseline" : "") + ". Values and command lines are never recorded.\n").utf8))
     session.start()
@@ -131,14 +145,14 @@ final class MonitorSession: @unchecked Sendable {
     let live: Bool
     let store: MonitorStore
     let engine: MonitorEngine
-    let provider: EsloggerProvider
+    let provider: EventProvider
     let lock: NSLock
     let started = Date()
     var lastReport = Date()
     var sources: [DispatchSourceSignal] = []
     var timer: DispatchSourceTimer?
 
-    init(options: MonitorOptions, live: Bool, store: MonitorStore, engine: MonitorEngine, provider: EsloggerProvider) {
+    init(options: MonitorOptions, live: Bool, store: MonitorStore, engine: MonitorEngine, provider: EventProvider) {
         o = options
         self.live = live
         self.store = store
@@ -163,7 +177,7 @@ final class MonitorSession: @unchecked Sendable {
         timer = t
         Thread {
             self.provider.run(self.engine.handle)
-            DispatchQueue.main.async { self.finish(self.live ? "eslogger stream ended" : nil) }
+            DispatchQueue.main.async { self.finish(self.live ? "\(self.provider.name) stream ended" : nil) }
         }.start()
         dispatchMain()
     }
@@ -180,7 +194,7 @@ final class MonitorSession: @unchecked Sendable {
     func tick() {
         lock.lock()
         emitOutput()
-        provider.parser.touch()
+        provider.touch()
         do { try engine.flush(health: provider.health) } catch {
             FileHandle.standardError.write(Data("frangerctl: could not save: \(error)\n".utf8))
         }
@@ -198,9 +212,9 @@ final class MonitorSession: @unchecked Sendable {
         lock.lock()
         emitOutput()
         if provider.health.lines == 0 && live {
-            provider.parser.markEnded(error: "eslogger produced no events (it needs sudo, and the terminal needs Full Disk Access)")
+            provider.markEnded(error: "\(provider.name) produced no events (it needs sudo, and the terminal needs Full Disk Access)")
         } else {
-            provider.parser.markEnded()
+            provider.markEnded(error: nil)
         }
         try? engine.flush(health: provider.health)
         try? store.prune()

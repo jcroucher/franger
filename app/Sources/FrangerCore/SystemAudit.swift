@@ -22,6 +22,15 @@ public enum SystemAudit {
          securityUpdates(), macOSUpdates()]
     }
 
+    /// SIP on (true), off (false) or unknown (nil). Run modes depend on it (PLAN §7.1).
+    public static func sipEnabled() -> Bool? {
+        switch sip().status {
+        case .pass: true
+        case .fail: false
+        default: nil
+        }
+    }
+
     static func sip() -> AuditCheck {
         let r = Subprocess.run("/usr/bin/csrutil", ["status"])
         let s: CheckStatus = r.stdout.contains("status: enabled") ? .pass

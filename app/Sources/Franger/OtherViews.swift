@@ -257,6 +257,7 @@ struct SettingsView: View {
                     Button("Add Folder…") { picking = true }
                         .buttonStyle(PillButtonStyle(colors: Section.projects.colors, compact: true))
                 }
+                RunModeCard()
                 Card(title: "Privacy", symbol: "hand.raised") {
                     Label("Everything stays on this Mac. Franger makes no network connections.", systemImage: "wifi.slash")
                     Label("Secret values are never displayed, logged or stored — only names, locations and counts.", systemImage: "eye.slash")

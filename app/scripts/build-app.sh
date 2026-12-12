@@ -1,13 +1,26 @@
 #!/bin/zsh
 # Builds Franger.app from the SwiftPM package (no Xcode project needed).
-#   scripts/build-app.sh [debug|release]   → app/build/Franger.app
+#   scripts/build-app.sh [debug|release] [--developer-mode]   → app/build/Franger.app
 # Ad-hoc signed for local use. Developer ID signing + notarisation come with M5.
+#
+# --developer-mode signs franger-es (the native Endpoint Security client) with the entitlement claim, for Macs with
+# System Integrity Protection off (docs/run-modes.md). Without it, franger-es is signed without the claim: it still
+# runs, and `franger-es probe` says what this Mac would need.
 set -euo pipefail
 cd "${0:A:h}/.."
-CONFIG=${1:-release}
+CONFIG=release
+DEVELOPER_MODE=0
+for a in "$@"; do
+  case $a in
+    debug|release) CONFIG=$a ;;
+    --developer-mode) DEVELOPER_MODE=1 ;;
+    *) print -u2 "unknown option $a"; exit 2 ;;
+  esac
+done
 
 swift build -c $CONFIG --product Franger
 swift build -c $CONFIG --product frangerctl
+swift build -c $CONFIG --product franger-es
 BIN=$(swift build -c $CONFIG --show-bin-path)/Franger
 CTL=$(swift build -c $CONFIG --show-bin-path)/frangerctl
 
@@ -17,6 +30,7 @@ mkdir -p build
 mkdir -p $APP/Contents/MacOS $APP/Contents/Resources
 cp $BIN $APP/Contents/MacOS/Franger
 cp $CTL $APP/Contents/MacOS/frangerctl
+cp $(swift build -c $CONFIG --show-bin-path)/franger-es $APP/Contents/MacOS/franger-es
 [[ -f Resources/AppIcon.icns ]] && cp Resources/AppIcon.icns $APP/Contents/Resources/
 # Brand images (SwiftPM resource bundle; Bundle.module finds it in Contents/Resources).
 cp -R $(swift build -c $CONFIG --show-bin-path)/Franger_Franger.bundle $APP/Contents/Resources/
@@ -49,5 +63,14 @@ scripts/vendor.sh $APP
 # No hardened runtime on the ad-hoc frangerctl: library validation would refuse its bundled libraries, which are
 # ad-hoc signed separately. The Developer ID build (M5) signs everything with one team and turns it back on.
 codesign --force --sign - --timestamp=none $APP/Contents/MacOS/frangerctl
+if (( DEVELOPER_MODE )); then
+  if csrutil status 2>/dev/null | grep -q "status: enabled"; then
+    print -u2 "note: SIP is on here, so macOS will kill this franger-es at launch. Run the app on a Mac (or VM) with SIP off."
+  fi
+  codesign --force --sign - --options runtime --timestamp=none \
+    --entitlements Resources/franger-es-developer.entitlements $APP/Contents/MacOS/franger-es
+else
+  codesign --force --sign - --options runtime --timestamp=none $APP/Contents/MacOS/franger-es
+fi
 codesign --force --sign - --options runtime --timestamp=none $APP
 print "Built $PWD/$APP"

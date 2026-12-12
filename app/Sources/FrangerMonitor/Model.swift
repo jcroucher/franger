@@ -58,15 +58,28 @@ public struct EventPath: Sendable, Hashable, Codable {
     public enum Role: String, Sendable, Codable { case file, source, destination }
     public var role: Role
     public var path: String
+
+    public init(role: Role, path: String) {
+        self.role = role
+        self.path = path
+    }
 }
 
 /// A normalised event from any provider.
-public struct AccessEvent: Sendable, Hashable {
+public struct AccessEvent: Sendable, Hashable, Codable {
     public var kind: EventKind
     public var time: Date
     public var process: ProcessIdentity
     public var paths: [EventPath]
     public var write: Bool          // open for writing / close after modification
+
+    public init(kind: EventKind, time: Date, process: ProcessIdentity, paths: [EventPath], write: Bool) {
+        self.kind = kind
+        self.time = time
+        self.process = process
+        self.paths = paths
+        self.write = write
+    }
 }
 
 /// Kinds of credential asset. Grouping matters for correlation: one process reading two different
