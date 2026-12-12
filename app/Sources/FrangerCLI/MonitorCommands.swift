@@ -184,11 +184,12 @@ final class MonitorSession: @unchecked Sendable {
         do { try engine.flush(health: provider.health) } catch {
             FileHandle.standardError.write(Data("frangerctl: could not save: \(error)\n".utf8))
         }
-        let h = provider.health
+        // Built under the lock: the engine's counters are the live ones (the provider's health only has them after a flush copy).
+        let report = Date().timeIntervalSince(lastReport) >= 10 ? summary(provider.health, engine: engine) : nil
         lock.unlock()
-        if Date().timeIntervalSince(lastReport) >= 10 {
+        if let report {
             lastReport = Date()
-            FileHandle.standardError.write(Data((summary(h, engine: nil) + "\n").utf8))
+            FileHandle.standardError.write(Data((report + "\n").utf8))
         }
         if let d = o.duration, Date().timeIntervalSince(started) >= d { finish("duration reached") }
     }

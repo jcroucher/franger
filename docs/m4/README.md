@@ -140,7 +140,7 @@ Your real `~/.ssh` and similar files are monitored too during the run. Accesses 
 - **Events:** about 11,000/s handled, of which `open` 243k and `close` 251k (half the stream), then `create` 604, `unlink` 460, `exec` 379, `rename` 209, `clone` 30. `copyfile` 0. No drops, no parse failures, no unknown shapes, schema 1 / version 11.
 - **Shapes confirmed:** `clone` (ditto copy, with source and target), `rename` (mv, with destination), `create`, `unlink`.
 - **`cp` makes no clone event.** On this macOS it reads the source and creates the target, so the run saw an open of the SSH key and nothing more. The engine now reports a *possible copy* when a create follows the same process's credential read within 2 s.
-- **Too slow, fixed.** The monitor ran at ~95% of a core and fell about 30 s behind: the simulated accesses at 5 s were only seen at the end. Peak memory was 175 MB. Causes:
+- **Too slow, fixed.** The monitor ran at ~95% of a core and peaked at 175 MB. (The 10-second progress lines showed "0 sensitive" until the end, which first looked like a 30 s lag. It was a display bug: those lines didn't read the engine's counters. Fixed.) Causes:
   - every path under the home folder, including the process's own executable path, ran all 37 rules, several of which bridged to NSString;
   - the bridged strings were autoreleased and never drained in the CLI's read loop.
 
@@ -153,3 +153,5 @@ Your real `~/.ssh` and similar files are monitored too during the run. Accesses 
   The realistic benchmark went from 43k to 141k lines/s.
 - **eslogger** itself peaked at 83% of a core with `close`. Expect that to roughly halve without it. Only a native ES client (M6) fixes the rest.
 - **Real finding on the Mac:** an ad-hoc-signed "Google Chrome for Testing" (Puppeteer's download, started by an agent terminal) opened the login keychain file. That is expected for a browser, but it is unsigned, so it is reported. `frangerctl monitor exclude` with its accessor silences it.
+
+Rerun after the fixes (same day, without `close`): all 8 checks pass. ~9,000 events/s, no drops. Franger peaked at 47% of a core and 14 MB (was ~95% and 175 MB). eslogger peaked at 92% of a core. It is now the main cost, and only a native ES client (M6) fixes that.
