@@ -26,7 +26,8 @@ The application complements existing antivirus products such as Intego ONE; it i
 
 | Threat | Intended mitigation | Residual risk |
 |---|---|---|
-| Infostealer copies files | Encrypt secrets; monitor sensitive file opens | Secrets already exposed in memory or elsewhere may still be stolen |
+| Infostealer copies files | Encrypt secrets; credential inventory; safe installs; monitor and (with native ES) block sensitive file opens (§4.8) | Secrets already exposed in memory or elsewhere may still be stolen |
+| Malicious package phishes the login password to unlock the Keychain | Detect and block fake password dialogs, `security`/`dscl` abuse and Keychain file copies (§4.8) | A password typed into an unblocked dialog unlocks the Keychain file |
 | Malicious dependency or coding agent reads project files | Encrypted files, scoped approvals, monitoring | Code executing within an authorised application can read its injected secrets |
 | Compromised user-level process requests credentials | Authenticated broker, project-scoped policy, hardware approval | Same-user compromise may abuse approved workflows or manipulate project code |
 | Supply-chain compromise of our application | Curated components, reviewed builds, signed releases, least privilege | Review and signing cannot guarantee absence of malicious code |
@@ -162,6 +163,84 @@ Let the user pick any file or folder ("Encrypt with Franger": in the app, a Find
 2. File mode: symlink into the vault, and the re-capture after a save by rename.
 3. In a disposable VM with SIP off (before the entitlement arrives): AUTH exec held during a Touch ID prompt; response deadlines; uncached AUTH open on the mounted image; denying the raw device and `get_task`.
 
+### 4.8 Infostealer defence
+
+Scenario this targets: a malicious package (npm, PyPI, etc.) runs code as the user and antivirus doesn't catch it. Typical macOS stealers (Atomic, Banshee, Poseidon families; the 2025 Shai-Hulud and Nx npm incidents) do three things:
+
+1. Copy plaintext credential files in milliseconds.
+2. Phish the login password with a fake `osascript` dialog, check it (`dscl . -authonly`), then decrypt a copy of `login.keychain-db`, which yields browser cookie keys ("Chrome Safe Storage") and saved passwords.
+3. Exfiltrate, persist, and sometimes spread by publishing with stolen tokens.
+
+The defence is layered, in order of value:
+
+**1. Credential inventory (leave less to steal).** Scan the home folder, not just projects, for plaintext credentials and weak keys:
+
+- `~/.npmrc`, `~/.aws/credentials`, `~/.kube/config`, `~/.docker/config.json`, `~/.git-credentials`, `~/.config/gh`, `~/.netrc`;
+- AI and dev-tool tokens;
+- shell history containing tokens;
+- SSH keys without a passphrase.
+
+Offer a fix for each: protect it (§4.7), move it to the Keychain or a credential helper, switch to short-lived credentials (`aws sso`, `gh auth` with the Keychain), or move the SSH key to the Secure Enclave (Secretive) or a hardware key (`sk-ed25519`). Also check package-manager settings: npm `ignore-scripts`, and a release-age cooldown (pnpm `minimumReleaseAge`, Yarn `npmMinimalAgeGate`). Works without the ES entitlement.
+
+**2. Safe installs.** `frangerctl install -- npm install` (also pnpm, yarn, pip, bundler) runs the install under a sandbox profile:
+
+- no reads of `~/.ssh`, `~/.aws`, browser profiles, Keychain files or other projects;
+- network access only to the configured registries.
+
+A malicious install script then runs but finds nothing. Measure compatibility with native-module builds (node-gyp). Works without the ES entitlement.
+
+**3. Stealer-behaviour detections.** Each is a rule in the monitor (§4.5): it alerts with eslogger now, and blocks with native ES AUTH (M6). Stricter when the process descends from a package manager or `node` ("untrusted lineage"). Rules:
+
+- `osascript` showing a password dialog (`display dialog … hidden answer`);
+- `security dump-keychain` / `find-generic-password -w` / `export`;
+- `dscl . -authonly`;
+- reads or copies of `login.keychain-db` by anything except Apple's security services;
+- new LaunchAgents, LaunchDaemons or login items created by untrusted processes;
+- one process reading several unrelated credential stores;
+- removing quarantine (`xattr -d com.apple.quarantine`) on downloaded executables.
+
+**4. Credential firewall.** §4.7's gatekeeper, applied to well-known credential stores with preset, deny-by-default rules:
+
+| Store | Allowed |
+|---|---|
+| Chrome/Brave/Edge cookies and login data | that browser only |
+| Firefox `cookies.sqlite`, `logins.json` | Firefox only |
+| `login.keychain-db` | Apple's security services only |
+| `~/.ssh/id_*` | `ssh`, `ssh-agent`, `ssh-add` |
+| `~/.aws/credentials` | the AWS CLI and SDK-signed tools the user approves |
+
+The user can add tools ("Always" or "Just this time"). Needs native ES (M6/M7).
+
+**5. Incident mode.** After an alert, turn what the monitor recorded into an action list:
+
+- Tokens to rotate, with direct links (npm, GitHub, AWS and others).
+- Browser sessions to sign out, if a cookie store was touched (stolen cookies bypass passwords and 2FA).
+- Change the login password, if a password dialog appeared.
+- Rotate SSH keys.
+- Persistence added since the incident, to remove.
+- The suspected package, the project it's in, and where else it's installed.
+
+Record the timeline, redacted, for export.
+
+**Limits:**
+
+- Before native ES, layers 3 and 4 detect but don't prevent.
+- A package running inside an app launched with secrets (`frangerctl run`) can read those secrets: keep injected secrets minimal and short-lived.
+- A password typed into an unblocked fake dialog unlocks the Keychain file.
+- Anything the user approves can be abused.
+- Root access defeats all of it.
+
+### 4.9 Persistence, permissions and browser audit
+
+These extend §4.4 and §4.6, with baselines and change alerts:
+
+- **Persistence:** LaunchAgents and LaunchDaemons (user and system), login and background items (`sfltool dumpbtm`; native ES `btm_launch_item_add`), configuration profiles, `sudoers`, shell startup files, cron and periodic jobs, SSH `authorized_keys`.
+- **Privacy permissions (TCC):** which apps have Full Disk Access, Accessibility, Screen Recording, Input Monitoring and Automation; new grants since the last scan.
+- **Browsers:** installed extensions per browser profile (wallet and recently added extensions highlighted), and profiles that sync passwords.
+- **Dependencies:** lockfiles in each project checked for known-vulnerable or malicious versions (OSV); optionally, heuristics for malicious packages (GuardDog).
+- **Network (later):** a Network Extension to link credential reads to outbound connections, the strongest signal of exfiltration.
+- **Git history:** scan once it can be done without running `git` in an untrusted repo (§4.3).
+
 ## 5. Hardware-backed approval and policy engine (core requirement)
 
 Allow users to require additional authentication before selected operations, including a physical **YubiKey**. Authentication must be part of the actual enforcement path, not just a UI confirmation that a CLI can bypass.
@@ -251,7 +330,19 @@ Start with a modular monorepo. Prefer Swift for native integration; introduce an
 
 ## 7. Supply-chain security
 
-Maintain a curated component catalogue, not an open plugin marketplace. Candidate projects: Dotenvx, Gitleaks, selected Objective-See implementations as references, osquery if justified, and OSV advisory data. Validate upstream capabilities, licences, redistribution rights and dependencies before selection. Prefer native implementations for small tasks rather than introducing large dependencies.
+Maintain a curated component catalogue, not an open plugin marketplace. Candidate projects: Dotenvx, Gitleaks, selected Objective-See implementations as references, osquery if justified, and OSV advisory data.
+
+| Candidate | Licence | Use | Approach |
+|---|---|---|---|
+| OSV-Scanner | Apache-2.0 | Known-vulnerable and malicious package versions in lockfiles | Bundle |
+| GuardDog | Apache-2.0 | Malicious npm/PyPI package heuristics | Bundle if the Python runtime cost is acceptable |
+| YARA-X | BSD-3-Clause | Scan suspicious files and new persistence items; rules reviewed before shipping | Bundle the engine |
+| Santa | Apache-2.0 | Binary and file-access authorisation over ES | Reference; recommend alongside Franger |
+| Secretive | MIT | SSH keys in the Secure Enclave | Recommend as a fix |
+| TruffleHog | AGPL-3.0 | Checks whether a found secret is still live | Don't bundle (licence); use only if the user installs it |
+| Objective-See (KnockKnock, LuLu, BlockBlock) | GPL-3.0 | Persistence, firewall | Reference only; implement natively |
+
+Bundling GPL or AGPL code would impose its terms on Franger: check every licence before adoption. Validate upstream capabilities, licences, redistribution rights and dependencies before selection. Prefer native implementations for small tasks rather than introducing large dependencies.
 
 ### Release pipeline
 
@@ -272,9 +363,9 @@ Expose component name, version, source commit, licence, build provenance, permis
 
 Onboarding: choose project roots, run initial read-only audit, review findings, protect a selected project, enroll optional hardware factors, then enable continuous monitoring if desired. Explain each macOS permission when requested. Do not require root or Full Disk Access for features that do not need it.
 
-Navigation: Overview, Projects, Secrets, Protected Files, Live Monitor, System Audit, History, Trusted Components, Authentication & Policies, Settings.
+Navigation: Overview, Projects, Secrets, Credentials, Protected Files, Live Monitor, System Audit, History, Trusted Components, Authentication & Policies, Settings.
 
-Key workflows: protect project; encrypt a file or folder and approve the apps that use it; edit encrypted variables; run application; review secret finding; approve a sensitive action with YubiKey; investigate credential access incident; review system changes; manage trusted components; recover/revoke a hardware key.
+Key workflows: protect project; fix plaintext credentials found in the home folder; install packages safely; respond to an incident (rotate, sign out, remove persistence); encrypt a file or folder and approve the apps that use it; edit encrypted variables; run application; review secret finding; approve a sensitive action with YubiKey; investigate credential access incident; review system changes; manage trusted components; recover/revoke a hardware key.
 
 ## 9. Delivery roadmap
 
@@ -285,9 +376,11 @@ Key workflows: protect project; encrypt a file or folder and approve the apps th
 | M2 — protected projects | Encryption adapter, scoped broker, launch CLI/UI, migration and recovery | Compatible test projects run without plaintext env files or keys on disk |
 | M3 — strong approval | YubiKey enrollment, Touch ID, policy engine, per-action challenges, backup/revocation | UI and CLI enforce policies; replay, bypass and recovery tests pass |
 | M4 — monitoring | eslogger provider, sensitive asset rules, correlation, baseline and alerts | Detect simulated access, show provenance and coverage; resource limits met |
+| M4.5 — stealer defence (no entitlement) | §4.8 layers 1, 2, 3 (alerts) and 5: credential inventory and package-manager checks, safe installs, stealer-behaviour rules, incident mode; §4.9 persistence, TCC and browser audit; OSV lockfile checks | Simulated npm stealer: safe install finds nothing to steal; the monitor alerts on each behaviour; incident mode lists the right actions |
 | M5 — release hardening | Signed builds, component registry, update controls, security review, packaging | Signed/notarised release, documented recovery, independent review of privileged boundaries |
 | M6 — native prevention | Approved ES extension, optional supported authorisation events, network correlation | Stable native monitoring; carefully tested blocking and safe failure behaviour |
 | M7 — protected files | §4.7: file and folder vaults, gatekeeper rules, protected-items list, per-app approval, Finder action | Real apps run unchanged on protected data; every unapproved access is denied and reported; locking, restore and crash recovery tested |
+| M8 — credential firewall | §4.8 layer 4 on M7's gatekeeper; layer 3 rules switched to blocking | Simulated stealer is denied every preset store and blocked from fake dialogs and Keychain dumping, with no breakage of normal browser, SSH or CLI use |
 
 Start the hardware-auth feasibility spike in M0, not as a late bolt-on. Do not ship a secrets feature advertised as YubiKey-protected before actual broker enforcement and recovery are validated. Apple entitlement approval is a dependency for native ES, not for the read-only MVP. No fixed delivery date until feasibility and component review are complete.
 
@@ -298,6 +391,7 @@ Start the hardware-auth feasibility spike in M0, not as a late bolt-on. Do not s
 - Assert secrets never appear in persistent logs, command arguments, crash reports or exports.
 - Test hardware key absent, wrong key, cancelled touch, incorrect PIN, replayed assertion, expired grant, revoked key, policy downgrade and backup-key recovery.
 - Attempt bypass through direct upstream CLI invocation, alternate IPC callers, modified project scripts, environment inheritance and unrestricted Keychain access.
+- Stealer defence: synthetic stealer packages that reproduce known behaviour (file grabbing, fake password dialog, `security`/`dscl` calls, Keychain copy, LaunchAgent, exfiltration to a local sink). Never use real malware on the primary workstation.
 - Protected files: attempt access from unapproved apps, injected or debugged approved apps, raw device reads, rename and link tricks, writes while locked, and registry tampering; crash and power-loss during encrypt and restore.
 - Test tampered components/manifests, unsigned updates, downgrade attempts, malicious scanner output and interrupted installs.
 - Measure CPU, memory, disk and event loss under realistic developer workloads; define budgets after baseline measurements.
@@ -314,6 +408,7 @@ Start the hardware-auth feasibility spike in M0, not as a late bolt-on. Do not s
 - Required permissions and safe isolation strategy for each component; production ES entitlement outcome.
 - Distribution, notarisation, update infrastructure and independent security review budget.
 - Performance targets and false-positive tolerance after real workload measurements.
+- Stealer defence (§4.8): which sandbox mechanism to use for safe installs (`sandbox-exec` profiles are deprecated but work; alternatives are a container or VM); default allow-lists for the credential firewall; whether to bundle GuardDog (Python).
 - Protected files (§4.7): idle-lock defaults; whether "Just this time" approvals survive app relaunch; how to handle apps that refuse symlinks or keep files open indefinitely.
 
 ## 12. Reference starting points
