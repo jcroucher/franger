@@ -20,10 +20,12 @@ struct FrangerApp: App {
         WindowGroup("Franger") {
             RootView()
                 .environment(model)
-                .frame(minWidth: 1040, minHeight: 680)
+                .frame(minWidth: 1080, minHeight: 700)
+                .preferredColorScheme(.dark)
                 .task { model.scan() }
         }
-        .windowToolbarStyle(.unified)
+        .windowStyle(.hiddenTitleBar)
+        .windowBackgroundDragBehavior(.enabled)
         .commands {
             CommandGroup(after: .newItem) {
                 Button("Rescan") { model.scan() }.keyboardShortcut("r")
@@ -36,43 +38,38 @@ struct RootView: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        @Bindable var model = model
-        NavigationSplitView {
-            List(selection: $model.section) {
-                ForEach(Section.groups, id: \.0) { title, items in
-                    SwiftUI.Section(title) {
-                        ForEach(items) { s in
-                            Label(s.rawValue, systemImage: s.symbol)
-                                .badge(badge(for: s))
-                                .tag(s)
-                        }
-                    }
+        let section = model.section ?? .overview
+        ZStack {
+            Backdrop(section: section)
+            HStack(spacing: 0) {
+                Sidebar(badge: badge(for:))
+                Rectangle().fill(Color.white.opacity(0.06)).frame(width: 1).ignoresSafeArea()
+                ZStack {
+                    detail(section)
+                        .id(section)
+                        .transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: 8)), removal: .opacity))
                 }
-            }
-            .navigationSplitViewColumnWidth(min: 210, ideal: 230)
-            .safeAreaInset(edge: .bottom) { ScanStatusFooter() }
-        } detail: {
-            switch model.section ?? .overview {
-            case .overview: OverviewView()
-            case .projects: ProjectsView()
-            case .secrets: FindingsView(title: "Secrets", categories: [.secrets],
-                                        subtitle: "Plaintext secrets and key files found in your projects.")
-            case .monitor: LiveMonitorView()
-            case .audit: SystemAuditView()
-            case .history: HistoryView()
-            case .components: ComponentsView()
-            case .policies: PoliciesView()
-            case .settings: SettingsView()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .animation(.easeOut(duration: 0.25), value: section)
+                .environment(\.currentSection, section)
+                .tint(section.tint)
             }
         }
-        .navigationSubtitle(AppModel.sandboxDirectory.map { "Sandbox · \($0)" } ?? "")
         .task { await DevSnapshots.runIfRequested(model: model) }
-        .toolbar {
-            ToolbarItem {
-                Button { model.scan() } label: { Label("Rescan", systemImage: "arrow.clockwise") }
-                    .disabled(model.isScanning)
-                    .help("Run a read-only scan again (⌘R)")
-            }
+    }
+
+    @ViewBuilder func detail(_ section: Section) -> some View {
+        switch section {
+        case .overview: OverviewView()
+        case .projects: ProjectsView()
+        case .secrets: FindingsView(title: "Secrets", categories: [.secrets],
+                                    subtitle: "Plaintext secrets and key files found in your projects.")
+        case .monitor: LiveMonitorView()
+        case .audit: SystemAuditView()
+        case .history: HistoryView()
+        case .components: ComponentsView()
+        case .policies: PoliciesView()
+        case .settings: SettingsView()
         }
     }
 
@@ -86,6 +83,88 @@ struct RootView: View {
     }
 }
 
+struct Sidebar: View {
+    @Environment(AppModel.self) private var model
+    let badge: (Section) -> Int
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 10) {
+                IconTile(symbol: "shield.lefthalf.filled", colors: Section.overview.colors, size: 30)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("Franger").font(.system(size: 17, weight: .bold, design: .rounded))
+                    Text(AppModel.sandboxDirectory == nil ? "Developer security" : "Sandbox")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(AppModel.sandboxDirectory == nil ? Color.secondary : Color.orange)
+                }
+            }
+            .padding(.horizontal, 18)
+            .padding(.top, 46) // clear of the window buttons
+            .padding(.bottom, 18)
+            .help(AppModel.sandboxDirectory.map { "Sandbox data: \($0)" } ?? "")
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(Section.groups, id: \.0) { title, items in
+                        if !title.isEmpty {
+                            Text(title.uppercased()).font(.system(size: 10, weight: .semibold)).kerning(0.8)
+                                .foregroundStyle(.tertiary)
+                                .padding(.horizontal, 12).padding(.top, 14).padding(.bottom, 4)
+                        } else {
+                            Spacer().frame(height: 14)
+                        }
+                        ForEach(items) { s in SidebarRow(section: s, selected: model.section == s, badge: badge(s)) { model.section = s } }
+                    }
+                }
+                .padding(.horizontal, 10)
+            }
+            .scrollIndicators(.never)
+
+            ScanStatusFooter()
+        }
+        .frame(width: 236)
+        .background(Color.black.opacity(0.22).ignoresSafeArea())
+    }
+}
+
+struct SidebarRow: View {
+    let section: Section
+    let selected: Bool
+    let badge: Int
+    let action: () -> Void
+    @State private var hover = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                IconTile(symbol: section.symbol, colors: section.colors, size: 24)
+                Text(section.sidebarTitle).font(.system(size: 13, weight: selected ? .semibold : .regular))
+                    .foregroundStyle(selected ? .primary : .secondary)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                if badge > 0 {
+                    Text("\(badge)").font(.system(size: 11, weight: .bold, design: .rounded)).monospacedDigit()
+                        .padding(.horizontal, 7).padding(.vertical, 2)
+                        .background(Capsule().fill(LinearGradient(colors: Section.secrets.colors, startPoint: .leading, endPoint: .trailing)))
+                        .foregroundStyle(.white)
+                }
+            }
+            .padding(.horizontal, 8).padding(.vertical, 6)
+            .background {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(Color.white.opacity(selected ? 0.12 : hover ? 0.05 : 0))
+                if selected {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.white.opacity(0.08))
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hover = $0 }
+        .animation(.easeOut(duration: 0.15), value: hover)
+    }
+}
+
 struct ScanStatusFooter: View {
     @Environment(AppModel.self) private var model
 
@@ -95,16 +174,20 @@ struct ScanStatusFooter: View {
                 ProgressView().controlSize(.small)
                 Text("Scanning…")
             } else if let done = model.result?.finishedAt {
-                Image(systemName: "checkmark.circle").foregroundStyle(.secondary)
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(Section.monitor.tint)
                 Text("Scanned \(done, format: .relative(presentation: .named))")
             } else {
                 Text("Not scanned yet")
             }
             Spacer()
+            Button { model.scan() } label: { Image(systemName: "arrow.clockwise") }
+                .buttonStyle(.plain)
+                .disabled(model.isScanning)
+                .help("Scan again (⌘R)")
         }
         .font(.caption)
         .foregroundStyle(.secondary)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
+        .padding(.horizontal, 18)
+        .padding(.vertical, 14)
     }
 }

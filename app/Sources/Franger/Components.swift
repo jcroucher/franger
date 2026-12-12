@@ -63,7 +63,7 @@ struct Tag: View {
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
             .foregroundStyle(color)
-            .background(color.opacity(0.12), in: RoundedRectangle(cornerRadius: 4))
+            .background(color.opacity(0.16), in: Capsule())
     }
 }
 
@@ -73,18 +73,18 @@ struct Card<Content: View>: View {
     @ViewBuilder var content: Content
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             if let title {
-                Label(title, systemImage: symbol ?? "")
-                    .labelStyle(symbol == nil ? AnyLabelStyle(.titleOnly) : AnyLabelStyle(.titleAndIcon))
-                    .font(.headline)
+                HStack(spacing: 8) {
+                    if let symbol { Image(systemName: symbol).foregroundStyle(.secondary) }
+                    Text(title).font(.system(size: 15, weight: .semibold, design: .rounded))
+                }
             }
             content
         }
-        .padding(16)
+        .padding(18)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.separator.opacity(0.5)))
+        .glass()
     }
 }
 
@@ -99,15 +99,19 @@ struct PageHeader<Accessory: View>: View {
     var subtitle: String?
     @ViewBuilder var accessory: Accessory
 
+    @Environment(\.currentSection) private var section
+
     var body: some View {
-        HStack(alignment: .firstTextBaseline) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(title).font(.largeTitle.weight(.semibold))
-                if let subtitle { Text(subtitle).foregroundStyle(.secondary) }
+        HStack(alignment: .center, spacing: 16) {
+            IconTile(symbol: section.symbol, colors: section.colors, size: 46)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.system(size: 28, weight: .bold, design: .rounded))
+                if let subtitle { Text(subtitle).font(.callout).foregroundStyle(.secondary) }
             }
             Spacer()
             accessory
         }
+        .padding(.bottom, 4)
     }
 }
 
@@ -131,10 +135,7 @@ struct PlannedModuleView: View {
                 PageHeader(title: section.rawValue) { Tag(text: "Planned · \(milestone)", color: .purple) }
                 Card {
                     HStack(alignment: .top, spacing: 16) {
-                        Image(systemName: section.symbol)
-                            .font(.system(size: 34, weight: .light))
-                            .foregroundStyle(.purple.gradient)
-                            .frame(width: 48)
+                        IconTile(symbol: section.symbol, colors: section.colors, size: 48)
                         VStack(alignment: .leading, spacing: 10) {
                             Text(summary).font(.title3)
                             ForEach(points, id: \.self) { p in
@@ -170,6 +171,7 @@ struct CommandText: View {
         Text(verbatim: command)
             .font(.callout.monospaced()).textSelection(.enabled)
             .padding(8).frame(maxWidth: .infinity, alignment: .leading)
-            .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
+            .background(Color.black.opacity(0.3), in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.white.opacity(0.06)))
     }
 }

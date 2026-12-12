@@ -17,6 +17,9 @@ enum Section: String, CaseIterable, Identifiable, Hashable {
 
     var id: String { rawValue }
 
+    /// Shorter name for the sidebar, where the full one doesn't fit.
+    var sidebarTitle: String { self == .policies ? "Authentication" : rawValue }
+
     var symbol: String {
         switch self {
         case .overview: "shield.lefthalf.filled"

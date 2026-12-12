@@ -26,10 +26,10 @@ struct ProtectSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            HStack {
-                Image(systemName: "lock.shield").font(.title).foregroundStyle(Color.accentColor)
-                VStack(alignment: .leading) {
-                    Text("Protect \(project.name)").font(.title2.weight(.semibold))
+            HStack(spacing: 14) {
+                IconTile(symbol: "lock.shield.fill", colors: Section.policies.colors, size: 42)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Protect \(project.name)").font(.system(size: 22, weight: .bold, design: .rounded))
                     Text(verbatim: (project.path as NSString).abbreviatingWithTildeInPath).foregroundStyle(.secondary)
                 }
             }
@@ -39,6 +39,12 @@ struct ProtectSheet: View {
         }
         .padding(24)
         .frame(width: 620, height: 520)
+        .background {
+            ZStack {
+                Theme.base
+                RadialGradient(colors: [Section.policies.colors[1].opacity(0.35), .clear], center: .topTrailing, startRadius: 0, endRadius: 520)
+            }
+        }
         .task { load() }
     }
 
@@ -73,7 +79,7 @@ struct ProtectSheet: View {
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Create Keys") { createKeys() }.keyboardShortcut(.defaultAction)
+                Button("Create Keys") { createKeys() }.buttonStyle(PillButtonStyle(colors: Section.policies.colors, compact: true)).keyboardShortcut(.defaultAction)
             }
         }
     }
@@ -93,7 +99,7 @@ struct ProtectSheet: View {
             Spacer()
             HStack {
                 Spacer()
-                Button("Continue") { load() }.disabled(!savedCode).keyboardShortcut(.defaultAction)
+                Button("Continue") { load() }.disabled(!savedCode).buttonStyle(PillButtonStyle(colors: Section.policies.colors, compact: true)).keyboardShortcut(.defaultAction)
             }
         }
     }
@@ -148,7 +154,7 @@ struct ProtectSheet: View {
                 if !plan.blockers.isEmpty { Text("Fix the items marked ✕ first.").foregroundStyle(.red).font(.callout) }
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Encrypt with Touch ID") { apply(plan) }
+                Button("Encrypt with Touch ID") { apply(plan) }.buttonStyle(PillButtonStyle(colors: Section.policies.colors, compact: true))
                     .keyboardShortcut(.defaultAction)
                     .disabled(!plan.blockers.isEmpty || !plan.files.contains { $0.needsChange || $0.keySource != .franger })
             }
@@ -167,7 +173,7 @@ struct ProtectSheet: View {
                 .padding(10).frame(maxWidth: .infinity, alignment: .leading)
                 .background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
             Spacer()
-            HStack { Spacer(); Button("Done") { dismiss(); model.scan() }.keyboardShortcut(.defaultAction) }
+            HStack { Spacer(); Button("Done") { dismiss(); model.scan() }.buttonStyle(PillButtonStyle(colors: Section.policies.colors, compact: true)).keyboardShortcut(.defaultAction) }
         }
     }
 

@@ -127,12 +127,13 @@ struct LiveMonitorView: View {
                         Text(verbatim: Coverage.command(frangerctl: shellQuotedPath(model.frangerctlPath)))
                             .font(.callout.monospaced()).textSelection(.enabled)
                             .padding(8).frame(maxWidth: .infinity, alignment: .leading)
-                            .background(.background, in: RoundedRectangle(cornerRadius: 6))
+                            .background(Color.black.opacity(0.25), in: RoundedRectangle(cornerRadius: 8))
                         Button(copied ? "Copied" : "Copy") {
                             NSPasteboard.general.clearContents()
                             NSPasteboard.general.setString(Coverage.command(frangerctl: shellQuotedPath(model.frangerctlPath)), forType: .string)
                             copied = true
                         }
+                        .buttonStyle(PillButtonStyle(colors: Section.monitor.colors, compact: true))
                     }
                 }
             }

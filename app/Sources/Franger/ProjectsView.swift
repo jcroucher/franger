@@ -17,25 +17,33 @@ struct ProjectsView: View {
                 }
                 Spacer()
             }
-            .padding(28)
+            .padding(.horizontal, 32).padding(.vertical, 28)
         } else {
-            HSplitView {
-                List(projects, selection: $model.selectedProjectID) { p in
-                    ProjectRow(project: p).tag(p.id)
-                }
-                .listStyle(.inset)
-                .frame(minWidth: 220, idealWidth: 260, maxWidth: 320)
-
-                Group {
-                    if let id = model.selectedProjectID, let p = projects.first(where: { $0.id == id }) {
-                        ProjectDetail(project: p)
-                    } else {
-                        ContentUnavailableView("Select a project", systemImage: "folder",
-                                               description: Text("\(projects.count) projects · \(projects.flatMap(\.envFiles).count) env files"))
+            VStack(alignment: .leading, spacing: 18) {
+                PageHeader(title: "Projects", subtitle: "\(projects.count) projects · \(projects.flatMap(\.envFiles).count) env files in your chosen folders.")
+                HStack(alignment: .top, spacing: 16) {
+                    List(projects, selection: $model.selectedProjectID) { p in
+                        ProjectRow(project: p).tag(p.id).padding(.vertical, 3)
                     }
+                    .listStyle(.sidebar)
+                    .scrollContentBackground(.hidden)
+                    .frame(width: 270)
+                    .frame(maxHeight: .infinity)
+                    .glass()
+
+                    Group {
+                        if let id = model.selectedProjectID, let p = projects.first(where: { $0.id == id }) {
+                            ProjectDetail(project: p)
+                        } else {
+                            ContentUnavailableView("Select a project", systemImage: "folder",
+                                                   description: Text("Pick one on the left to see its env files and what Franger found."))
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .glass()
                 }
-                .frame(minWidth: 480, maxWidth: .infinity, maxHeight: .infinity)
             }
+            .padding(.horizontal, 32).padding(.vertical, 28)
         }
     }
 }
@@ -105,7 +113,9 @@ struct ProjectDetail: View {
                 }
                 Spacer()
                 Button("Show in Finder") { model.reveal(project.path) }
+                    .buttonStyle(PillButtonStyle(colors: Section.projects.colors, prominent: false, compact: true))
                 Button("Protect Project…") { showProtect = true }
+                    .buttonStyle(PillButtonStyle(colors: Section.policies.colors, compact: true))
                     .disabled(project.envFiles.isEmpty)
                     .help("Encrypt this project's env files with keys protected by Touch ID")
             }
@@ -130,7 +140,10 @@ struct ProjectDetail: View {
                     }
                     .width(40)
                 }
+                .scrollContentBackground(.hidden)
                 .frame(height: min(CGFloat(project.envFiles.count) * 26 + 34, 300))
+                .background(Color.black.opacity(0.18), in: RoundedRectangle(cornerRadius: 12))
+                .clipShape(RoundedRectangle(cornerRadius: 12))
 
                 if let id = selectedFile, let f = project.envFiles.first(where: { $0.id == id }) {
                     VariableNames(file: f)

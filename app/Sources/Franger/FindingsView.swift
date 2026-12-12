@@ -97,13 +97,15 @@ struct FindingsView: View {
                 List(items) { f in
                     Button { model.selectedFinding = f } label: { FindingRow(finding: f) }.buttonStyle(.plain)
                 }
-                .listStyle(.inset(alternatesRowBackgrounds: true))
-                .clipShape(RoundedRectangle(cornerRadius: 10))
+                .listStyle(.plain)
+                .scrollContentBackground(.hidden)
+                .padding(.vertical, 6)
+                .glass()
             }
             Label("Env files are checked by Franger; other project files by Gitleaks, if installed. Git history is not scanned yet.", systemImage: "info.circle")
                 .font(.caption).foregroundStyle(.secondary)
         }
-        .padding(28)
+        .padding(.horizontal, 32).padding(.vertical, 28)
         .sheet(item: Binding(get: { model.selectedFinding }, set: { model.selectedFinding = $0 })) { f in
             FindingDetail(finding: f).frame(width: 560).padding(4)
         }
