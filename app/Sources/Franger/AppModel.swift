@@ -42,7 +42,23 @@ enum Section: String, CaseIterable, Identifiable, Hashable {
 @MainActor @Observable
 final class AppModel {
     var section: Section? = .overview
-    var roots: [String] { didSet { UserDefaults.standard.set(roots, forKey: "projectRoots") } }
+    var roots: [String] { didSet { Self.saveRoots(roots) } }
+
+    /// Set when launched with FRANGER_DATA_DIR (scripts/playground.sh): every piece of state, project folders
+    /// included, then lives in that folder, so playing never touches the real app's data or preferences.
+    static let sandboxDirectory: String? = ProcessInfo.processInfo.environment["FRANGER_DATA_DIR"].flatMap { $0.isEmpty ? nil : $0 }
+    static var sandboxRootsFile: String? { sandboxDirectory.map { $0 + "/project-roots.json" } }
+
+    static func loadRoots() -> [String] {
+        guard let file = sandboxRootsFile else { return UserDefaults.standard.stringArray(forKey: "projectRoots") ?? [] }
+        return (try? JSONDecoder().decode([String].self, from: Data(contentsOf: URL(fileURLWithPath: file)))) ?? []
+    }
+
+    static func saveRoots(_ roots: [String]) {
+        guard let file = sandboxRootsFile else { UserDefaults.standard.set(roots, forKey: "projectRoots"); return }
+        try? FileManager.default.createDirectory(atPath: sandboxDirectory!, withIntermediateDirectories: true)
+        try? JSONEncoder().encode(roots).write(to: URL(fileURLWithPath: file), options: .atomic)
+    }
     var result: ScanResult?
     var isScanning = false
     var selectedFinding: Finding?
@@ -58,7 +74,7 @@ final class AppModel {
     }
 
     init() {
-        roots = UserDefaults.standard.stringArray(forKey: "projectRoots") ?? []
+        roots = Self.loadRoots()
     }
 
     var findings: [Finding] { result?.findings ?? [] }

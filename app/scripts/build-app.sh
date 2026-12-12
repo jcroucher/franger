@@ -36,11 +36,13 @@ cat > $APP/Contents/Info.plist <<PLIST
   <key>LSMinimumSystemVersion</key><string>15.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
   <key>NSHighResolutionCapable</key><true/>
-  <key>NSHumanReadableCopyright</key><string>Open source. Preview (M2).</string>
+  <key>NSHumanReadableCopyright</key><string>Open source. Preview (M4).</string>
 </dict>
 </plist>
 PLIST
 
-codesign --force --sign - --options runtime --timestamp=none $APP/Contents/MacOS/frangerctl
+# No hardened runtime on the ad-hoc frangerctl: library validation would refuse Homebrew's libfido2 (different
+# signer). The Developer ID build (M5) bundles and signs libfido2 and turns the hardened runtime back on.
+codesign --force --sign - --timestamp=none $APP/Contents/MacOS/frangerctl
 codesign --force --sign - --options runtime --timestamp=none $APP
 print "Built $PWD/$APP"

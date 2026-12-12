@@ -65,6 +65,7 @@ struct RootView: View {
             case .settings: SettingsView()
             }
         }
+        .navigationSubtitle(AppModel.sandboxDirectory.map { "Sandbox · \($0)" } ?? "")
         .task { await DevSnapshots.runIfRequested(model: model) }
         .toolbar {
             ToolbarItem {
