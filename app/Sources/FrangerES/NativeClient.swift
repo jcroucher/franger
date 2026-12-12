@@ -35,7 +35,7 @@ public final class NativeClient: @unchecked Sendable {
             case .notPermitted:
                 "Endpoint Security needs Full Disk Access. Give it to the app running franger-es (for example, your terminal) in System Settings › Privacy & Security › Full Disk Access."
             case .notPrivileged:
-                "Endpoint Security clients must run as root. Run franger-es with sudo."
+                "Endpoint Security clients must run as root. Run the installed copy with sudo: /Library/PrivilegedHelperTools/dev.franger.franger-es (see docs/run-modes.md)."
             case .tooManyClients:
                 "macOS has too many Endpoint Security clients running."
             case .failed(let why):
