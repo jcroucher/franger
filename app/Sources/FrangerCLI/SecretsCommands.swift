@@ -10,8 +10,7 @@ import LocalAuthentication
 // frangerctl keys revoke ID                 remove a YubiKey and every wrap that uses it
 // frangerctl keys policy PROJECT --require R [--file NAME]...   change who may open these keys
 // frangerctl keys rewrap                    give keys wraps for newly enrolled factors
-// frangerctl keys rotate-recovery-code      add a new recovery code; the old one is retired once you type the new one back
-// frangerctl keys confirm-recovery-code     finish an unconfirmed rotation
+// frangerctl keys rotate-recovery-code      new recovery code; switches only after you type it back
 // frangerctl protect PROJECT [options]      preview encrypting PROJECT's env files (nothing changes)
 //     --apply                               do it (proves the stored key opens before any file changes)
 //     --require R                           policy for new keys (default touch-id)
@@ -26,7 +25,7 @@ import LocalAuthentication
 // YubiKey's FIDO2 PIN (enrol with --pin to require it every time).
 
 let secretsUsage = """
-      frangerctl keys init | status | rewrap | rotate-recovery-code | confirm-recovery-code [--recovery-code-file PATH]
+      frangerctl keys init | status | rewrap | rotate-recovery-code
       frangerctl keys enroll-yubikey NAME [--pin]
       frangerctl keys revoke RECIPIENT-ID
       frangerctl keys policy PROJECT --require R [--file NAME]...
@@ -159,9 +158,6 @@ func keysCommand(_ args: [String]) throws -> Int32 {
         for e in entries {
             print("  \(e.projectPath)/\(e.fileName) · requires \(e.effectiveRequirement.label) · key \(e.publicKey.prefix(12))… · \(e.wraps.count) wraps")
         }
-        if try store.recoveryRotationPending() {
-            print("! A recovery-code change is unconfirmed: the old and new codes both work. Finish with: frangerctl keys confirm-recovery-code")
-        }
         if let device = LibFido2Authenticator.connectedDevice() { print("Security key connected: \(device)") }
         return 0
     case "enroll-yubikey", "enrol-yubikey":
@@ -204,43 +200,28 @@ func keysCommand(_ args: [String]) throws -> Int32 {
         return 0
     case "rotate-recovery-code":
         let (f, _) = try factor(o, store: store, reason: "replace Franger's recovery code")
-        let code = try store.beginRecoveryRotation(factor: f)
-        audit(.factors, project: store.directory, detail: "new recovery code added (old one still valid until confirmed)")
+        let (code, _) = try RecoveryCode.generate() // in memory only until confirmed
         print("""
             New recovery code (write it down and keep it offline):
 
                 \(code)
 
-            Your old code keeps working until you confirm the new one.
+            Nothing has changed yet. Type it back to switch; the old code stops working then.
             """)
-        return confirmRecovery(store, prompt: "Type the new code to confirm: ")
-    case "confirm-recovery-code":
-        return confirmRecovery(store, prompt: "Recovery code to keep: ", file: o.recoveryCodeFile)
-    default:
-        return fail("usage:\n" + secretsUsage, code: 2)
-    }
-}
-
-/// Retires the old recovery code once the new one is typed back (or read from a file).
-func confirmRecovery(_ store: KeyStore, prompt: String, file: String? = nil) -> Int32 {
-    var typed: String?
-    if let file { typed = try? String(contentsOfFile: file, encoding: .utf8) } else {
         var buf = [CChar](repeating: 0, count: 128)
         defer { memset_s(&buf, buf.count, 0, buf.count) }
-        if readpassphrase(prompt, &buf, buf.count, RPP_ECHO_ON) != nil { typed = String(cString: buf) }
-    }
-    guard let typed, !typed.isEmpty else {
-        print("Not confirmed. Both codes work for now; finish with: frangerctl keys confirm-recovery-code")
-        return 1
-    }
-    do {
-        try store.finishRecoveryRotation(confirming: typed.trimmingCharacters(in: .whitespacesAndNewlines))
-        audit(.factors, project: store.directory, detail: "recovery code replaced; old code retired")
-        print("Confirmed. The old recovery code no longer works.")
+        guard readpassphrase("New recovery code: ", &buf, buf.count, RPP_ECHO_ON) != nil,
+              let typed = try? RecoveryCode.privateKey(from: String(cString: buf)),
+              typed.publicKey.x963Representation == (try RecoveryCode.privateKey(from: code)).publicKey.x963Representation else {
+            print("That didn't match. Nothing was changed; your current recovery code still works.")
+            return 1
+        }
+        try store.replaceRecoveryCode(with: code, factor: f)
+        audit(.factors, project: store.directory, detail: "recovery code replaced")
+        print("Done. The old recovery code no longer works.")
         return 0
-    } catch {
-        print("That didn't match the new code (\(error)). Both codes still work; try: frangerctl keys confirm-recovery-code")
-        return 1
+    default:
+        return fail("usage:\n" + secretsUsage, code: 2)
     }
 }
 

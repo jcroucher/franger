@@ -312,22 +312,17 @@ struct StrongApprovalTests {
         let (a, privA) = try newEntry(store, .touchID, factor: se)
         let (b, _) = try newEntry(store, .yubiKey, file: ".env.production", factor: se)
         // Touch ID alone can't open the YubiKey-only key, so nothing changes.
-        #expect(throws: KeyStore.StoreError.self) { try store.beginRecoveryRotation(factor: se) }
+        #expect(throws: KeyStore.StoreError.self) { try store.replaceRecoveryCode(with: try RecoveryCode.generate().code, factor: se) }
         #expect(try store.unwrap(a, with: .recoveryCode(old)).data == privA.data)
 
-        let new = try store.beginRecoveryRotation(factor: .offering([se, yk(key)]))
-        // Until confirmed (say the process died before the code was shown), the old code still opens everything.
-        #expect(try store.recoveryRotationPending())
-        for e in [a, b] { _ = try store.unwrap(try #require(try store.entry(publicKey: e.publicKey)), with: .recoveryCode(old)) }
-        #expect(throws: (any Error).self) { try store.finishRecoveryRotation(confirming: "0000-0000-0000-0000-0000-0000-0000-0000") }
-        #expect(throws: (any Error).self) { try store.finishRecoveryRotation(confirming: old) } // old doesn't count as confirming
-        #expect(try store.recoveryRotationPending())
-        try store.finishRecoveryRotation(confirming: new)
-        #expect(try !store.recoveryRotationPending())
+        let (new, _) = try RecoveryCode.generate()
+        #expect(throws: (any Error).self) { try store.replaceRecoveryCode(with: old, factor: se) } // not a new code
+        try store.replaceRecoveryCode(with: new, factor: .offering([se, yk(key)]))
         for e in [a, b] {
             let fresh = try #require(try store.entry(publicKey: e.publicKey))
             #expect(throws: (any Error).self) { try store.unwrap(fresh, with: .recoveryCode(old)) }
             _ = try store.unwrap(fresh, with: .recoveryCode(new))
+            #expect(fresh.wraps.count == 2) // old wraps removed
         }
     }
 
