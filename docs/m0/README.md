@@ -1,6 +1,6 @@
 # M0 — Feasibility
 
-Exit criteria (PLAN §9): document actual capabilities and threat boundaries, and choose an integration approach.
+Exit criteria (PLAN §10): document actual capabilities and threat boundaries, and choose an integration approach.
 
 | Item | Doc | Status |
 |---|---|---|
@@ -9,7 +9,7 @@ Exit criteria (PLAN §9): document actual capabilities and threat boundaries, an
 | Touch ID / Secure Enclave / Keychain | [auth.md](auth.md) | Touch ID + SE unwrap verified; signed-build keychain test pending |
 | YubiKey FIDO2 (PIV fallback) | [auth.md](auth.md) | hmac-secret supported, spike built; `enroll` + `test` need touches |
 | eslogger prototype | [eslogger.md](eslogger.md) | Live run done: 4/4 detected, 0 drops, ~64% CPU at ~8.8k events/s; idle baseline pending |
-| Endpoint Security entitlement request | [es-entitlement-request.md](es-entitlement-request.md) | Draft; needs paid team + submission |
+| Endpoint Security entitlement request | [entitlement-request.md](../entitlement-request.md) | Ready to submit (CCFuse team) |
 
 ## Decisions so far
 

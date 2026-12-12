@@ -34,7 +34,7 @@ public struct LaunchItem: Identifiable, Sendable, Hashable {
     }
 }
 
-/// Inventory of launchd persistence locations (PLAN §4.4). Read-only.
+/// Inventory of launchd persistence locations (PLAN §5.4). Read-only.
 public enum Persistence {
     public static func launchItems() -> [LaunchItem] {
         let home = FileManager.default.homeDirectoryForCurrentUser.path

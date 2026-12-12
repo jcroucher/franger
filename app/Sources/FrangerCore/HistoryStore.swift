@@ -29,7 +29,7 @@ public struct HistoryScan: Sendable, Hashable, Identifiable {
     public let events: [HistoryEvent]
 }
 
-/// Local findings and snapshot database (PLAN §4.6, §8: SQLite, restrictive permissions).
+/// Local findings and snapshot database (PLAN §5.4, §8: SQLite, restrictive permissions).
 ///
 /// Stores redacted findings and snapshots of security settings, launch items, exposed listeners and
 /// projects, and records what changed between scans. Holds names, paths and states only, never secret
@@ -319,7 +319,7 @@ public struct SnapshotItem: Sendable, Hashable {
 }
 
 extension ScanResult {
-    /// The state Franger snapshots for change detection (PLAN §4.6).
+    /// The state Franger snapshots for change detection (PLAN §5.4).
     public func snapshotItems() -> [SnapshotItem] {
         var out: [SnapshotItem] = []
         for c in auditChecks where c.status != .unknown { // "couldn't tell" is not a change

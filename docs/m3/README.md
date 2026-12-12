@@ -14,7 +14,7 @@ Each protected env file has a **policy**:
 | `touch-id-and-yubikey` | both together |
 | `deny` | nothing except the recovery code; `run` refuses the file |
 
-The recovery code can open every key, because recovery is its whole purpose (PLAN §5.4).
+The recovery code can open every key, because recovery is its whole purpose (PLAN §6).
 
 ```sh
 frangerctl keys enroll-yubikey NAME [--pin]   # Touch ID to approve, then 2 touches; nothing stored on the key
@@ -40,7 +40,7 @@ Policies are **compiled into the key wraps**, not checked by a flag:
 - **Both factors.** For `touch-id-and-yubikey` there is one wrap. Its key is derived with HKDF over *both* ECDH shared secrets (one with the Secure Enclave key, one with the YubiKey-derived key), so either factor alone cannot open it.
 - **Changing a policy** re-wraps the key, which means opening it first. That needs the *current* policy's factors, so downgrading from "both" to "Touch ID" needs both.
 - **`deny`** deletes every wrap except the recovery wrap.
-- **Production defaults.** When a required factor isn't enrolled, `protect` and `policy` fail. They never quietly fall back to a weaker factor (PLAN §5.1). `protect` suggests a stronger policy for `.env.prod*` and `.env.live*` files.
+- **Production defaults.** When a required factor isn't enrolled, `protect` and `policy` fail. They never quietly fall back to a weaker factor (PLAN §6). `protect` suggests a stronger policy for `.env.prod*` and `.env.live*` files.
 - **Before a file changes**, `protect` proves the stored key opens *with the policy's factors*. If that proof fails, the unused key is discarded.
 
 ### YubiKey (FIDO2 hmac-secret, libfido2)
@@ -99,7 +99,7 @@ Anything that changes recipients or wraps a new project key must do two things f
   A crash at any point leaves a code you hold working. Rotating fails closed: there is never a window where a leaked old code keeps working after you've confirmed.
 - **Backup YubiKey.** Enrol it, then run `keys rewrap` with the *primary* key inserted. Enrolling with only Touch ID approval can't re-wrap YubiKey-only files, because Touch ID can't open them. Those files are reported, never silently skipped.
 
-## Tested (PLAN §10 cases)
+## Tested (PLAN §11 cases)
 
 `Tests/FrangerSecretsTests/StrongApprovalTests.swift` has 12 tests using a software FIDO2 authenticator. It behaves like the real protocol:
 - ES256 signatures over authData ‖ clientDataHash;
@@ -150,8 +150,8 @@ It uses a new temp folder and never your real data. Please also note how many To
 
 ## Not done (and why)
 
-- **Per-session / TTL approvals** (PLAN §5.1 "per session"). These need a long-running broker holding unwrapped keys, which is the XPC broker that needs a signed build. Today every launch is a fresh approval.
+- **Per-session / TTL approvals** (PLAN §6 "per session"). These need a long-running broker holding unwrapped keys, which is the XPC broker that needs a signed build. Today every launch is a fresh approval.
 - **Approval in the app.** The app's Protect sheet uses Touch ID only, so it can't protect under a YubiKey policy (it fails safely). Enrol, revoke and policy changes are CLI-only for now.
 - **Secret rotation** (new Dotenvx key, re-encrypt the file). This is the proper follow-up to a revoked or lost key.
 - **PIV** as an alternative to hmac-secret: not needed while FIDO2 works.
-- **libfido2 is linked from Homebrew**, and only by `frangerctl`. A release must vendor and pin it (PLAN §7).
+- **libfido2 is linked from Homebrew**, and only by `frangerctl`. A release must vendor and pin it (PLAN §8).

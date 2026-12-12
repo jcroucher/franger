@@ -1,6 +1,6 @@
 import Foundation
 
-/// Summary of one environment file. Holds variable NAMES and counts only — never values (PLAN §4.2, §4.3).
+/// Summary of one environment file. Holds variable NAMES and counts only — never values (PLAN §5.3, §4.3).
 public struct EnvFile: Identifiable, Sendable, Hashable {
     public enum Kind: String, Sendable {
         case template = "Template"         // .env.example, .env.sample …

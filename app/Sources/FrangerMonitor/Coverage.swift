@@ -1,7 +1,7 @@
 import Foundation
 
 /// What the monitor can and can't currently see. Shown prominently: a quiet monitor is only reassuring
-/// if it is actually running and seeing everything (PLAN §4.5).
+/// if it is actually running and seeing everything (PLAN §5.5).
 public struct CoverageGap: Sendable, Hashable, Identifiable {
     public enum Level: Int, Sendable, Comparable {
         case info, warning, problem

@@ -23,7 +23,7 @@ let package = Package(
         // Developer CLI: same core, text output. Useful for testing scans headlessly.
         .executableTarget(name: "FrangerCLI", dependencies: ["FrangerCore", "FrangerSecrets", "FrangerFIDO2", "FrangerMonitor"]),
         // YubiKey over Yubico libfido2 (BSD-2-Clause; what OpenSSH uses for -sk keys). Development links
-        // Homebrew's build; a release vendors and pins it (PLAN §7). Only the CLI links it for now.
+        // Homebrew's build; a release vendors and pins it (PLAN §8). Only the CLI links it for now.
         .systemLibrary(name: "CFido2", pkgConfig: "libfido2", providers: [.brew(["libfido2"])]),
         .target(name: "FrangerFIDO2", dependencies: ["CFido2", "FrangerSecrets"]),
         // Credential-access monitoring: eslogger provider, asset rules, correlation, baseline. No privileges of its own.

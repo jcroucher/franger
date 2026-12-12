@@ -297,7 +297,7 @@ public final class KeyStore: @unchecked Sendable {
     }
 
     /// Enrols a YubiKey (two touches: create the credential, then derive its recipient key). Needs an
-    /// existing factor (PLAN §5.1: enrolling a key is a privileged change). Existing entries are re-wrapped
+    /// existing factor (PLAN §6: enrolling a key is a privileged change). Existing entries are re-wrapped
     /// where `factor` can open them; see the returned report for the rest.
     public func enrollYubiKey(authenticator: FIDOAuthenticator, name: String, requireUV: Bool = false, pin: String? = nil,
                               factor: Factor) throws -> (Recipient, RewrapReport) {

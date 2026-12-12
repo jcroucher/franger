@@ -1,6 +1,6 @@
 # M0 — Dotenvx feasibility review
 
-**Question (PLAN §4.2, §5.3, §11):** can Franger use Dotenvx-encrypted `.env` files while a Franger-owned broker holds the decryption keys and enforces Touch ID / YubiKey policy, so that the upstream `dotenvx` CLI cannot bypass the policy by finding the key itself?
+**Question (PLAN §5.3, §5.3, §11):** can Franger use Dotenvx-encrypted `.env` files while a Franger-owned broker holds the decryption keys and enforces Touch ID / YubiKey policy, so that the upstream `dotenvx` CLI cannot bypass the policy by finding the key itself?
 
 **Short answer:** yes, but only if Franger does **not** use the upstream CLI as the decryption path. Use a Swift-native, format-compatible implementation in the broker (option b). The upstream CLI leaks the key to the child process and runs shell commands from `.env` files. It also searches several key stores that any same-user process can read.
 
@@ -114,7 +114,7 @@ Not in the table but related: values that start with `op://` (and Bitwarden refe
 - **Upstream plans.** Issue #776 (command-based `.env.keys` entries) was closed as "being worked on as part of Dotenvx Ops".
 - **v3.** The v3 Rust SDK adds a host key provider (`load_with_key_provider`) [V] `v3: dotenvx-rust/src/dotenvx_sdk/mod.rs:227-260`. Its default SDK path, however, **runs the CLI (`dotenvx sdk resolve|keyring`), which returns `private_key` in JSON** [V] `v3: dotenvx-rust/src/dotenvx_sdk/sdk_resolve.rs:8-60`. In v3, any process can therefore ask the CLI for a key that the CLI can reach. The v3 CLI source is **not** in the public repo: it is built in a private "Forge" (`v3: RELEASING.md`). Its keychain ACLs could not be reviewed. [I]
 
-**Conclusion for §5.3.** No upstream mechanism lets a broker supply a key while keeping it unretrievable by other processes:
+**Conclusion for PLAN §6.** No upstream mechanism lets a broker supply a key while keeping it unretrievable by other processes:
 - Anything the upstream CLI can find (environment, `.env.keys`, the `dotenvx` keychain service, 1Password/Bitwarden references, Armor), any other same-user process can also find by calling the same CLI or command.
 - So Franger must store keys **somewhere the upstream CLI never looks**. That means never service `dotenvx` in the keychain and never `.env.keys`.
 - Franger must also hand only plaintext values, never keys, to launched processes.
@@ -182,11 +182,11 @@ The broker approves the launch and then runs `DOTENV_PRIVATE_KEY_X=<key> dotenvx
 
 | Bypass or exposure | Severity |
 |---|---|
-| The **raw key is inherited by the child** and every descendant (§3.1). Any dependency can read it, persist it and decrypt every value in the file, now and later, offline and with no further approval. This breaks §5.3 step 5 ("never return raw keys") and single-use grants. | Critical |
+| The **raw key is inherited by the child** and every descendant (§3.1). Any dependency can read it, persist it and decrypt every value in the file, now and later, offline and with no further approval. This breaks PLAN §6 (secrets are released only to the approved launch) and single-use grants. | Critical |
 | **An edit to the `.env` file exfiltrates the key** on the next approved launch, through `$(…)` or `${DOTENV_PRIVATE_KEY…}` (§3.2). Coding agents edit `.env` files routinely. | Critical |
 | Command substitution runs `/bin/sh` on repository content during a broker-approved launch | High |
 | The upstream CLI is still independently callable. If a user, or Franger, ever puts the key in `.env.keys` or Keychain service `dotenvx`, any process can retrieve it without approval (§2). | High, but avoidable |
-| Supply chain: opaque minified bundles, an end-of-life embedded Node 20, ad-hoc-signed binaries, mutable CI action tags, and a major Rust rewrite with a closed CLI build arriving on 15 Dec. Franger would have to rebuild, pin, sign and notarise it itself (PLAN §7). | High |
+| Supply chain: opaque minified bundles, an end-of-life embedded Node 20, ad-hoc-signed binaries, mutable CI action tags, and a major Rust rewrite with a closed CLI build arriving on 15 Dec. Franger would have to rebuild, pin, sign and notarise it itself (PLAN §8). | High |
 | Variant (a′): run `dotenvx get --format json` and let Franger's launcher inject the values. This removes the inheritance problem, but command substitution remains and the key still sits in a Node process holding the parsed environment. | Still High |
 
 **Verdict: reject.**
@@ -196,7 +196,7 @@ The broker approves the launch and then runs `DOTENV_PRIVATE_KEY_X=<key> dotenvx
 - **Key custody.** The broker stores each project/environment's secp256k1 private key **wrapped to a Secure Enclave P-256 key** with `.biometryCurrentSet`, and/or to a YubiKey PIV (9d) recipient, plus a recovery recipient. This is the "recipient" design in [auth.md](auth.md). The wrapped blobs live in the data-protection keychain under a Franger-only access group once the app is signed.
 - **Nothing upstream can find.** Keys are never stored in `.env.keys`, service `dotenvx` or the environment.
 - **Launch.** After policy and factor checks, the broker unwraps the key, decrypts only the approved variables in-process, zeroises the key, and passes **plaintext values only** to the launcher. The launcher uses `posix_spawn` with an explicit environment and no shell.
-- **Bypass outcome.** Upstream `dotenvx` (or anything else) finds no key: not in the environment, not in `.env.keys`, not in the `dotenvx` keychain service. It fails with "missing private key". With SE wrapping, even a compromised broker process cannot decrypt without a fresh Touch ID (hardware-bound release, PLAN §5.4).
+- **Bypass outcome.** Upstream `dotenvx` (or anything else) finds no key: not in the environment, not in `.env.keys`, not in the `dotenvx` keychain service. It fails with "missing private key". With SE wrapping, even a compromised broker process cannot decrypt without a fresh Touch ID (hardware-bound release, PLAN §6).
 - **Residual risks (unchanged from the PLAN):**
   - An approved child holds plaintext secrets.
   - Same-user code can abuse approved workflows, for example by editing an approved script.
@@ -239,9 +239,9 @@ Also:
 - Use pinned upstream dotenvx in CI only, as a compatibility oracle.
 - Do **not** ship the upstream CLI.
 
-Update PLAN §6 ("Reviewed Dotenvx adapter") to read "Dotenvx-format-compatible native implementation".
+Update PLAN §7 ("Reviewed Dotenvx adapter") to read "Dotenvx-format-compatible native implementation".
 
-Then close PLAN §11, item 2: "a separate broker adapter **cannot** enforce policy on the upstream CLI; use broker-owned keys with a native implementation".
+Then close PLAN §12, item 2: "a separate broker adapter **cannot** enforce policy on the upstream CLI; use broker-owned keys with a native implementation".
 
 ### Follow-ups for M0/M2
 

@@ -1,6 +1,6 @@
 import Foundation
 
-/// One secret-like match in a project's files. Location and rule only: never the value (PLAN §4.3).
+/// One secret-like match in a project's files. Location and rule only: never the value (PLAN §5.2).
 public struct CodeSecret: Sendable, Hashable {
     public let relativePath: String
     public let rule: String

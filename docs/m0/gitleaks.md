@@ -1,6 +1,6 @@
 # Gitleaks — M0 feasibility review
 
-Component: Gitleaks **v8.30.1** (tag is lightweight → commit `83d9cd684c87d95d656c1458ef04895a7f1cbd8e`, 2026-03-12; latest release as of 2026-12-11). Licence MIT. Reviewed against PLAN §4.3, §7 and §10.
+Component: Gitleaks **v8.30.1** (tag is lightweight → commit `83d9cd684c87d95d656c1458ef04895a7f1cbd8e`, 2026-03-12; latest release as of 2026-12-11). Licence MIT. Reviewed against PLAN §5.2, §7 and §10.
 
 - Source read at the tag (shallow clone, nothing built or run from it). `file:line` citations below refer to that tree.
 - Tests ran on the Homebrew binary `/opt/homebrew/Cellar/gitleaks/8.30.1/bin/gitleaks` (arm64, Go 1.26.1, `-trimpath=true`, stdlib regex engine, ad-hoc signed).
@@ -123,7 +123,7 @@ Each file is processed by a single thread at roughly 9–10 MB/s, with up to 40 
   - Release builds use goreleaser with `-tags gore2regex` (pulls in the wazero WASM runtime) and `-s -w`, but **no `-trimpath`**. The Dockerfile uses `CGO_ENABLED=0`.
   - Release assets ship only a `checksums.txt`: no signatures and no provenance attestation. The tag is lightweight and the commit is unsigned (GitHub API: `verified:false`).
   - So Franger has to build from pinned source itself.
-- **Licence:** MIT ("Copyright (c) 2019 Zachary Rice"). Bundling a binary in a signed `.app` just needs the copyright and permission notice shipped, e.g. in Acknowledgements. Also ship the notices of every linked dependency (MIT/BSD/Apache-2.0 mix, e.g. cobra and afero are Apache-2.0), with any Apache NOTICE files. Generate these from the module graph (e.g. `go-licenses`) as part of the SBOM step (PLAN §7). Re-signing the binary with Franger's Developer ID is allowed.
+- **Licence:** MIT ("Copyright (c) 2019 Zachary Rice"). Bundling a binary in a signed `.app` just needs the copyright and permission notice shipped, e.g. in Acknowledgements. Also ship the notices of every linked dependency (MIT/BSD/Apache-2.0 mix, e.g. cobra and afero are Apache-2.0), with any Apache NOTICE files. Generate these from the module graph (e.g. `go-licenses`) as part of the SBOM step (PLAN §8). Re-signing the binary with Franger's Developer ID is allowed.
 
 ## 3. Recommendation
 
@@ -180,7 +180,7 @@ Also set the env vars `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null` and
    - Don't rely on `--timeout`.
 3. **Drop** `Secret`, `Message`, `Author`, `Email`, `Link`, `Fingerprint`, `Entropy` (or reduce it to a low/med/high bucket) and `Description` (use Franger's own rule catalogue). Either drop `Match`, or keep only the key name before `REDACTED` (e.g. `API_SECRET=`), because `Match` can carry the user, host or other context.
 4. **Keep** `RuleID`, `File` (stored relative to the approved root; `!` marks a path inside an archive), `SymlinkFile`, `StartLine`/`EndLine`, `Commit`, `Date` and `Tags` (e.g. `decoded:base64`).
-5. **Fingerprint** = `HMAC-SHA256(local key, rootID ‖ relPath ‖ ruleID ‖ commit ‖ startLine)`, which is location-based (PLAN §4.3). With `--redact`, a fingerprint based on the secret's value can't be computed, and none should be. If value-based deduplication is wanted later, it needs a separate design (an in-worker HMAC before redaction, with no core dumps). Don't remove `--redact` to get it.
+5. **Fingerprint** = `HMAC-SHA256(local key, rootID ‖ relPath ‖ ruleID ‖ commit ‖ startLine)`, which is location-based (PLAN §5.2). With `--redact`, a fingerprint based on the secret's value can't be computed, and none should be. If value-based deduplication is wanted later, it needs a separate design (an in-worker HMAC before redaction, with no core dumps). Don't remove `--redact` to get it.
 6. Add Franger rules for gaps in the default set: URL-embedded passwords, low-entropy `*_PASSWORD=` values (as low confidence), and commit messages (scan `git log --format=%B` through `stdin`).
 7. Ship `franger-gitleaks.toml` (extending the default) as a signed, versioned resource. Review the rule diff on every Gitleaks upgrade.
 

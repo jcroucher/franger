@@ -16,7 +16,7 @@ public struct Project: Identifiable, Sendable, Hashable {
     }
 }
 
-/// Finds development projects under user-approved roots and inventories their env files (PLAN §4.2).
+/// Finds development projects under user-approved roots and inventories their env files (PLAN §5.3).
 /// Does not follow symlinks, skips dependency/build folders, bounds depth and entry count.
 public enum ProjectDiscovery {
     static let skipDirs: Set<String> = ["node_modules", "vendor", ".git", ".hg", ".svn", ".build", "build", "dist",

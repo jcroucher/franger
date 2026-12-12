@@ -61,7 +61,7 @@ Verified 2026-12-11 (YubiKey 5C NFC, firmware 5.4.3):
 **Design notes:**
 - The hmac-secret depends on the credential **and** a salt Franger chooses. Using one salt per project or environment gives independent keys from a single enrolment.
 - **UV pitfall** (from the CTAP 2.1 spec; *verify*): authenticators derive hmac-secret from different internal secrets with and without user verification. A key wrapped without the PIN can't be unwrapped with it, and the reverse. Franger must record the UV mode used at wrap time, and re-wrap when the user later sets a PIN.
-- "YubiKey with PIN" policies (PLAN §5.1) need the user to set a FIDO2 PIN first. Onboarding should offer that.
+- "YubiKey with PIN" policies (PLAN §6) need the user to set a FIDO2 PIN first. Onboarding should offer that.
 - This key's **PIV** application uses the default PIN, PUK and management key. If Franger ever uses PIV, onboarding must make the user change them.
 - Firmware 5.4.3 PIV supports P-256 but not X25519.
 

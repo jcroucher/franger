@@ -1,7 +1,7 @@
 import Foundation
 import LocalAuthentication
 
-/// Runs a command with a project's env values (PLAN §4.2 launch, §5.3 step 5).
+/// Runs a command with a project's env values (PLAN §5.3 launch, §5.3 step 5).
 ///
 /// - Values are decrypted in this process and passed to the child as plain environment variables.
 ///   Private keys never reach the child, and `DOTENV_PRIVATE_KEY*` is removed from what it inherits,

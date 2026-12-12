@@ -1,6 +1,6 @@
 # M4: credential-access monitoring
 
-Status: built and tested on synthetic eslogger output. **No live run against real eslogger yet.** That needs sudo and Full Disk Access, so the user runs it (see "What you need to run" below).
+Status: built, tested on synthetic eslogger output, and checked live on 12 Dec 2026 (all 8 checks pass; see "Live run" below). Running it needs sudo and Full Disk Access, so the user starts it (see "What you need to run").
 
 ## What it does
 
@@ -45,7 +45,7 @@ Repeats are folded in two places:
 - **Accesses:** the same process, file and event kind within 5 s is recorded once (browsers reopen cookie databases constantly).
 - **Incidents:** a repeat within 10 minutes increases the existing incident's count, and its title and kinds are updated as it grows.
 
-### Baseline (PLAN §4.6)
+### Baseline (PLAN §5.4)
 
 - Learned pairs are `(accessor identity, asset category)`, each with first-seen and last-seen times, a count and the last cdhash.
 - The accessor identity is `apple:<signing id>`, `team:<team>:<signing id>`, or for unsigned code `binary:<path>#<cdhash>`, which pins the exact binary.

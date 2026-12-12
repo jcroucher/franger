@@ -211,7 +211,7 @@ struct PoliciesView: View {
     }
 }
 
-/// Detects connected YubiKeys by USB vendor ID (presence only — never used as proof of authorisation, PLAN §5.2).
+/// Detects connected YubiKeys by USB vendor ID (presence only — never used as proof of authorisation, PLAN §6).
 enum UsbDevices {
     static func yubiKeys() -> [String] {
         guard let match = IOServiceMatching("IOUSBHostDevice") as NSMutableDictionary? else { return [] }

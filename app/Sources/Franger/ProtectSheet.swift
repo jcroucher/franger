@@ -3,7 +3,7 @@ import FrangerSecrets
 import LocalAuthentication
 import SwiftUI
 
-/// Protect Project: set up keys if needed, preview, then encrypt after Touch ID (PLAN §4.2 steps 1–8).
+/// Protect Project: set up keys if needed, preview, then encrypt after Touch ID (PLAN §5.3 steps 1–8).
 /// Nothing changes until "Encrypt" is clicked and Touch ID succeeds. Values are never displayed.
 struct ProtectSheet: View {
     let project: Project

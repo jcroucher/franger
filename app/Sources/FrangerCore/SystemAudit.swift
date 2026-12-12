@@ -15,7 +15,7 @@ public struct AuditCheck: Identifiable, Sendable {
     public let severityIfFailing: Severity
 }
 
-/// Read-only native checks (PLAN §4.4). Unknown is never reported as safe.
+/// Read-only native checks (PLAN §5.4). Unknown is never reported as safe.
 public enum SystemAudit {
     public static func run() -> [AuditCheck] {
         [sip(), fileVault(), gatekeeper(), firewall(), stealthMode(), remoteLogin(), screenSharing(),

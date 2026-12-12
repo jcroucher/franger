@@ -4,7 +4,7 @@ import FrangerSecrets
 
 /// `FIDOAuthenticator` over Yubico libfido2 (BSD-2-Clause, the library OpenSSH uses for `-sk` keys).
 /// Talks USB HID directly: no root, no entitlements. Credentials are non-resident, so nothing is
-/// stored on the key. Development links Homebrew's libfido2; a release vendors and pins it (PLAN §7).
+/// stored on the key. Development links Homebrew's libfido2; a release vendors and pins it (PLAN §8).
 ///
 /// Franger does its own verification of every assertion (FIDO.verify); this layer only moves bytes
 /// and maps libfido2's errors to ones a person can act on.

@@ -9,7 +9,7 @@ public struct CommandResult: Sendable {
 }
 
 /// Runs system tools safely: absolute executable path, explicit arguments, minimal environment,
-/// no shell, no stdin, bounded runtime and output (PLAN §7).
+/// no shell, no stdin, bounded runtime and output (PLAN §8).
 public enum Subprocess {
     private final class Buffer: @unchecked Sendable { var data = Data() }
 

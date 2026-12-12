@@ -1,5 +1,5 @@
 #!/bin/zsh
-# Framework/loader compatibility check for protected projects (PLAN §10, docs/m2).
+# Framework/loader compatibility check for protected projects (PLAN §11, docs/m2).
 #
 #   scripts/compat/run-compat.sh WORKDIR
 #

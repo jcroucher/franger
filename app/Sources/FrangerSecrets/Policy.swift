@@ -1,13 +1,13 @@
 import Foundation
 
-/// Which factors must approve opening one env file's key (PLAN §5.1, per project and environment).
+/// Which factors must approve opening one env file's key (PLAN §6, per project and environment).
 ///
 /// Policies are enforced by **what the key is wrapped to**, not by a check a caller could skip:
 /// a "YubiKey" file has no Touch ID wrap, so the Secure Enclave cannot open it, and "Touch ID and
 /// YubiKey" wraps need a key derived from both. Changing a policy re-wraps the key, which needs the
 /// factors the *current* policy demands, so a downgrade needs the stronger factors.
 ///
-/// Every key is also wrapped to the recovery code (PLAN §5.4: explicit offline recovery, no hidden bypass).
+/// Every key is also wrapped to the recovery code (PLAN §6: explicit offline recovery, no hidden bypass).
 /// `run` refuses the recovery code for anything stricter than Touch ID: it is for getting access back
 /// (re-enrolling), not everyday launches. That refusal is software policy; the recovery code itself
 /// can always decrypt, which is the point of having one.

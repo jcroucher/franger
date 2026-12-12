@@ -1,6 +1,6 @@
 import Foundation
 
-/// Monitoring health and coverage, shown prominently in the app (PLAN §4.5: "show monitoring health and
+/// Monitoring health and coverage, shown prominently in the app (PLAN §5.5: "show monitoring health and
 /// coverage gaps"). Counters only; no paths or process details.
 public struct MonitorHealth: Sendable, Codable, Hashable {
     public enum State: String, Sendable, Codable { case running, stopped, failed }

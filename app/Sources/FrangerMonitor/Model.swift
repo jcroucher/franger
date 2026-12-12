@@ -40,7 +40,7 @@ public struct ProcessIdentity: Sendable, Hashable, Codable {
     }
 
     /// Stable identity used for baselines and exclusions: signer when there is one, otherwise the exact binary.
-    /// A team ID or platform signature says who built it, not that it is safe (PLAN §4.5).
+    /// A team ID or platform signature says who built it, not that it is safe (PLAN §5.5).
     public var accessorKey: String {
         if platformBinary, let s = signingID { return "apple:\(s)" }
         if let t = teamID, let s = signingID { return "team:\(t):\(s)" }

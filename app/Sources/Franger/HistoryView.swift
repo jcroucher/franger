@@ -1,7 +1,7 @@
 import FrangerCore
 import SwiftUI
 
-/// Timeline of what changed between scans, read from the local history database (PLAN §4.6).
+/// Timeline of what changed between scans, read from the local history database (PLAN §5.4).
 struct HistoryView: View {
     @Environment(AppModel.self) private var model
     @State private var showQuietScans = false

@@ -6,7 +6,7 @@ What Franger needs from Apple, and the text to submit. **Submit it yourself, sig
 
 | Entitlement | Needs a request? | Why |
 |---|---|---|
-| `com.apple.developer.endpoint-security.client` | **Yes** (this form) | Native monitoring (PLAN §4.5) and the protected-files gatekeeper (§4.7) |
+| `com.apple.developer.endpoint-security.client` | **Yes** (this form) | Native monitoring (PLAN §5.5) and the protected-files gatekeeper (§5.3) |
 | `com.apple.developer.system-extension.install` | No: enable "System Extension" on the App ID | Installs the ES extension |
 | Developer ID certificate, notarisation | No | Distribution outside the App Store |
 
@@ -46,5 +46,5 @@ Endpoint Security is required because no other API can identify the process open
 
 - Note any request ID shown after submission: there may be no confirmation email.
 - The reply (approval with usage instructions, or a denial) goes by email to the Apple ID that submitted the request. Timing varies from weeks to many months.
-- Meanwhile, development continues with eslogger (monitoring) and a disposable VM with SIP disabled (AUTH spike, PLAN §4.7).
-- When it's approved: choose and register the bundle IDs (app, plus `<app id>.es-extension`), add the entitlement to the extension's App ID, create a Developer ID provisioning profile containing it, and sign the extension with it. Then record the outcome in PLAN §11.
+- Meanwhile, development continues with eslogger (monitoring) and a disposable VM with SIP disabled (AUTH spikes, PLAN §10).
+- When it's approved: choose and register the bundle IDs (app, plus `<app id>.es-extension`), add the entitlement to the extension's App ID, create a Developer ID provisioning profile containing it, and sign the extension with it. Then record the outcome in PLAN §12.

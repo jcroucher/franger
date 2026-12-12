@@ -1,6 +1,6 @@
 import Foundation
 
-/// Turns provider events into redacted sensitive-access records, incidents and baseline changes (PLAN §4.5, §4.6).
+/// Turns provider events into redacted sensitive-access records, incidents and baseline changes (PLAN §5.5, §4.6).
 ///
 /// Bounded memory: the correlation window keeps at most `maxGroups` process groups with `maxPerGroup`
 /// recent accesses each, and the repeat filter at most `maxRecent` keys.

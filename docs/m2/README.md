@@ -2,7 +2,7 @@
 
 Status: **stage 1 done** (format, key custody, migration, launcher, CLI).
 
-The goal comes from PLAN §9: compatible test projects run without plaintext env files or keys on disk. That now works for a synthetic Node project.
+The goal comes from PLAN §10: compatible test projects run without plaintext env files or keys on disk. That now works for a synthetic Node project.
 
 ## What exists
 
@@ -72,7 +72,7 @@ Not yet tested here: Next.js (`@next/env`), Laravel (no PHP installed), python-d
 ## Not done yet (next stages)
 
 1. **App UI**: the Protect Project… sheet exists (key setup with a one-time recovery code, preview, Encrypt with Touch ID). Still missing: run presets, re-linking moved projects, showing which projects Franger holds keys for.
-2. **Separate broker process.** Decryption currently happens inside `frangerctl`/the app. PLAN §5.3 wants an XPC broker that checks callers' code signatures. That needs signed builds (M5 signing can be pulled forward for this).
+2. **Separate broker process.** Decryption currently happens inside `frangerctl`/the app. PLAN §6 wants an XPC broker that checks callers' code signatures. That needs signed builds (M5 signing can be pulled forward for this).
 3. **Keychain storage.** Wrapped blobs move into the data-protection keychain under a Franger access group once the app is signed. This changes where they live, not what protects them.
 4. **FIDO2/YubiKey recipient.** This waits for the `fido2-spike enroll/test` results on real hardware, then becomes a third recipient. M3 adds policy: which factor for which project or environment, and combined factors.
 5. **Framework compatibility**: Node, Ruby/Rails dotenv and Compose are checked (above). Still to do: Next.js, Laravel, python-dotenv, and a full `rails server` / `docker compose up` run.

@@ -4,7 +4,7 @@ Spike: `spikes/eslogger`. Run `./run.sh [seconds]`. It needs sudo, and the termi
 
 ## Design verified so far
 
-- `/usr/bin/eslogger` carries `com.apple.developer.endpoint-security.client` and `com.apple.private.endpoint-security.embeddedclient`. That doesn't transfer to our code, but it means **the only privileged process can be Apple's signed binary**. The parser (`es-spike`) reads eslogger's JSON lines on stdin as the normal user. That matches PLAN §6: keep privileged code minimal.
+- `/usr/bin/eslogger` carries `com.apple.developer.endpoint-security.client` and `com.apple.private.endpoint-security.embeddedclient`. That doesn't transfer to our code, but it means **the only privileged process can be Apple's signed binary**. The parser (`es-spike`) reads eslogger's JSON lines on stdin as the normal user. That matches PLAN §7: keep privileged code minimal.
 - `eslogger --list-events` works without root. Subscribing needs root and Full Disk Access for the responsible process.
 - Parser behaviour, tested with synthetic events:
   - Filters `open` events against sensitive-path rules in memory and prints redacted JSON lines (rule, path, time, process path, signing ID, team ID, pid, ppid, responsible pid, write flag).
@@ -50,6 +50,6 @@ Spike: `spikes/eslogger`. Run `./run.sh [seconds]`. It needs sudo, and the termi
 - [ ] Idle baseline (no burst) for eslogger CPU, and es-spike CPU and memory.
 - [ ] Add `clone`, `copyfile`, `rename`, `create`, `close` (modified) subscriptions and re-run the simulation.
 
-## Known limitations (from PLAN §4.5, unchanged)
+## Known limitations (from PLAN §5.5, unchanged)
 
 eslogger only notifies; it can't block. It's a diagnostic CLI whose JSON can change between macOS releases, which is why the parser tracks schema versions. File-open events don't prove that a secret was read or exfiltrated.

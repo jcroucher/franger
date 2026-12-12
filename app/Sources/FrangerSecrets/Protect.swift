@@ -1,7 +1,7 @@
 import CryptoKit
 import Foundation
 
-/// Encrypts a project's env files in place (PLAN §4.2 protection workflow, steps 1–8).
+/// Encrypts a project's env files in place (PLAN §5.3 protection workflow, steps 1–8).
 ///
 /// Safety rules:
 /// - `plan` only reads. Nothing changes without `apply`, and `apply` refuses a plan with blockers.
