@@ -28,18 +28,18 @@ It has two fields:
 
 If submitting returns an error 500 or a blank page, that's a known problem with the form; try again later.
 
-### Text to paste
+### Text to paste (the field takes about 2,000 characters; this is under 1,700)
 
 ```text
-We are building a local-first macOS security app for software developers. It finds exposed credentials in development projects, encrypts .env files and other sensitive data, and requires Touch ID and/or a hardware security key (YubiKey) before protected data can be used. All data stays on the Mac: there is no server component and no telemetry. It will be distributed with Developer ID, notarised, as a direct download. It complements antivirus software rather than replacing it.
+We are building a local-first macOS security app for software developers. It finds exposed credentials in projects, encrypts .env files and other sensitive data, and requires Touch ID or a hardware security key (YubiKey) before protected data is used. Everything stays on the Mac: no server, no telemetry. Distribution: Developer ID, notarised.
 
-Endpoint Security will be used by a single system extension with no UI, for two features:
+A single system extension with no UI will use Endpoint Security for two features:
 
-1. Credential access monitoring (NOTIFY events: open, exec, create, rename, unlink, clone, copyfile, exit). The app detects unexpected processes opening sensitive files: SSH keys, cloud CLI credentials, browser cookie and login stores, password manager databases and .env files. It correlates these into incidents (for example, one unfamiliar process reading several credential stores) and alerts the user. Events are filtered in memory with path-prefix rules; only matching, redacted events are stored, locally. Our working prototype, built on /usr/bin/eslogger, handles about 9,000 events per second with modest CPU use; the native client replaces it.
+1. Credential access monitoring (NOTIFY open, exec, create, rename, unlink, clone, copyfile). We detect unexpected processes opening SSH keys, cloud credentials, browser cookie stores, password manager databases and .env files, and alert the user. Events are filtered in memory; only matching, redacted events are stored locally. Our prototype on /usr/bin/eslogger handles about 9,000 events/s.
 
-2. Protected files (AUTH events: open, clone, copyfile, rename, unlink, link, truncate, readdir, exec, get_task). The user chooses files or folders to protect. The app stores them in encrypted APFS disk images and allows access only to processes the user has approved with Touch ID or a security key. Approved processes are identified by audit token, code signature and Team ID, and an approval applies to a single process instance. Every other process is denied, and the user is told. Inverted target-path muting limits AUTH events to the user's protected vaults and their image devices; exec and get_task are evaluated only for apps on the user's approved list and allowed immediately for everything else. Responses are made well within the message deadline; ordinary system activity is never delayed.
+2. Protected files (AUTH open, clone, copyfile, rename, unlink, link, truncate, readdir, exec, get_task). The user picks files or folders to protect; we store them in encrypted APFS disk images and allow access only to processes the user approved with Touch ID or a security key, identified by audit token and code signature. All other processes are denied. Inverted path muting limits AUTH events to the protected vaults, and responses are well within the deadline, so normal system activity is not delayed.
 
-Why Endpoint Security is required: no other supported API can identify the process opening a file and allow or deny the open before it happens. FSEvents and file coordination can neither identify the caller nor block access. Without per-process authorisation, an unlocked vault is readable by every process running as the user, which is exactly how infostealer malware takes developer credentials.
+Endpoint Security is required because no other API can identify the process opening a file and block it beforehand. Without it, an unlocked vault is readable by every process running as the user, which is how infostealers take developer credentials.
 ```
 
 ## After submitting
