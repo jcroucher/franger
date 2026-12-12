@@ -5,8 +5,9 @@ import FrangerCore
 //   --record  also save the scan to Franger's history database (FRANGER_DATA_DIR overrides its folder)
 var args = Array(CommandLine.arguments.dropFirst())
 if let status = runSecretsCommand(args) { exit(status) }
+if let status = runMonitorCommand(args) { exit(status) }
 guard args.first == "scan" else {
-    print("usage:\n  frangerctl scan [--record] [PROJECT_ROOT ...]\n" + secretsUsage)
+    print("usage:\n  frangerctl scan [--record] [PROJECT_ROOT ...]\n" + secretsUsage + "\n" + monitorUsage)
     exit(2)
 }
 args.removeFirst()

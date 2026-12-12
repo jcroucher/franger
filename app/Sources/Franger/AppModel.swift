@@ -49,6 +49,7 @@ final class AppModel {
     var selectedProjectID: String?
     var history = HistoryState()
     var heldKeys: [KeyStore.Entry] = [] // projects/files whose keys Franger holds
+    let monitor = MonitorModel()        // live-monitor state, polled from the monitor database
 
     /// Key entries store the realpath; discovery paths may differ in spelling (e.g. /tmp vs /private/tmp).
     func keysHeld(for project: Project) -> [KeyStore.Entry] {

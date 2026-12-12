@@ -1,0 +1,293 @@
+import Foundation
+import FrangerMonitor
+import FrangerSecrets
+
+// frangerctl monitor --stdin [options]        read eslogger JSON from stdin (pipe from `sudo /usr/bin/eslogger ...`)
+// frangerctl monitor replay FILE [options]    the same, from a saved eslogger capture
+//     --watch DIR          also watch a folder (repeatable)
+//     --sim-home DIR       also apply the home-folder rules to DIR (live check with synthetic files)
+//     --learning-hours N   baseline learning before "new accessor" alerts (default 168 = 7 days)
+//     --duration SECS      stop after SECS
+//     --quiet              print incidents only
+// frangerctl monitor status                   health, coverage gaps, recent incidents
+// frangerctl monitor exclude ACCESSOR [--category C] [--days N] [--note TEXT]
+// frangerctl monitor command                  print the eslogger pipeline to run
+//
+// The monitor runs as you. Only eslogger needs sudo; frangerctl refuses to run as root.
+
+let monitorUsage = """
+      frangerctl monitor --stdin | replay FILE [--watch DIR]... [--sim-home DIR] [--learning-hours N] [--duration SECS] [--quiet]
+      frangerctl monitor status | command | exclude ACCESSOR [--category C] [--days N] [--note TEXT]
+    """
+
+func runMonitorCommand(_ args: [String]) -> Int32? {
+    guard args.first == "monitor" else { return nil }
+    var a = Array(args.dropFirst())
+    do {
+        switch a.first {
+        case "--stdin": try monitorRun(input: nil, options: Array(a.dropFirst()))
+        case "replay":
+            a.removeFirst()
+            guard let file = a.first else { throw CLIError("replay needs a file") }
+            try monitorRun(input: file, options: Array(a.dropFirst()))
+        case "status": return try monitorStatus()
+        case "exclude": return try monitorExclude(Array(a.dropFirst()))
+        case "command":
+            print(Coverage.command(frangerctl: frangerctlInvocation()))
+            return 0
+        default:
+            print("usage:\n" + monitorUsage)
+            return 2
+        }
+    } catch {
+        return fail("\(error)")
+    }
+}
+
+func frangerctlInvocation() -> String {
+    let me = PathDisplay.canonical(CommandLine.arguments[0])
+    return me.hasPrefix("/") ? shellQuoted(me) : "frangerctl"
+}
+
+struct MonitorOptions {
+    var watch: [String] = []
+    var simHome: String?
+    var learningHours: Double = 168
+    var duration: Double?
+    var quiet = false
+
+    init(_ args: [String]) throws {
+        var i = 0
+        func value() throws -> String {
+            i += 1
+            guard i < args.count else { throw CLIError("\(args[i - 1]) needs a value") }
+            return args[i]
+        }
+        while i < args.count {
+            switch args[i] {
+            case "--watch": watch.append(PathDisplay.canonical(try value()))
+            case "--sim-home": simHome = PathDisplay.canonical(try value())
+            case "--learning-hours":
+                guard let h = Double(try value()), h >= 0 else { throw CLIError("--learning-hours needs a number") }
+                learningHours = h
+            case "--duration":
+                guard let d = Double(try value()), d > 0 else { throw CLIError("--duration needs a number of seconds") }
+                duration = d
+            case "--quiet": quiet = true
+            default: throw CLIError("unknown option \(args[i])")
+            }
+            i += 1
+        }
+    }
+}
+
+func monitorRules(_ o: MonitorOptions) -> RuleSet {
+    let protected = KeyStore.heldEntries().map { PathDisplay.canonical($0.projectPath) + "/" + $0.fileName }
+    var rules = RuleSet.defaults(frangerData: PathDisplay.canonical(MonitorStore.defaultDirectory), protectedEnvFiles: protected,
+                                 watched: o.watch)
+    if let sim = o.simHome { rules = rules.merged(with: .defaults(home: sim, frangerData: nil)) }
+    return rules
+}
+
+func monitorTrust() -> TrustPolicy {
+    var t = TrustPolicy()
+    if let exe = Bundle.main.executablePath {
+        t.frangerExecutableDirs = [(PathDisplay.canonical(exe) as NSString).deletingLastPathComponent]
+    }
+    return t
+}
+
+/// Live (stdin) or replay.
+func monitorRun(input: String?, options: [String]) throws -> Never {
+    let o = try MonitorOptions(options)
+    let store = try MonitorStore()
+    let rules = monitorRules(o)
+    var config = MonitorEngine.Config()
+    config.learningPeriod = o.learningHours * 3600
+    config.liveProcessLookup = input == nil // pids in a saved capture belong to processes long gone
+    let engine = try MonitorEngine(rules: rules, trust: monitorTrust(), store: store, config: config)
+
+    let fd: Int32
+    if let input {
+        fd = open(input, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { throw CLIError("cannot open \(input): \(String(cString: strerror(errno)))") }
+    } else {
+        fd = STDIN_FILENO
+        if isatty(fd) != 0 {
+            throw CLIError("pipe eslogger into this, e.g.\n  \(Coverage.command(frangerctl: frangerctlInvocation()))")
+        }
+    }
+    let session = MonitorSession(options: o, live: input == nil, store: store, engine: engine,
+                                 provider: EsloggerProvider(fileDescriptor: fd, interest: rules.isInteresting, lock: NSLock(),
+                                                            label: input == nil ? "eslogger" : "replay"))
+    FileHandle.standardError.write(Data(("Franger monitor: \(rules.rules.count) rules, data in \(PathDisplay.familiar(MonitorStore.defaultDirectory))"
+        + (engine.isLearning ? ", learning the baseline" : "") + ". Values and command lines are never recorded.\n").utf8))
+    session.start()
+}
+
+/// One lock guards the parser and engine: the reader thread holds it per line, the main thread per flush.
+final class MonitorSession: @unchecked Sendable {
+    let o: MonitorOptions
+    let live: Bool
+    let store: MonitorStore
+    let engine: MonitorEngine
+    let provider: EsloggerProvider
+    let lock: NSLock
+    let started = Date()
+    var lastReport = Date()
+    var sources: [DispatchSourceSignal] = []
+    var timer: DispatchSourceTimer?
+
+    init(options: MonitorOptions, live: Bool, store: MonitorStore, engine: MonitorEngine, provider: EsloggerProvider) {
+        o = options
+        self.live = live
+        self.store = store
+        self.engine = engine
+        self.provider = provider
+        lock = provider.lock!
+    }
+
+    func start() -> Never {
+        signal(SIGPIPE, SIG_IGN)
+        for sig in [SIGINT, SIGTERM, SIGHUP] {
+            signal(sig, SIG_IGN)
+            let s = DispatchSource.makeSignalSource(signal: sig, queue: .main)
+            s.setEventHandler { self.finish("stopped by signal") }
+            s.resume()
+            sources.append(s)
+        }
+        let t = DispatchSource.makeTimerSource(queue: .main)
+        t.schedule(deadline: .now() + 1, repeating: 1)
+        t.setEventHandler { self.tick() }
+        t.resume()
+        timer = t
+        Thread {
+            self.provider.run(self.engine.handle)
+            DispatchQueue.main.async { self.finish(self.live ? "eslogger stream ended" : nil) }
+        }.start()
+        dispatchMain()
+    }
+
+    func emitOutput() { // caller holds the lock
+        let (accesses, incidents) = engine.drain()
+        if !o.quiet {
+            for a in accesses where !a.trust.isExpected { print(describe(a)) }
+        }
+        for i in incidents { print(describe(i)) }
+        fflush(stdout)
+    }
+
+    func tick() {
+        lock.lock()
+        emitOutput()
+        provider.parser.touch()
+        do { try engine.flush(health: provider.health) } catch {
+            FileHandle.standardError.write(Data("frangerctl: could not save: \(error)\n".utf8))
+        }
+        let h = provider.health
+        lock.unlock()
+        if Date().timeIntervalSince(lastReport) >= 10 {
+            lastReport = Date()
+            FileHandle.standardError.write(Data((summary(h, engine: nil) + "\n").utf8))
+        }
+        if let d = o.duration, Date().timeIntervalSince(started) >= d { finish("duration reached") }
+    }
+
+    func finish(_ note: String?) -> Never {
+        lock.lock()
+        emitOutput()
+        if provider.health.lines == 0 && live {
+            provider.parser.markEnded(error: "eslogger produced no events (it needs sudo, and the terminal needs Full Disk Access)")
+        } else {
+            provider.parser.markEnded()
+        }
+        try? engine.flush(health: provider.health)
+        try? store.prune()
+        let h = provider.health
+        FileHandle.standardError.write(Data((summary(h, engine: engine) + (note.map { "\n" + $0 } ?? "") + "\n").utf8))
+        exit(h.state == .failed ? 1 : 0)
+    }
+}
+
+func describe(_ a: SensitiveAccess) -> String {
+    let p = a.process
+    let who = [p.signingID ?? p.displayName, p.teamID.map { "team \($0)" } ?? (p.platformBinary ? "Apple" : "unsigned/ad-hoc"),
+               "pid \(p.pid)"].joined(separator: ", ")
+    let from = a.responsiblePath.map { ", launched from \(($0 as NSString).lastPathComponent)" } ?? ""
+    let dest = a.destination.map { " → \(PathDisplay.familiar($0))" } ?? ""
+    return "\(time(a.time))  \(a.kind.rawValue)\(a.write ? "(w)" : "")  [\(a.category.rawValue)] \(a.displayPath)\(dest)  ← \(who)\(from)"
+}
+
+func describe(_ i: Incident) -> String {
+    "\(time(i.lastSeen))  !! \(i.severity.label.uppercased()): \(i.title) — \(i.detail)"
+}
+
+func time(_ d: Date) -> String { d.formatted(date: .omitted, time: .standard) }
+
+func summary(_ h: MonitorHealth, engine: MonitorEngine?) -> String {
+    var s = String(format: "monitor: %d events (%.0f/s), %d sensitive, %d incidents, dropped %d, parse failures %d",
+                   h.lines, h.eventsPerSecond, engine?.stats.sensitive ?? h.sensitive, engine?.stats.incidents ?? h.incidents,
+                   h.dropped, h.parseFailures)
+    if !h.schemaVersions.isEmpty { s += ", " + h.schemaVersions.joined(separator: "; ") }
+    if !h.unknownShape.isEmpty { s += ", unknown shapes " + h.unknownShape.map { "\($0.key)=\($0.value)" }.sorted().joined(separator: " ") }
+    if let e = h.lastError { s += "\n  " + e }
+    return s
+}
+
+func monitorStatus() throws -> Int32 {
+    guard let store = MonitorStore(readOnlyDirectory: MonitorStore.defaultDirectory) else {
+        print("The monitor has never run. Start it from a terminal with Full Disk Access:\n  \(Coverage.command(frangerctl: frangerctlInvocation()))")
+        return 0
+    }
+    let h = try store.health()
+    if let h {
+        let state = h.isStale() ? "stale (no report since \(h.updatedAt.formatted()))" : h.state.rawValue
+        print("State: \(state) · provider \(h.provider) · started \(h.startedAt.formatted())")
+        print(summary(h, engine: nil))
+    }
+    print("\nCoverage")
+    for g in Coverage.gaps(h) { print("  \(["·", "!", "✗"][g.level.rawValue]) \(g.text)") }
+    let baseline = try store.baseline()
+    print("\nBaseline: \(baseline.count) known (program, asset kind) pairs; learning began \(try store.meta("learning_started").flatMap(Double.init).map { Date(timeIntervalSince1970: $0).formatted() } ?? "—")")
+    let excl = try store.exclusions()
+    if !excl.isEmpty {
+        print("Exclusions:")
+        for e in excl { print("  \(e.accessor) \(e.category?.rawValue ?? "all") until \(e.expiresAt.formatted()) — \(e.note)") }
+    }
+    let incidents = try store.incidents(limit: 20)
+    print("\nIncidents: \(incidents.isEmpty ? "none" : "")")
+    for i in incidents {
+        let p = i.process
+        print("  [\(i.severity.label)] \(i.title) ×\(i.count) (last \(i.lastSeen.formatted()))")
+        print("      \(i.detail)")
+        print("      \(p.executablePath) · \(p.signingID ?? "no signing ID") · \(p.teamID.map { "team \($0)" } ?? (p.platformBinary ? "Apple" : "unsigned/ad-hoc")) · pid \(p.pid)"
+              + (i.responsiblePath.map { " · launched from \($0)" } ?? "") + "\n      accessor: \(i.accessorKey)")
+    }
+    return 0
+}
+
+func monitorExclude(_ args: [String]) throws -> Int32 {
+    guard let accessor = args.first, !accessor.hasPrefix("--") else { throw CLIError("exclude needs an accessor (see `monitor status`)") }
+    var category: AssetCategory?
+    var days = 30.0
+    var note = ""
+    var i = 1
+    while i < args.count {
+        guard i + 1 < args.count else { throw CLIError("\(args[i]) needs a value") }
+        switch args[i] {
+        case "--category":
+            guard let c = AssetCategory(rawValue: args[i + 1]) else {
+                throw CLIError("unknown category; one of: \(AssetCategory.allCases.map(\.rawValue).joined(separator: ", "))")
+            }
+            category = c
+        case "--days": guard let d = Double(args[i + 1]) else { throw CLIError("--days needs a number") }; days = d
+        case "--note": note = args[i + 1]
+        default: throw CLIError("unknown option \(args[i])")
+        }
+        i += 2
+    }
+    let store = try MonitorStore()
+    try store.addExclusion(accessor: accessor, category: category, days: days, note: note)
+    print("Excluded \(accessor) (\(category?.label ?? "all assets")) for \(days.formatted()) days. Accesses are still recorded; only alerts are quiet.")
+    return 0
+}

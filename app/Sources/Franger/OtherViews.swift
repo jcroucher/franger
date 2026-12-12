@@ -4,21 +4,6 @@ import LocalAuthentication
 import FrangerSecrets
 import SwiftUI
 
-struct LiveMonitorView: View {
-    var body: some View {
-        PlannedModuleView(
-            section: .monitor, milestone: "M4",
-            summary: "See which process opens your SSH keys, cloud credentials, browser password stores and .env files — and flag the unusual ones.",
-            points: [
-                "Prototype proven in M0: Apple's eslogger caught every simulated credential read, with no dropped events at ~8,800 events/s.",
-                "Needs a small privileged helper with its own Full Disk Access, installed through macOS's supported mechanism.",
-                "Allowlists by code signature, never by path — Spotlight, your antivirus and each app's own store access are expected.",
-                "Notifications only. Blocking needs Apple's Endpoint Security entitlement (M6).",
-            ],
-            footnote: "A file being opened doesn't prove a secret was stolen. Franger will say what it saw, not more.")
-    }
-}
-
 struct ComponentsView: View {
     struct Component: Identifiable {
         var id: String { name }
@@ -33,8 +18,8 @@ struct ComponentsView: View {
               role: "Encrypted .env files — implemented natively, upstream CLI not used", status: "Planned (M2)", statusColor: .purple),
         .init(name: "libfido2 (Yubico)", version: "1.17.0", licence: "BSD-2-Clause", role: "YubiKey FIDO2 hmac-secret",
               status: "M0 spike only", statusColor: .purple),
-        .init(name: "eslogger (Apple)", version: "macOS 27", licence: "System binary", role: "Credential-access monitoring prototype",
-              status: "M0 spike only", statusColor: .purple),
+        .init(name: "eslogger (Apple)", version: "macOS 27", licence: "System binary", role: "Credential-access monitoring (notifications only)",
+              status: "Used when you start the monitor (sudo) · not bundled", statusColor: .orange),
     ]
 
     var body: some View {
