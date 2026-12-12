@@ -18,6 +18,8 @@ mkdir -p $APP/Contents/MacOS $APP/Contents/Resources
 cp $BIN $APP/Contents/MacOS/Franger
 cp $CTL $APP/Contents/MacOS/frangerctl
 [[ -f Resources/AppIcon.icns ]] && cp Resources/AppIcon.icns $APP/Contents/Resources/
+# Brand images (SwiftPM resource bundle; Bundle.module finds it in Contents/Resources).
+cp -R $(swift build -c $CONFIG --show-bin-path)/Franger_Franger.bundle $APP/Contents/Resources/
 
 VERSION=$(git describe --tags --always 2>/dev/null || echo dev)
 cat > $APP/Contents/Info.plist <<PLIST

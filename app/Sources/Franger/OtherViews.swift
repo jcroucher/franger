@@ -211,7 +211,17 @@ struct SettingsView: View {
                 Card(title: "Privacy", symbol: "hand.raised") {
                     Label("Everything stays on this Mac. Franger makes no network connections.", systemImage: "wifi.slash")
                     Label("Secret values are never displayed, logged or stored — only names, locations and counts.", systemImage: "eye.slash")
-                    Label("This version is read-only: it changes no files or settings.", systemImage: "doc.badge.ellipsis")
+                    Label("Files change only when you protect a project, and only after you confirm with Touch ID.", systemImage: "doc.badge.ellipsis")
+                }
+                Card {
+                    HStack(spacing: 18) {
+                        BrandImage(image: Brand.appIcon).frame(width: 72, height: 72)
+                        VStack(alignment: .leading, spacing: 6) {
+                            BrandImage(image: Brand.lockup).frame(height: 34)
+                            Text("Version \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev") · open source · keeps your secrets on this Mac")
+                                .font(.callout).foregroundStyle(.secondary)
+                        }
+                    }
                 }
             }
             .padding(28)

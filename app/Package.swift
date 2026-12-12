@@ -17,7 +17,9 @@ let package = Package(
         // Read-only scanning and audit logic. No UI, no network.
         .target(name: "FrangerCore"),
         // SwiftUI app.
-        .executableTarget(name: "Franger", dependencies: ["FrangerCore", "FrangerSecrets", "FrangerMonitor"]),
+        .executableTarget(name: "Franger", dependencies: ["FrangerCore", "FrangerSecrets", "FrangerMonitor"],
+                          // Brand images, derived from Resources/Brand by scripts/make-brand-assets.swift.
+                          resources: [.copy("Resources")]),
         // Developer CLI: same core, text output. Useful for testing scans headlessly.
         .executableTarget(name: "FrangerCLI", dependencies: ["FrangerCore", "FrangerSecrets", "FrangerFIDO2", "FrangerMonitor"]),
         // YubiKey over Yubico libfido2 (BSD-2-Clause; what OpenSSH uses for -sk keys). Development links

@@ -109,6 +109,13 @@ struct PageHeader<Accessory: View>: View {
                 if let subtitle { Text(subtitle).font(.callout).foregroundStyle(.secondary) }
             }
             Spacer()
+            if let art = Brand.screen(section) {
+                // The screen's illustration, faded at the edges into the backdrop.
+                Image(nsImage: art).resizable().interpolation(.high).aspectRatio(contentMode: .fit)
+                    .frame(height: 150)
+                    .mask(RadialGradient(colors: [.black, .black, .clear], center: .center, startRadius: 0, endRadius: 100))
+                    .padding(.vertical, -20) // let it overhang the header a little instead of pushing the page down
+            }
             accessory
         }
         .padding(.bottom, 4)

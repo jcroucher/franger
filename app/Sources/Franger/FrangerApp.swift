@@ -90,7 +90,8 @@ struct Sidebar: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 10) {
-                IconTile(symbol: "shield.lefthalf.filled", colors: Section.overview.colors, size: 30)
+                BrandImage(image: Brand.appIcon).frame(width: 38, height: 38)
+                    .shadow(color: Section.overview.colors[1].opacity(0.4), radius: 6, y: 2)
                 VStack(alignment: .leading, spacing: 0) {
                     Text("Franger").font(.system(size: 17, weight: .bold, design: .rounded))
                     Text(AppModel.sandboxDirectory == nil ? "Developer security" : "Sandbox")

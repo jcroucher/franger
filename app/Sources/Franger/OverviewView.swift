@@ -3,6 +3,7 @@ import SwiftUI
 
 struct OverviewView: View {
     @Environment(AppModel.self) private var model
+    @State private var width: CGFloat = 0
 
     var body: some View {
         ScrollView {
@@ -18,6 +19,7 @@ struct OverviewView: View {
             .padding(.bottom, 32)
         }
         .scrollIndicators(.never)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
     }
 
     var needsAttention: [Finding] { model.findings.filter { $0.severity >= .medium } }
@@ -55,6 +57,15 @@ struct OverviewView: View {
                 .padding(.top, 8)
             }
             Spacer(minLength: 0)
+            if width > 1000 { // the illustration only when there is room for it beside the orb and text
+                BrandImage(image: !firstScan && !model.isScanning && n == 0 ? Brand.heroProtected : Brand.heroScanning)
+                    .frame(width: width > 1250 ? 280 : 220)
+                    // The artwork's own edge is a rough dark halo: fade it into the backdrop.
+                    .mask(RadialGradient(colors: [.black, .black, .clear], center: .center, startRadius: 0,
+                                         endRadius: (width > 1250 ? 280 : 220) * 0.52))
+                    .transition(.opacity.combined(with: .scale(scale: 0.95)))
+                    .id(!firstScan && !model.isScanning && n == 0)
+            }
         }
         .padding(.vertical, 18)
         .animation(.spring(duration: 0.4), value: n)

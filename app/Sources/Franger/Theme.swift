@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// Franger's look: a dark, full-bleed window whose backdrop takes on the colour of the current section, frosted
@@ -142,4 +143,48 @@ struct HoverLift: ViewModifier {
 
 extension View {
     func hoverLift() -> some View { modifier(HoverLift()) }
+}
+
+/// Brand artwork bundled with the app (Sources/Franger/Resources).
+enum Brand {
+    static func image(_ name: String) -> NSImage? {
+        guard let url = ["heic", "png"].lazy.compactMap({ Bundle.module.url(forResource: name, withExtension: $0, subdirectory: "Resources") }).first
+        else { return nil }
+        return NSImage(contentsOf: url)
+    }
+
+    static let appIcon = image("AppIconArtwork")
+    static let mark = image("FrangerMark")
+    static let lockup = image("FrangerLockup")
+    static let heroScanning = image("HeroScanning")
+    static let heroProtected = image("HeroProtected")
+
+    /// Per-screen illustration, if one has been added (Resources/Brand/screen-<key>.webp → Screen-<key>.heic).
+    static func screen(_ section: Section) -> NSImage? { screens[section] ?? nil }
+    private static let screens: [Section: NSImage?] = Dictionary(uniqueKeysWithValues: Section.allCases.map { ($0, image("Screen-" + $0.artKey)) })
+}
+
+extension Section {
+    /// File-name key for the section's artwork: screen-<key>.webp.
+    var artKey: String {
+        switch self {
+        case .overview: "overview"
+        case .projects: "projects"
+        case .secrets: "secrets"
+        case .monitor: "monitor"
+        case .audit: "audit"
+        case .history: "history"
+        case .components: "components"
+        case .policies: "authentication"
+        case .settings: "settings"
+        }
+    }
+}
+
+/// A bundled image, or nothing if it is missing (a development build without resources).
+struct BrandImage: View {
+    let image: NSImage?
+    var body: some View {
+        if let image { Image(nsImage: image).resizable().interpolation(.high).aspectRatio(contentMode: .fit) }
+    }
 }
