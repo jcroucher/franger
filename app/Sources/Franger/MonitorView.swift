@@ -60,6 +60,12 @@ final class MonitorModel {
 }
 
 struct LiveMonitorView: View {
+    /// In the playground (sandbox) the monitor must write where this window reads, so the command carries the folder.
+    var monitorCommand: String {
+        let env = AppModel.sandboxDirectory.map { "FRANGER_DATA_DIR=\(shellQuoted($0)) " } ?? ""
+        return Coverage.command(frangerctl: env + shellQuotedPath(model.frangerctlPath))
+    }
+
     @Environment(AppModel.self) private var model
     @State private var unexpectedOnly = true
     @State private var copied = false
@@ -124,13 +130,13 @@ struct LiveMonitorView: View {
                     Text("Start it from a terminal app that has Full Disk Access (System Settings › Privacy & Security). Only Apple's eslogger runs with sudo; Franger runs as you.")
                         .font(.callout)
                     HStack(alignment: .top) {
-                        Text(verbatim: Coverage.command(frangerctl: shellQuotedPath(model.frangerctlPath)))
+                        Text(verbatim: monitorCommand)
                             .font(.callout.monospaced()).textSelection(.enabled)
                             .padding(8).frame(maxWidth: .infinity, alignment: .leading)
                             .background(Color.black.opacity(0.25), in: RoundedRectangle(cornerRadius: 8))
                         Button(copied ? "Copied" : "Copy") {
                             NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(Coverage.command(frangerctl: shellQuotedPath(model.frangerctlPath)), forType: .string)
+                            NSPasteboard.general.setString(monitorCommand, forType: .string)
                             copied = true
                         }
                         .buttonStyle(PillButtonStyle(colors: Section.monitor.colors, compact: true))
