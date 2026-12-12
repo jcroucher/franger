@@ -29,7 +29,16 @@ func sipEnabled() -> Bool? {
     return s.contains("status: enabled") ? true : s.contains("disabled") ? false : nil
 }
 
+/// As root, run only from a location nobody but root can change (see NativeClientInstall).
+func refuseUnsafeRoot() {
+    guard geteuid() == 0, let me = Bundle.main.executablePath.map(PathDisplay.canonical),
+          !NativeClientInstall.isRootOnly(me) else { return }
+    fail("refusing to run as root from \(me): it (or a folder above it) can be changed without admin rights.\n"
+         + "Install it first:  " + NativeClientInstall.installCommand(from: me) + "\nthen run \(NativeClientInstall.path) instead.")
+}
+
 func probe() -> Never {
+    refuseUnsafeRoot()
     let status = NativeClient.probe()
     let sip = sipEnabled()
     let line: [String: Any] = [
@@ -60,6 +69,7 @@ func stream(_ args: [String]) -> Never {
         i += 2
     }
     guard let home else { fail("--home is required: whose credentials to watch (e.g. --home \"$HOME\")") }
+    refuseUnsafeRoot()
     if isatty(STDOUT_FILENO) != 0 { fail("pipe this into `frangerctl monitor --native-stdin`") }
 
     // The same default rules the monitor uses, as a cheap pre-filter. The monitor re-checks everything.
@@ -129,7 +139,9 @@ default:
     print("""
     usage:
       franger-es probe
-      sudo franger-es stream --home DIR [--data DIR] [--watch DIR]... | frangerctl monitor --native-stdin
+      sudo \(NativeClientInstall.path) stream --home DIR [--data DIR] [--watch DIR]... | frangerctl monitor --native-stdin
+    (as root it only runs from a root-owned location; install with:
+      \(NativeClientInstall.installCommand(from: "path/to/franger-es")))
     """)
     exit(2)
 }

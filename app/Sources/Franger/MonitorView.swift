@@ -80,8 +80,11 @@ struct LiveMonitorView: View {
     var monitorCommand: String {
         let env = AppModel.sandboxDirectory.map { "FRANGER_DATA_DIR=\(shellQuoted($0)) " } ?? ""
         if model.monitor.nativeClientPossible {
-            let es = (model.frangerctlPath as NSString).deletingLastPathComponent + "/franger-es"
-            return env + Coverage.nativeCommand(frangerctl: env + shellQuotedPath(model.frangerctlPath), frangerES: shellQuotedPath(es))
+            // Only the root-owned installed copy is ever run with sudo; the one in the app bundle is user-writable.
+            let stream = Coverage.nativeCommand(frangerctl: env + shellQuotedPath(model.frangerctlPath))
+            if NativeClientInstall.installed != nil { return stream }
+            let built = (model.frangerctlPath as NSString).deletingLastPathComponent + "/franger-es"
+            return NativeClientInstall.installCommand(from: built) + " && \\\n" + stream
         }
         return Coverage.command(frangerctl: env + shellQuotedPath(model.frangerctlPath))
     }
@@ -149,7 +152,9 @@ struct LiveMonitorView: View {
             if !snap.isRunning {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(model.monitor.nativeClientPossible
-                         ? "Start it from a terminal app that has Full Disk Access (System Settings › Privacy & Security). Franger's own Endpoint Security client runs with sudo and does nothing but report events; the database stays yours."
+                         ? (NativeClientInstall.installed != nil
+                            ? "Start it from a terminal app that has Full Disk Access (System Settings › Privacy & Security). Franger's own Endpoint Security client runs with sudo from a root-owned folder and only reports events; the database stays yours."
+                            : "Start it from a terminal app that has Full Disk Access (System Settings › Privacy & Security). The first part copies franger-es to a folder only root can change, so no other program can swap what sudo runs. Do this only with a Franger you built yourself.")
                          : "Start it from a terminal app that has Full Disk Access (System Settings › Privacy & Security). Only Apple's eslogger runs with sudo; Franger runs as you.")
                         .font(.callout)
                     HStack(alignment: .top) {

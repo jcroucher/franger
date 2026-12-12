@@ -19,12 +19,13 @@ public enum Coverage {
     }
 
     /// The pipeline for Franger's native client (developer mode, or full mode before the background extension).
-    public static func nativeCommand(frangerctl: String = "frangerctl", frangerES: String = "franger-es") -> String {
+    /// `frangerES` must be the root-owned installed copy (`NativeClientInstall`), never one the user can write.
+    public static func nativeCommand(frangerctl: String = "frangerctl", frangerES: String = NativeClientInstall.path) -> String {
         let data = PathDisplay.canonical(MonitorStore.defaultDirectory)
         return "sudo \(frangerES) stream --home \"$HOME\" --data \(shellQuote(data)) | \(frangerctl) monitor --native-stdin"
     }
 
-    static func shellQuote(_ s: String) -> String {
+    public static func shellQuote(_ s: String) -> String {
         s.allSatisfy { $0.isLetter || $0.isNumber || "/._-".contains($0) } ? s : "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 

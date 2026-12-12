@@ -44,7 +44,7 @@ public enum RunMode: String, Sendable, Codable, CaseIterable {
         case .developer:
             ["A Franger build from source (`scripts/build-app.sh`).",
              "System Integrity Protection turned off from macOS Recovery (`csrutil disable`). Use a test Mac or a virtual machine.",
-             "Run `sudo franger-es stream … | frangerctl monitor --native-stdin` (see docs/run-modes.md), from a terminal with Full Disk Access."]
+             "Install franger-es into a root-owned folder once, then start it from a terminal with Full Disk Access (the Live Monitor page shows both commands; docs/run-modes.md)."]
         case .reduced:
             ["Nothing to install. For monitoring: run the eslogger command from a terminal with Full Disk Access, with your admin password."]
         }

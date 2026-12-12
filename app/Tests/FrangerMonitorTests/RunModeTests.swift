@@ -78,3 +78,30 @@ import Testing
         }
     }
 }
+
+@Suite struct NativeClientInstallTests {
+    @Test func onlyRootOwnedChainsAreSafeForSudo() throws {
+        #expect(NativeClientInstall.isRootOnly("/usr/bin/true"))
+        #expect(!NativeClientInstall.isRootOnly("relative/franger-es"))
+        #expect(!NativeClientInstall.isRootOnly("/nonexistent/franger-es"))
+
+        // A file the user owns, as in a build folder or Franger.app in the user's folder.
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("franger-root-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let mine = dir.appendingPathComponent("franger-es").path
+        FileManager.default.createFile(atPath: mine, contents: Data())
+        #expect(!NativeClientInstall.isRootOnly(PathDisplay.canonical(mine)))
+
+        // A symlink to a root-owned binary is still refused: the link itself could be re-pointed.
+        let link = dir.appendingPathComponent("link").path
+        try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: "/usr/bin/true")
+        #expect(!NativeClientInstall.isRootOnly(link))
+    }
+
+    @Test func commandsNeverSudoAUserWritableClient() {
+        #expect(Coverage.nativeCommand().contains("sudo \(NativeClientInstall.path) stream"))
+        #expect(NativeClientInstall.installCommand(from: "/Users/me/x/franger-es")
+                == "sudo /usr/bin/install -o root -g wheel -m 755 /Users/me/x/franger-es \(NativeClientInstall.path)")
+    }
+}

@@ -35,9 +35,7 @@ func runMonitorCommand(_ args: [String]) -> Int32? {
         case "status": return try monitorStatus()
         case "exclude": return try monitorExclude(Array(a.dropFirst()))
         case "command":
-            print(a.dropFirst().first == "--native"
-                  ? Coverage.nativeCommand(frangerctl: frangerctlInvocation(), frangerES: frangerESInvocation())
-                  : Coverage.command(frangerctl: frangerctlInvocation()))
+            print(a.dropFirst().first == "--native" ? nativePipeline() : Coverage.command(frangerctl: frangerctlInvocation()))
             return 0
         default:
             print("usage:\n" + monitorUsage)
@@ -48,11 +46,17 @@ func runMonitorCommand(_ args: [String]) -> Int32? {
     }
 }
 
-/// franger-es next to this frangerctl (inside Franger.app, or the build folder), else the bare name.
-func frangerESInvocation() -> String {
+/// The native-client pipeline. Uses only the root-owned installed copy; if there is none, says how to install the
+/// franger-es next to this frangerctl first (never suggests sudo on a file the user can write).
+func nativePipeline() -> String {
+    let stream = Coverage.nativeCommand(frangerctl: frangerctlInvocation())
+    if NativeClientInstall.installed != nil { return stream }
     let me = PathDisplay.canonical(CommandLine.arguments[0])
-    let sibling = (me as NSString).deletingLastPathComponent + "/franger-es"
-    return me.hasPrefix("/") && FileManager.default.isExecutableFile(atPath: sibling) ? shellQuoted(sibling) : "franger-es"
+    let built = (me as NSString).deletingLastPathComponent + "/franger-es"
+    let install = FileManager.default.isExecutableFile(atPath: built)
+        ? NativeClientInstall.installCommand(from: built)
+        : "# build Franger, then: " + NativeClientInstall.installCommand(from: "path/to/franger-es")
+    return "# once: install franger-es where only root can change it (use a build you made)\n\(install)\n\(stream)"
 }
 
 func frangerctlInvocation() -> String {
@@ -125,8 +129,7 @@ func monitorRun(input: String?, native: Bool = false, options: [String]) throws 
     } else {
         fd = STDIN_FILENO
         if isatty(fd) != 0 {
-            let example = native ? Coverage.nativeCommand(frangerctl: frangerctlInvocation(), frangerES: frangerESInvocation())
-                                 : Coverage.command(frangerctl: frangerctlInvocation())
+            let example = native ? nativePipeline() : Coverage.command(frangerctl: frangerctlInvocation())
             throw CLIError("pipe \(native ? "franger-es" : "eslogger") into this, e.g.\n  \(example)")
         }
     }

@@ -14,7 +14,7 @@ swift run frangerctl run --project ~/Projects/app -- npm run dev   # Touch ID, t
 sudo /usr/bin/eslogger open exec create rename unlink clone copyfile --format json \
   | swift run frangerctl monitor --stdin             # live monitor, reduced mode (terminal needs Full Disk Access; docs/m4)
 # Developer and full mode use Franger's own Endpoint Security client instead: see docs/run-modes.md
-swift run franger-es probe                           # can this Mac run the native client? (needs sudo to say yes)
+swift run franger-es probe                           # can this Mac run the native client? (as root, only the installed copy runs)
 swift run frangerctl monitor status                  # health, coverage gaps, incidents
 ```
 

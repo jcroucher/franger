@@ -20,7 +20,7 @@ For the signed release, once Apple grants the entitlement (requested 12 Dec 2026
 2. Allow its extension when macOS asks: System Settings › General › Login Items & Extensions.
 3. Give it Full Disk Access when asked.
 
-Until the extension ships, the signed release runs the same client from Terminal, as in developer mode step 4.
+Until the extension ships, the signed release runs the same client from Terminal, as in developer mode steps 3–5.
 
 ## Developer mode (from source, SIP off)
 
@@ -33,18 +33,25 @@ Checked on 12 Dec 2026: with SIP **on**, macOS kills a self-signed `franger-es` 
    ```sh
    cd app && scripts/build-app.sh --developer-mode
    ```
-3. **Check it can run.** In a terminal that has Full Disk Access:
+3. **Install the client where only root can change it.** `sudo` must never run a file your user account can write: any program running as you could swap it and get root. So copy your build, once, into a root-owned folder. Franger refuses to run as root from anywhere else, and the app only offers the `sudo` command once this copy exists.
    ```sh
-   sudo build/Franger.app/Contents/MacOS/franger-es probe
+   sudo /usr/bin/install -o root -g wheel -m 755 build/Franger.app/Contents/MacOS/franger-es \
+     /Library/PrivilegedHelperTools/dev.franger.franger-es
+   ```
+   Only install a build you made yourself, and reinstall after each rebuild.
+4. **Check it can run.** In a terminal that has Full Disk Access:
+   ```sh
+   sudo /Library/PrivilegedHelperTools/dev.franger.franger-es probe
    ```
    `"status":"available"` means it's ready. If you see `not-entitled`, or the command is killed straight away, also set `sudo nvram boot-args="amfi_get_out_of_my_way=1"` and restart. This weakens code-signing enforcement further: VMs only.
-4. **Start monitoring.** The app's Live Monitor page shows this command with the right paths, with a Copy button:
+5. **Start monitoring.** The app's Live Monitor page shows this command with the right paths, with a Copy button:
    ```sh
-   sudo build/Franger.app/Contents/MacOS/franger-es stream --home "$HOME" --data "$HOME/Library/Application Support/Franger" \
+   sudo /Library/PrivilegedHelperTools/dev.franger.franger-es stream --home "$HOME" \
+     --data "$HOME/Library/Application Support/Franger" \
      | build/Franger.app/Contents/MacOS/frangerctl monitor --native-stdin
    ```
    `franger-es` runs as root and only reports events, pre-filtered with Franger's rules. `frangerctl` runs as you, and keeps the database.
-5. **To go back:** stop it with Ctrl-C, then re-enable SIP from Recovery with `csrutil enable` (and `sudo nvram -d boot-args` if you set it).
+6. **To go back:** stop it with Ctrl-C; remove the client with `sudo rm /Library/PrivilegedHelperTools/dev.franger.franger-es`; re-enable SIP from Recovery with `csrutil enable` (and `sudo nvram -d boot-args` if you set it).
 
 ## Reduced mode
 
@@ -59,5 +66,5 @@ Only Apple's signed `eslogger` runs as root. Franger sees opens after they happe
 ## Checking which mode you're in
 
 - The app: Settings › How Franger is running, or the line at the top of Live Monitor.
-- `franger-es probe`: whether the native client could run here, and why not.
+- `franger-es probe` (as yourself, or the installed copy with sudo): whether the native client could run here, and why not.
 - `frangerctl monitor status`: which backend (`provider eslogger` or `provider endpoint-security`) last ran.
