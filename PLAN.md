@@ -115,6 +115,53 @@ Correlate events into incidents, e.g. an unfamiliar process opening multiple unr
 
 Build snapshots of security settings, installed applications, persistence mechanisms, selected permissions and protected project state. Compare changes over time, distinguish first observation from actual change time and present grouped findings. Support daily/weekly local summaries, manual rescans and expiring exclusions.
 
+### 4.7 Protected files and folders
+
+Let the user pick any file or folder ("Encrypt with Franger": in the app, a Finder action or `frangerctl protect-file PATH`). From then on, it's encrypted at rest; the apps that use it keep working unchanged; and every access is checked by Franger. This extends §4.2 from env files to any file, and needs the native Endpoint Security extension (M6).
+
+**Storage: Apple's encryption, Franger's keys.** Protected data lives in encrypted APFS disk images (AES-256), one per policy (Touch ID, YubiKey, either, both). Each image's password is a random key wrapped by Franger's key store, so §5's factors control access. Apps see a normal APFS filesystem: SQLite, `mmap`, locks and atomic saves work. No custom filesystem: an FSKit filesystem would add decryption in our own code but no protection the gatekeeper doesn't already give, at much higher compatibility risk.
+
+**Two modes, chosen per item:**
+
+- **File:** the file moves into the vault (copied, verified by hash, then the original removed). A symlink is left at its old path. It suits files that apps edit in place: config files, keys and most data files.
+- **Folder:** the vault is mounted directly on the folder (e.g. an app's `Application Support` folder). It's needed for apps that save by writing a temp file and renaming it over the original: with file mode, that rename replaces the symlink with plaintext outside the vault. When Franger sees this on a protected file, it moves the new file straight back into the vault (plaintext is on disk for milliseconds) and recommends switching to folder mode.
+
+**Gatekeeper (Endpoint Security system extension), deny by default on vault paths:**
+
+- AUTH open, clone, copyfile, rename, unlink, link, truncate and readdir on vault paths: allowed only for approved processes. Answers are not cached.
+- Callers are identified by audit token and code signature: Team ID plus signing ID, or CDHash for unsigned tools. Never by PID, name or path.
+- Approval belongs to one running process instance and ends when it exits. An item's allowed apps list makes approval automatic ("Always") or one-off ("Just this time").
+- Deny `get_task` and similar access to approved processes from others, so an approval can't be hijacked through them. Deny raw reads of the mounted image's device node, which exposes decrypted blocks.
+- Before approving, check the hardened runtime and the absence of `get-task-allow`, `disable-library-validation` and `allow-dyld-environment-variables`; otherwise refuse, or label the approval as weak. Interpreters (`python3`, `node`) are pinned together with the script and labelled weaker (§5.3).
+- When locked: an allowed app's launch (AUTH exec) or first access triggers the unlock prompt. Creating files at a locked path is denied, so an app can't start against an empty folder and write fresh plaintext.
+- If the ES response deadline runs out while a prompt is showing, deny and notify "Approved: open it again". Measure deadlines in the spike.
+
+**Protected-items list** (path, mode, vault location, policy, allowed apps, added/last used, blocked attempts):
+
+- It is the gatekeeper's policy, so it lives where only the system extension can write (root-owned).
+- It is signed with a key from Franger's key store, and ES denies other writers.
+- Every change (add, restore, allow or remove an app, change policy) needs approval through Franger's trusted UI, with the item's factors.
+
+**Lifecycle:**
+
+- Encrypting: pre-flight checks (not open in any app; local APFS; not a system path; not already protected; warn for iCloud-synced or git-tracked files).
+- Locking: the vault unmounts when the last approved process exits, on screen lock, on sleep or after an idle timeout.
+- Restore: approve, copy back, remove the symlink or mount, deregister.
+
+**Limits to state plainly:**
+
+- Old plaintext may remain in free space (require FileVault, which the System Audit already checks) and in Time Machine snapshots and backups (warn; offer to delete local snapshots with admin approval).
+- An approved app can do what it likes with the data. A process with admin/root access can eventually subvert it. An approved process can pass an open file descriptor on.
+- A few apps refuse to follow symlinks (use folder mode).
+
+**Architecture:** Franger.app (setup and UI); the ES system extension (root, no UI, no keys); a session agent (prompts, briefly holds keys, mounts and unmounts images). They use mutually authenticated XPC. The ES extension also becomes the native backend for §4.5.
+
+**Spike (before building):**
+
+1. Encrypted image mounted on an app's data folder: round-trip a real app (SQLite, atomic saves); unmount with files open.
+2. File mode: symlink into the vault, and the re-capture after a save by rename.
+3. In a disposable VM with SIP off (before the entitlement arrives): AUTH exec held during a Touch ID prompt; response deadlines; uncached AUTH open on the mounted image; denying the raw device and `get_task`.
+
 ## 5. Hardware-backed approval and policy engine (core requirement)
 
 Allow users to require additional authentication before selected operations, including a physical **YubiKey**. Authentication must be part of the actual enforcement path, not just a UI confirmation that a CLI can bypass.
@@ -225,9 +272,9 @@ Expose component name, version, source commit, licence, build provenance, permis
 
 Onboarding: choose project roots, run initial read-only audit, review findings, protect a selected project, enroll optional hardware factors, then enable continuous monitoring if desired. Explain each macOS permission when requested. Do not require root or Full Disk Access for features that do not need it.
 
-Navigation: Overview, Projects, Secrets, Live Monitor, System Audit, History, Trusted Components, Authentication & Policies, Settings.
+Navigation: Overview, Projects, Secrets, Protected Files, Live Monitor, System Audit, History, Trusted Components, Authentication & Policies, Settings.
 
-Key workflows: protect project; edit encrypted variables; run application; review secret finding; approve a sensitive action with YubiKey; investigate credential access incident; review system changes; manage trusted components; recover/revoke a hardware key.
+Key workflows: protect project; encrypt a file or folder and approve the apps that use it; edit encrypted variables; run application; review secret finding; approve a sensitive action with YubiKey; investigate credential access incident; review system changes; manage trusted components; recover/revoke a hardware key.
 
 ## 9. Delivery roadmap
 
@@ -240,6 +287,7 @@ Key workflows: protect project; edit encrypted variables; run application; revie
 | M4 — monitoring | eslogger provider, sensitive asset rules, correlation, baseline and alerts | Detect simulated access, show provenance and coverage; resource limits met |
 | M5 — release hardening | Signed builds, component registry, update controls, security review, packaging | Signed/notarised release, documented recovery, independent review of privileged boundaries |
 | M6 — native prevention | Approved ES extension, optional supported authorisation events, network correlation | Stable native monitoring; carefully tested blocking and safe failure behaviour |
+| M7 — protected files | §4.7: file and folder vaults, gatekeeper rules, protected-items list, per-app approval, Finder action | Real apps run unchanged on protected data; every unapproved access is denied and reported; locking, restore and crash recovery tested |
 
 Start the hardware-auth feasibility spike in M0, not as a late bolt-on. Do not ship a secrets feature advertised as YubiKey-protected before actual broker enforcement and recovery are validated. Apple entitlement approval is a dependency for native ES, not for the read-only MVP. No fixed delivery date until feasibility and component review are complete.
 
@@ -250,6 +298,7 @@ Start the hardware-auth feasibility spike in M0, not as a late bolt-on. Do not s
 - Assert secrets never appear in persistent logs, command arguments, crash reports or exports.
 - Test hardware key absent, wrong key, cancelled touch, incorrect PIN, replayed assertion, expired grant, revoked key, policy downgrade and backup-key recovery.
 - Attempt bypass through direct upstream CLI invocation, alternate IPC callers, modified project scripts, environment inheritance and unrestricted Keychain access.
+- Protected files: attempt access from unapproved apps, injected or debugged approved apps, raw device reads, rename and link tricks, writes while locked, and registry tampering; crash and power-loss during encrypt and restore.
 - Test tampered components/manifests, unsigned updates, downgrade attempts, malicious scanner output and interrupted installs.
 - Measure CPU, memory, disk and event loss under realistic developer workloads; define budgets after baseline measurements.
 - Validate failure reporting when permission is denied, the monitor stops, storage fills or an upstream schema changes.
@@ -265,6 +314,7 @@ Start the hardware-auth feasibility spike in M0, not as a late bolt-on. Do not s
 - Required permissions and safe isolation strategy for each component; production ES entitlement outcome.
 - Distribution, notarisation, update infrastructure and independent security review budget.
 - Performance targets and false-positive tolerance after real workload measurements.
+- Protected files (§4.7): idle-lock defaults; whether "Just this time" approvals survive app relaunch; how to handle apps that refuse symlinks or keep files open indefinitely.
 
 ## 12. Reference starting points
 
