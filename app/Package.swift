@@ -19,7 +19,11 @@ let package = Package(
         // SwiftUI app.
         .executableTarget(name: "Franger", dependencies: ["FrangerCore", "FrangerSecrets"]),
         // Developer CLI: same core, text output. Useful for testing scans headlessly.
-        .executableTarget(name: "FrangerCLI", dependencies: ["FrangerCore", "FrangerSecrets"]),
+        .executableTarget(name: "FrangerCLI", dependencies: ["FrangerCore", "FrangerSecrets", "FrangerFIDO2"]),
+        // YubiKey over Yubico libfido2 (BSD-2-Clause; what OpenSSH uses for -sk keys). Development links
+        // Homebrew's build; a release vendors and pins it (PLAN §7). Only the CLI links it for now.
+        .systemLibrary(name: "CFido2", pkgConfig: "libfido2", providers: [.brew(["libfido2"])]),
+        .target(name: "FrangerFIDO2", dependencies: ["CFido2", "FrangerSecrets"]),
         // Secrets: Dotenvx-format encryption, key custody (recipients), migration and the scoped launcher.
         .target(name: "FrangerSecrets", dependencies: [.product(name: "P256K", package: "swift-secp256k1")]),
         .testTarget(name: "FrangerCoreTests", dependencies: ["FrangerCore"]),

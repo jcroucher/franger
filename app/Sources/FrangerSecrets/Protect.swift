@@ -145,7 +145,9 @@ public enum Protector {
     // MARK: - Apply
 
     /// Applies a plan. `factor` must unlock Franger's keys; it proves each stored key opens before files change.
-    public static func apply(_ plan: Plan, store: KeyStore, factor: KeyStore.Factor, removeKeysFiles: Bool = false) throws -> [FileResult] {
+    /// New keys are wrapped under `requirement`; keys Franger already holds keep their policy (`keys policy` changes it).
+    public static func apply(_ plan: Plan, store: KeyStore, factor: KeyStore.Factor, removeKeysFiles: Bool = false,
+                             requirement: Requirement = .touchID) throws -> [FileResult] {
         guard plan.blockers.isEmpty else { throw ProtectError.blocked(plan.blockers) }
         var results: [FileResult] = []
         for f in plan.files where f.needsChange || f.keySource != .franger {
@@ -165,8 +167,14 @@ public enum Protector {
             case .missing:
                 throw ProtectError.blocked(["\(f.relativePath): key missing"])
             }
-            let entry = try store.store(privateKey: privateKey, publicKey: publicKey, projectPath: plan.projectPath, fileName: f.relativePath)
-            let check = try store.unwrap(entry, with: factor)
+            let existed = try store.entry(publicKey: publicKey) != nil
+            let entry = try store.store(privateKey: privateKey, publicKey: publicKey, projectPath: plan.projectPath, fileName: f.relativePath,
+                                        requirement: requirement, factor: factor)
+            let check: SecretBytes
+            do { check = try store.unwrap(entry, with: factor) } catch {
+                if !existed { store.discard(entry) } // never used in a file yet; don't leave it behind
+                throw error
+            }
             guard check.data == privateKey.data else { throw ProtectError.verificationFailed(f.relativePath) }
 
             // 2. Rewrite and verify in memory.

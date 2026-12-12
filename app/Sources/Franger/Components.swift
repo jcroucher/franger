@@ -161,3 +161,15 @@ struct BulletLabelStyle: LabelStyle {
         }
     }
 }
+
+/// A copyable shell command.
+struct CommandText: View {
+    let command: String
+    init(_ command: String) { self.command = command }
+    var body: some View {
+        Text(verbatim: command)
+            .font(.callout.monospaced()).textSelection(.enabled)
+            .padding(8).frame(maxWidth: .infinity, alignment: .leading)
+            .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
+    }
+}

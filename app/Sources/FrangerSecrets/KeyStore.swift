@@ -5,16 +5,24 @@ import Security
 
 /// Broker-owned custody of Dotenvx private keys (docs/m0/auth.md "recipient" design, dotenvx.md option b).
 ///
-/// Each project/environment key is wrapped separately to every enrolled recipient:
+/// Each project/environment key is wrapped to the recipient groups its policy (`Requirement`) allows,
+/// plus the recovery code:
 /// - **Secure Enclave** (this Mac, Touch ID on every unwrap). The SE key never leaves the chip; Franger
 ///   keeps only its encrypted handle.
+/// - **YubiKey** (FIDO2 hmac-secret, a touch on every unwrap; see `FIDO`). Several can be enrolled (backup keys).
 /// - **Recovery code** (offline, shown once). Only its public key is stored.
-/// - FIDO2/YubiKey recipients follow once the hmac-secret spike is confirmed on hardware.
 ///
-/// Wrapping: ephemeral P-256 ECDH to the recipient → HKDF-SHA256 (salt = ephemeral ‖ recipient public
-/// keys) → AES-256-GCM, with the entry id, file and public key as associated data so a wrapped key can't
-/// be swapped onto another project. Keys are never written to `.env.keys`, the `dotenvx` keychain
-/// service or the environment, so upstream tools can't find them.
+/// Wrapping: ephemeral P-256 ECDH to each recipient in a group → HKDF-SHA256 (salt = ephemeral ‖ recipient
+/// public keys) → AES-256-GCM, with the entry id, file and public key as associated data so a wrapped key
+/// can't be swapped onto another project. A group of two ("Touch ID and YubiKey") derives one key from
+/// both shared secrets, so both factors are needed. Keys are never written to `.env.keys`, the `dotenvx`
+/// keychain service or the environment, so upstream tools can't find them.
+///
+/// Integrity: the recipient list is authenticated with an HMAC under a random **store key**, itself wrapped
+/// to every recipient. Anything that changes recipients or wraps a new key first opens the store key with
+/// an enrolled factor and checks the MAC, so a recipient quietly added to `device.json` is refused rather
+/// than silently receiving every future key. (Wholesale replacement of the folder by same-user malware is
+/// out of reach without a signed build and keychain access groups; see docs/m3.)
 ///
 /// Storage: JSON files in Franger's data folder (0700 folder, 0600 files, atomic writes). The
 /// data-protection keychain needs a signed build (M0: -34018 unsigned); the files hold only wrapped
@@ -22,44 +30,67 @@ import Security
 public final class KeyStore: @unchecked Sendable {
     public let directory: String
     static let wrapInfo = Data("franger/v1/key-wrap".utf8)
+    static let groupWrapInfo = Data("franger/v1/key-wrap-all".utf8)
+    static let storeKeyAAD = Data("franger/v1|store-key".utf8)
 
     public enum StoreError: Error, CustomStringConvertible {
         case notInitialised, alreadyInitialised, noEntry(String), noUsableRecipient, corrupt(String),
-             secureEnclaveUnavailable, recoveryCodeInvalid, unwrapFailed, io(String)
+             secureEnclaveUnavailable, recoveryCodeInvalid, unwrapFailed, io(String),
+             tampered(String), requirementUnavailable(String), notAllowed(String), incomplete([String])
 
         public var description: String {
             switch self {
             case .notInitialised: "key store not set up yet (run `frangerctl keys init`)"
             case .alreadyInitialised: "key store is already set up"
             case .noEntry(let what): "no key held for \(what)"
-            case .noUsableRecipient: "none of the enrolled factors can unlock this key"
+            case .noUsableRecipient: "none of the offered factors can unlock this key"
             case .corrupt(let what): "key store file is damaged: \(what)"
             case .secureEnclaveUnavailable: "this Mac has no Secure Enclave"
             case .recoveryCodeInvalid: "recovery code is not valid"
             case .unwrapFailed: "could not unlock the key (cancelled, wrong factor, or the data was altered)"
             case .io(let what): what
+            case .tampered(let what): "key store integrity check failed: \(what). Nothing was changed."
+            case .requirementUnavailable(let what): what
+            case .notAllowed(let what): what
+            case .incomplete(let files): "these keys could not be opened with the factors offered: \(files.joined(separator: ", "))"
             }
         }
     }
 
     // MARK: - On-disk model
 
-    public struct Recipient: Codable, Sendable, Hashable {
-        public enum Kind: String, Codable, Sendable { case secureEnclave = "secure-enclave", recovery }
+    public struct Recipient: Codable, Sendable, Hashable, Identifiable {
+        public enum Kind: String, Codable, Sendable { case secureEnclave = "secure-enclave", recovery, fido2 }
         public let kind: Kind
         public let id: String
-        public let publicKey: Data          // P-256 x9.63
+        public let publicKey: Data          // P-256 x9.63 key-agreement key
         public let secureEnclaveHandle: Data? // SE key's encrypted dataRepresentation (useless off this Mac)
         public let requiresBiometry: Bool
         public let createdAt: Date
+        public var fido: FIDO.Credential? = nil
+        public var name: String? = nil
+
+        public var label: String {
+            switch kind {
+            case .secureEnclave: requiresBiometry ? "Touch ID (Secure Enclave)" : "Secure Enclave (no Touch ID — test key)"
+            case .recovery: "Recovery code"
+            case .fido2: "YubiKey “\(name ?? id)”" + (fido?.requireUV == true ? " with PIN" : "")
+            }
+        }
     }
 
-    struct DeviceFile: Codable { var version = 1; var recipients: [Recipient] }
+    struct DeviceFile: Codable {
+        var version = 2
+        var recipients: [Recipient]
+        var storeKeyWraps: [Wrap]? = nil
+        var mac: Data? = nil
+    }
 
     public struct Wrap: Codable, Sendable, Hashable {
-        public let recipient: String
-        public let ephemeral: Data // P-256 x9.63
-        public let sealed: Data    // AES-GCM combined (nonce ‖ ciphertext ‖ tag)
+        public let recipient: String // one recipient id, or several joined with "+" (all required)
+        public let ephemeral: Data   // P-256 x9.63
+        public let sealed: Data      // AES-GCM combined (nonce ‖ ciphertext ‖ tag)
+        public var recipientIDs: [String] { recipient.split(separator: "+").map(String.init) }
     }
 
     public struct Entry: Codable, Sendable, Hashable, Identifiable {
@@ -70,7 +101,10 @@ public final class KeyStore: @unchecked Sendable {
         public let publicKey: String   // Dotenvx public key (compressed hex)
         public let createdAt: Date
         public var wraps: [Wrap]
+        /// nil: stored before policies existed (wrapped to Touch ID and recovery, i.e. `.touchID`).
+        public var requirement: Requirement? = nil
 
+        public var effectiveRequirement: Requirement { requirement ?? .touchID }
         var associatedData: Data { Data("franger/v1|\(id)|\(fileName)|\(publicKey)".utf8) }
     }
 
@@ -94,35 +128,88 @@ public final class KeyStore: @unchecked Sendable {
         return (try? KeyStore(directory: directory).entries()) ?? []
     }
 
+    /// Recipients of an existing store, read without creating anything (for status displays).
+    public static func enrolledRecipients(directory: String = KeyStore.defaultDirectory) -> [Recipient] {
+        guard FileManager.default.fileExists(atPath: directory + "/device.json") else { return [] }
+        return (try? KeyStore(directory: directory).recipients()) ?? []
+    }
+
     public var isInitialised: Bool { FileManager.default.fileExists(atPath: directory + "/device.json") }
 
-    public func recipients() throws -> [Recipient] {
+    func readDevice() throws -> DeviceFile {
         guard let data = FileManager.default.contents(atPath: directory + "/device.json") else { throw StoreError.notInitialised }
         guard let file = try? Self.decoder.decode(DeviceFile.self, from: data) else { throw StoreError.corrupt("device.json") }
-        return file.recipients
+        return file
     }
+
+    /// Unauthenticated read, for display and for opening keys (where every wrap is itself authenticated).
+    public func recipients() throws -> [Recipient] { try readDevice().recipients }
 
     /// Creates the Secure Enclave key and a recovery code. Returns the recovery code: show it once, never store it.
     /// `requireBiometry` is false only in tests, so they never raise a Touch ID prompt.
     public func initialise(requireBiometry: Bool = true) throws -> String {
         guard !isInitialised else { throw StoreError.alreadyInitialised }
         guard SecureEnclave.isAvailable else { throw StoreError.secureEnclaveUnavailable }
+        let se = try Self.makeSecureEnclaveKey(requireBiometry: requireBiometry)
+        let (code, recoveryKey) = try RecoveryCode.generate()
+        let recipients = [
+            Recipient(kind: .secureEnclave, id: Self.recipientID(se.publicKey), publicKey: se.publicKey.x963Representation,
+                      secureEnclaveHandle: se.dataRepresentation, requiresBiometry: requireBiometry, createdAt: Date()),
+            Self.recoveryRecipient(recoveryKey),
+        ]
+        try saveDevice(recipients: recipients, storeKey: SymmetricKey(size: .bits256))
+        return code
+    }
+
+    static func makeSecureEnclaveKey(requireBiometry: Bool) throws -> SecureEnclave.P256.KeyAgreement.PrivateKey {
         var flags: SecAccessControlCreateFlags = [.privateKeyUsage]
         if requireBiometry { flags.insert(.biometryAny) }
         var cfError: Unmanaged<CFError>?
         guard let acl = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly, flags, &cfError) else {
             throw StoreError.io("access control: \(cfError?.takeRetainedValue().localizedDescription ?? "unknown")")
         }
-        let se = try SecureEnclave.P256.KeyAgreement.PrivateKey(accessControl: acl)
-        let (code, recoveryKey) = try RecoveryCode.generate()
-        let recipients = [
-            Recipient(kind: .secureEnclave, id: Self.recipientID(se.publicKey), publicKey: se.publicKey.x963Representation,
-                      secureEnclaveHandle: se.dataRepresentation, requiresBiometry: requireBiometry, createdAt: Date()),
-            Recipient(kind: .recovery, id: Self.recipientID(recoveryKey.publicKey), publicKey: recoveryKey.publicKey.x963Representation,
-                      secureEnclaveHandle: nil, requiresBiometry: false, createdAt: Date()),
-        ]
-        try writeAtomically(try Self.encoder.encode(DeviceFile(recipients: recipients)), to: directory + "/device.json")
-        return code
+        return try SecureEnclave.P256.KeyAgreement.PrivateKey(accessControl: acl)
+    }
+
+    static func recoveryRecipient(_ key: P256.KeyAgreement.PrivateKey) -> Recipient {
+        Recipient(kind: .recovery, id: recipientID(key.publicKey), publicKey: key.publicKey.x963Representation,
+                  secureEnclaveHandle: nil, requiresBiometry: false, createdAt: Date())
+    }
+
+    // MARK: - Store key and integrity
+
+    /// Opens the store key with `factor` and checks the recipient list's MAC. Stores written before
+    /// the MAC existed (one Secure Enclave key and one recovery code, the only shape M2 could write)
+    /// are upgraded; any other unauthenticated shape is refused.
+    func verifiedDevice(_ factor: Factor, excluding: Set<String> = []) throws -> (recipients: [Recipient], storeKey: SymmetricKey) {
+        let file = try readDevice()
+        guard let wraps = file.storeKeyWraps, let mac = file.mac else {
+            let kinds = file.recipients.map(\.kind)
+            guard file.version == 1, kinds.count == 2, kinds.contains(.secureEnclave), kinds.contains(.recovery) else {
+                throw StoreError.tampered("the recipient list is not authenticated")
+            }
+            let key = SymmetricKey(size: .bits256)
+            try saveDevice(recipients: file.recipients, storeKey: key)
+            return (file.recipients, key)
+        }
+        let raw = try open(wraps, aad: Self.storeKeyAAD, with: factor, recipients: file.recipients, excluding: excluding)
+        let key = SymmetricKey(data: raw)
+        guard HMAC<CryptoKit.SHA256>.isValidAuthenticationCode(mac, authenticating: try Self.macInput(file.recipients), using: key) else {
+            throw StoreError.tampered("device.json was changed outside Franger")
+        }
+        return (file.recipients, key)
+    }
+
+    func saveDevice(recipients: [Recipient], storeKey: SymmetricKey) throws {
+        let raw = storeKey.withUnsafeBytes { Data($0) }
+        let wraps = try recipients.map { try Self.seal(raw, to: [$0], aad: Self.storeKeyAAD) }
+        let mac = Data(HMAC<CryptoKit.SHA256>.authenticationCode(for: try Self.macInput(recipients), using: storeKey))
+        try writeAtomically(try Self.encoder.encode(DeviceFile(recipients: recipients, storeKeyWraps: wraps, mac: mac)),
+                            to: directory + "/device.json")
+    }
+
+    static func macInput(_ recipients: [Recipient]) throws -> Data {
+        Data("franger/v1/recipients\n".utf8) + (try encoder.encode(recipients))
     }
 
     // MARK: - Entries
@@ -145,78 +232,268 @@ public final class KeyStore: @unchecked Sendable {
         try entries().first { $0.publicKey == publicKey }
     }
 
-    /// Wraps `privateKey` to every enrolled recipient and saves it. Verifies the key matches `publicKey` first.
+    /// Wraps `privateKey` under `requirement` (plus recovery) and saves it. `factor` must open the store key,
+    /// which proves the recipient list is the one Franger wrote. Verifies the key matches `publicKey` first.
     @discardableResult
-    public func store(privateKey: SecretBytes, publicKey: String, projectPath: String, fileName: String) throws -> Entry {
+    public func store(privateKey: SecretBytes, publicKey: String, projectPath: String, fileName: String,
+                      requirement: Requirement = .touchID, factor: Factor) throws -> Entry {
         guard try Dotenvx.publicKey(for: privateKey) == publicKey else { throw StoreError.corrupt("private key does not match public key") }
         if let existing = try entry(publicKey: publicKey) { return existing }
-        let id = UUID().uuidString.lowercased()
-        var entry = Entry(id: id, projectPath: projectPath, fileName: fileName, publicKey: publicKey, createdAt: Date(), wraps: [])
-        for r in try recipients() {
-            let to = try P256.KeyAgreement.PublicKey(x963Representation: r.publicKey)
-            let eph = P256.KeyAgreement.PrivateKey()
-            let key = try Self.wrapKey(shared: eph.sharedSecretFromKeyAgreement(with: to), ephemeral: eph.publicKey, recipient: to)
-            let sealed = try privateKey.withBytes { try AES.GCM.seal(Data($0), using: key, authenticating: entry.associatedData) }
-            guard let combined = sealed.combined else { throw StoreError.io("seal failed") }
-            entry.wraps.append(Wrap(recipient: r.id, ephemeral: eph.publicKey.x963Representation, sealed: combined))
-        }
-        try writeAtomically(try Self.encoder.encode(entry), to: directory + "/projects/\(id).json")
+        let (recipients, _) = try verifiedDevice(factor)
+        var entry = Entry(id: UUID().uuidString.lowercased(), projectPath: projectPath, fileName: fileName,
+                          publicKey: publicKey, createdAt: Date(), wraps: [], requirement: requirement)
+        entry.wraps = try privateKey.withBytes { try Self.wraps(Data($0), for: requirement, recipients: recipients, aad: entry.associatedData) }
+        try write(entry)
         return entry
+    }
+
+    static func wraps(_ plain: Data, for requirement: Requirement, recipients: [Recipient], aad: Data) throws -> [Wrap] {
+        let groups = try requirement.groups(recipients) + recipients.filter { $0.kind == .recovery }.map { [$0] }
+        return try groups.map { try seal(plain, to: $0, aad: aad) }
+    }
+
+    /// Deletes an entry. Only for a key that was never written into an env file.
+    func discard(_ entry: Entry) { unlink(directory + "/projects/\(entry.id).json") }
+
+    func write(_ entry: Entry) throws {
+        try writeAtomically(try Self.encoder.encode(entry), to: directory + "/projects/\(entry.id).json")
+    }
+
+    // MARK: - Policy, enrolment, revocation
+
+    /// Re-wraps one key under a new policy. Opening it needs the factors of its *current* policy.
+    @discardableResult
+    public func setRequirement(_ requirement: Requirement, for entry: Entry, factor: Factor) throws -> Entry {
+        let (recipients, _) = try verifiedDevice(factor)
+        let key = try unwrap(entry, with: factor)
+        var updated = entry
+        updated.requirement = requirement
+        updated.wraps = try key.withBytes { try Self.wraps(Data($0), for: requirement, recipients: recipients, aad: entry.associatedData) }
+        try write(updated)
+        return updated
+    }
+
+    public struct RewrapReport: Sendable {
+        public var updated: [String] = []
+        public var needsOtherFactor: [String] = [] // entries the offered factors couldn't open
+    }
+
+    /// Brings every entry's wraps up to date with the enrolled recipients (after enrolling a key).
+    /// Only adds or refreshes wraps for keys the offered factors can open; never removes access.
+    @discardableResult
+    public func rewrapAll(factor: Factor) throws -> RewrapReport {
+        let (recipients, _) = try verifiedDevice(factor)
+        var report = RewrapReport()
+        for e in try entries() {
+            let label = (e.projectPath as NSString).lastPathComponent + "/" + e.fileName
+            guard let key = try? unwrap(e, with: factor) else { report.needsOtherFactor.append(label); continue }
+            var updated = e
+            updated.wraps = try key.withBytes { try Self.wraps(Data($0), for: e.effectiveRequirement, recipients: recipients, aad: e.associatedData) }
+            if Set(updated.wraps.map(\.recipient)) != Set(e.wraps.map(\.recipient)) {
+                try write(updated)
+                report.updated.append(label)
+            }
+        }
+        return report
+    }
+
+    /// Enrols a YubiKey (two touches: create the credential, then derive its recipient key). Needs an
+    /// existing factor (PLAN §5.1: enrolling a key is a privileged change). Existing entries are re-wrapped
+    /// where `factor` can open them; see the returned report for the rest.
+    public func enrollYubiKey(authenticator: FIDOAuthenticator, name: String, requireUV: Bool = false, pin: String? = nil,
+                              factor: Factor) throws -> (Recipient, RewrapReport) {
+        var (recipients, storeKey) = try verifiedDevice(factor)
+        let cleanName = String(name.filter { !$0.isNewline }.prefix(40))
+        var userID = [UInt8](repeating: 0, count: 32)
+        _ = SecRandomCopyBytes(kSecRandomDefault, userID.count, &userID)
+        let made = try authenticator.makeCredential(rpID: FIDO.rpID, clientDataHash: FIDO.challenge("enrol \(cleanName)"),
+                                                    userID: Data(userID), userName: "franger-\(cleanName)", requireUV: requireUV, pin: pin)
+        guard !recipients.contains(where: { $0.fido?.credentialID == made.credentialID }) else {
+            throw StoreError.notAllowed("this YubiKey credential is already enrolled")
+        }
+        let cred = FIDO.Credential(rpID: FIDO.rpID, credentialID: made.credentialID, publicKey: made.publicKey, requireUV: requireUV)
+        let challenge = FIDO.challenge("finish enrolling \(cleanName)")
+        let a = try authenticator.getAssertion(rpID: cred.rpID, clientDataHash: challenge, allow: [cred.credentialID],
+                                               hmacSalt: FIDO.hmacSalt, requireUV: requireUV, pin: pin)
+        try FIDO.verify(a, credential: cred, clientDataHash: challenge)
+        let key = try FIDO.recipientKey(hmacSecret: a.hmacSecret, credentialID: cred.credentialID)
+        let r = Recipient(kind: .fido2, id: Self.recipientID(key.publicKey), publicKey: key.publicKey.x963Representation,
+                          secureEnclaveHandle: nil, requiresBiometry: false, createdAt: Date(), fido: cred, name: cleanName)
+        recipients.append(r)
+        try saveDevice(recipients: recipients, storeKey: storeKey)
+        return (r, try rewrapAll(factor: factor))
+    }
+
+    /// Removes a YubiKey: drops it from the recipient list and deletes every wrap that includes it.
+    /// `factor` must open the store with a *different* recipient. Copies of the key store made before
+    /// revocation still hold the old wraps: rotate the secrets if the key was lost or stolen.
+    public func revoke(recipientID: String, factor: Factor) throws -> [String] {
+        let (recipients, storeKey) = try verifiedDevice(factor, excluding: [recipientID])
+        guard let target = recipients.first(where: { $0.id == recipientID }) else { throw StoreError.noEntry("recipient \(recipientID)") }
+        guard target.kind == .fido2 else {
+            throw StoreError.notAllowed("only YubiKeys can be revoked; use `keys rotate-recovery-code` for the recovery code")
+        }
+        var lockedOut: [String] = []
+        for var e in try entries() {
+            let before = e.wraps.count
+            e.wraps.removeAll { $0.recipientIDs.contains(recipientID) }
+            guard e.wraps.count != before else { continue }
+            if e.wraps.allSatisfy({ $0.recipientIDs.allSatisfy { id in recipients.first { $0.id == id }?.kind == .recovery } }) {
+                lockedOut.append((e.projectPath as NSString).lastPathComponent + "/" + e.fileName)
+            }
+            try write(e)
+        }
+        try saveDevice(recipients: recipients.filter { $0.id != recipientID }, storeKey: storeKey)
+        return lockedOut
+    }
+
+    /// Replaces the recovery code. Every key must open with `factor` first, so nothing is left behind.
+    /// Ordered so a crash at any point leaves either the old or the new code working for every key.
+    public func rotateRecoveryCode(factor: Factor) throws -> String {
+        let (recipients, storeKey) = try verifiedDevice(factor)
+        guard let old = recipients.first(where: { $0.kind == .recovery }) else { throw StoreError.corrupt("no recovery recipient") }
+        var opened: [(Entry, SecretBytes)] = []
+        var failed: [String] = []
+        for e in try entries() {
+            if let k = try? unwrap(e, with: factor) { opened.append((e, k)) } else { failed.append(e.fileName) }
+        }
+        guard failed.isEmpty else { throw StoreError.incomplete(failed) }
+        let (code, key) = try RecoveryCode.generate()
+        let new = Self.recoveryRecipient(key)
+        for (e, k) in opened { // 1. add the new code's wraps
+            var u = e
+            u.wraps.append(try k.withBytes { try Self.seal(Data($0), to: [new], aad: e.associatedData) })
+            try write(u)
+        }
+        try saveDevice(recipients: recipients.filter { $0.id != old.id } + [new], storeKey: storeKey) // 2. switch
+        for (e, _) in opened { // 3. drop the old code's wraps
+            guard var u = try entries().first(where: { $0.id == e.id }) else { continue }
+            u.wraps.removeAll { $0.recipient == old.id }
+            try write(u)
+        }
+        return code
     }
 
     // MARK: - Unwrapping
 
-    /// How the caller proves presence. The Secure Enclave path shows `reason` in the Touch ID prompt;
-    /// one LAContext can unlock several keys for the same approved action.
-    public enum Factor {
+    /// How the caller proves presence. The Secure Enclave path shows the context's reason in the Touch ID
+    /// prompt; one LAContext can unlock several keys for the same approved action. `.offering` offers
+    /// several factors at once: each is used only when a wrap needs it (a YubiKey is touched only for
+    /// keys whose policy requires it).
+    public indirect enum Factor {
         case secureEnclave(LAContext)
         case recoveryCode(String)
+        case yubiKey(YubiKeyFactor)
+        case offering([Factor])
+
+        public var usesRecoveryCode: Bool {
+            switch self {
+            case .recoveryCode: true
+            case .offering(let all): all.contains { $0.usesRecoveryCode }
+            default: false
+            }
+        }
     }
 
     public func unwrap(_ entry: Entry, with factor: Factor) throws -> SecretBytes {
-        let recipients = try recipients()
-        let shared: (Wrap) throws -> SharedSecret
-        let recipient: Recipient
-        switch factor {
-        case .secureEnclave(let context):
-            guard let r = recipients.first(where: { $0.kind == .secureEnclave }), let handle = r.secureEnclaveHandle else {
-                throw StoreError.noUsableRecipient
-            }
-            recipient = r
-            let se: SecureEnclave.P256.KeyAgreement.PrivateKey
-            do { se = try SecureEnclave.P256.KeyAgreement.PrivateKey(dataRepresentation: handle, authenticationContext: context) }
-            catch { throw StoreError.unwrapFailed }
-            shared = { try se.sharedSecretFromKeyAgreement(with: P256.KeyAgreement.PublicKey(x963Representation: $0.ephemeral)) }
-        case .recoveryCode(let code):
-            let key = try RecoveryCode.privateKey(from: code)
-            guard let r = recipients.first(where: { $0.kind == .recovery && $0.publicKey == key.publicKey.x963Representation }) else {
-                throw StoreError.recoveryCodeInvalid
-            }
-            recipient = r
-            shared = { try key.sharedSecretFromKeyAgreement(with: P256.KeyAgreement.PublicKey(x963Representation: $0.ephemeral)) }
+        let plain = try open(entry.wraps, aad: entry.associatedData, with: factor, recipients: try recipients())
+        let secret = SecretBytes(plain)
+        guard try Dotenvx.publicKey(for: secret) == entry.publicKey else { throw StoreError.unwrapFailed }
+        return secret
+    }
+
+    /// Tries each wrap whose whole recipient group the factor can satisfy, cheapest first
+    /// (no YubiKey touch if Touch ID alone will do).
+    func open(_ wraps: [Wrap], aad: Data, with factor: Factor, recipients: [Recipient], excluding: Set<String> = []) throws -> Data {
+        let offer = try Offer(factor, recipients: recipients)
+        let byID = Dictionary(recipients.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let candidates: [(Wrap, [Recipient])] = wraps.compactMap { w in
+            let group = w.recipientIDs.compactMap { byID[$0] }
+            guard group.count == w.recipientIDs.count, !group.isEmpty,
+                  group.allSatisfy({ offer.covers($0) && !excluding.contains($0.id) }) else { return nil }
+            return (w, group)
+        }.sorted { a, b in
+            let fa = a.1.contains { $0.kind == .fido2 }, fb = b.1.contains { $0.kind == .fido2 }
+            return fa != fb ? !fa : a.1.count < b.1.count
         }
-        guard let wrap = entry.wraps.first(where: { $0.recipient == recipient.id }) else { throw StoreError.noUsableRecipient }
-        do {
-            let to = try P256.KeyAgreement.PublicKey(x963Representation: recipient.publicKey)
-            let eph = try P256.KeyAgreement.PublicKey(x963Representation: wrap.ephemeral)
-            let key = try Self.wrapKey(shared: shared(wrap), ephemeral: eph, recipient: to)
-            let plain = try AES.GCM.open(AES.GCM.SealedBox(combined: wrap.sealed), using: key, authenticating: entry.associatedData)
-            let secret = SecretBytes(plain)
-            guard try Dotenvx.publicKey(for: secret) == entry.publicKey else { throw StoreError.unwrapFailed }
-            return secret
-        } catch let e as StoreError {
-            throw e
-        } catch {
-            throw StoreError.unwrapFailed
+        var lastError: Error = StoreError.noUsableRecipient
+        for (w, group) in candidates {
+            do {
+                let eph = try P256.KeyAgreement.PublicKey(x963Representation: w.ephemeral)
+                let shared = try group.map { try offer.agree($0, eph) }
+                let key = try Self.kek(shared: shared, ephemeral: eph, group: group)
+                return try AES.GCM.open(AES.GCM.SealedBox(combined: w.sealed), using: key, authenticating: aad)
+            } catch let e as FIDO.FIDOError {
+                lastError = e
+            } catch {
+                lastError = StoreError.unwrapFailed
+            }
+        }
+        throw lastError
+    }
+
+    /// The factors on offer, resolved lazily and at most once each.
+    final class Offer {
+        private var agreeFns: [String: (P256.KeyAgreement.PublicKey) throws -> SharedSecret] = [:]
+
+        init(_ factor: Factor, recipients: [Recipient]) throws {
+            try add(factor, recipients)
+        }
+
+        func covers(_ r: Recipient) -> Bool { agreeFns[r.id] != nil }
+        func agree(_ r: Recipient, _ eph: P256.KeyAgreement.PublicKey) throws -> SharedSecret { try agreeFns[r.id]!(eph) }
+
+        private func add(_ factor: Factor, _ recipients: [Recipient]) throws {
+            switch factor {
+            case .offering(let all):
+                for f in all { try add(f, recipients) }
+            case .secureEnclave(let context):
+                for r in recipients where r.kind == .secureEnclave {
+                    guard let handle = r.secureEnclaveHandle else { continue }
+                    var cached: Result<SecureEnclave.P256.KeyAgreement.PrivateKey, Error>?
+                    agreeFns[r.id] = { eph in
+                        if cached == nil {
+                            cached = Result { try SecureEnclave.P256.KeyAgreement.PrivateKey(dataRepresentation: handle, authenticationContext: context) }
+                        }
+                        return try cached!.get().sharedSecretFromKeyAgreement(with: eph)
+                    }
+                }
+            case .recoveryCode(let code):
+                let key = try RecoveryCode.privateKey(from: code)
+                guard let r = recipients.first(where: { $0.kind == .recovery && $0.publicKey == key.publicKey.x963Representation }) else {
+                    throw StoreError.recoveryCodeInvalid
+                }
+                agreeFns[r.id] = { try key.sharedSecretFromKeyAgreement(with: $0) }
+            case .yubiKey(let yk):
+                let keys = recipients.filter { $0.kind == .fido2 }
+                for r in keys {
+                    agreeFns[r.id] = { try yk.key(for: r, among: keys).sharedSecretFromKeyAgreement(with: $0) }
+                }
+            }
         }
     }
 
     // MARK: - Helpers
 
-    static func wrapKey(shared: SharedSecret, ephemeral: P256.KeyAgreement.PublicKey, recipient: P256.KeyAgreement.PublicKey) throws -> SymmetricKey {
-        shared.hkdfDerivedSymmetricKey(using: CryptoKit.SHA256.self,
-                                       salt: ephemeral.x963Representation + recipient.x963Representation,
-                                       sharedInfo: wrapInfo, outputByteCount: 32)
+    static func seal(_ plain: Data, to group: [Recipient], aad: Data) throws -> Wrap {
+        let eph = P256.KeyAgreement.PrivateKey()
+        let shared = try group.map { try eph.sharedSecretFromKeyAgreement(with: P256.KeyAgreement.PublicKey(x963Representation: $0.publicKey)) }
+        let key = try kek(shared: shared, ephemeral: eph.publicKey, group: group)
+        guard let combined = try AES.GCM.seal(plain, using: key, authenticating: aad).combined else { throw StoreError.io("seal failed") }
+        return Wrap(recipient: group.map(\.id).joined(separator: "+"), ephemeral: eph.publicKey.x963Representation, sealed: combined)
+    }
+
+    /// One recipient: HKDF over the shared secret (the M2 format, unchanged). Several: HKDF over all the
+    /// shared secrets concatenated, so every factor in the group is needed.
+    static func kek(shared: [SharedSecret], ephemeral: P256.KeyAgreement.PublicKey, group: [Recipient]) throws -> SymmetricKey {
+        let salt = group.reduce(ephemeral.x963Representation) { $0 + $1.publicKey }
+        if shared.count == 1 {
+            return shared[0].hkdfDerivedSymmetricKey(using: CryptoKit.SHA256.self, salt: salt, sharedInfo: wrapInfo, outputByteCount: 32)
+        }
+        var ikm = Data()
+        for s in shared { s.withUnsafeBytes { ikm.append(contentsOf: $0) } }
+        defer { ikm.resetBytes(in: 0..<ikm.count) }
+        return HKDF<CryptoKit.SHA256>.deriveKey(inputKeyMaterial: SymmetricKey(data: ikm), salt: salt, info: groupWrapInfo, outputByteCount: 32)
     }
 
     static func recipientID(_ key: P256.KeyAgreement.PublicKey) -> String {

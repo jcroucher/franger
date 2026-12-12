@@ -14,7 +14,7 @@ struct KeyStoreTests {
         let code = try store.initialise(requireBiometry: false)
         #expect(throws: (any Error).self) { try store.initialise(requireBiometry: false) }
         let (priv, pub) = try Dotenvx.generateKeyPair()
-        let entry = try store.store(privateKey: priv, publicKey: pub, projectPath: "/fixture/a", fileName: ".env")
+        let entry = try store.store(privateKey: priv, publicKey: pub, projectPath: "/fixture/a", fileName: ".env", factor: .secureEnclave(LAContext()))
         #expect(entry.wraps.count == 2)
 
         let viaSE = try store.unwrap(entry, with: .secureEnclave(LAContext()))
@@ -25,7 +25,7 @@ struct KeyStoreTests {
         // Reopening finds the same entry; storing the same key again doesn't duplicate it.
         let reopened = try KeyStore(directory: dir)
         #expect(try reopened.entry(projectPath: "/fixture/a", fileName: ".env")?.id == entry.id)
-        _ = try reopened.store(privateKey: priv, publicKey: pub, projectPath: "/fixture/a", fileName: ".env")
+        _ = try reopened.store(privateKey: priv, publicKey: pub, projectPath: "/fixture/a", fileName: ".env", factor: .secureEnclave(LAContext()))
         #expect(try reopened.entries().count == 1)
     }
 
@@ -34,7 +34,7 @@ struct KeyStoreTests {
         let store = try KeyStore(directory: dir)
         _ = try store.initialise(requireBiometry: false)
         let (priv, pub) = try Dotenvx.generateKeyPair()
-        let entry = try store.store(privateKey: priv, publicKey: pub, projectPath: "/fixture/a", fileName: ".env")
+        let entry = try store.store(privateKey: priv, publicKey: pub, projectPath: "/fixture/a", fileName: ".env", factor: .secureEnclave(LAContext()))
 
         let (otherCode, _) = try RecoveryCode.generate()
         #expect(throws: (any Error).self) { try store.unwrap(entry, with: .recoveryCode(otherCode)) }
@@ -42,12 +42,12 @@ struct KeyStoreTests {
 
         // A wrapped key moved onto another project's entry fails: the entry id is authenticated.
         let (priv2, pub2) = try Dotenvx.generateKeyPair()
-        var other = try store.store(privateKey: priv2, publicKey: pub2, projectPath: "/fixture/b", fileName: ".env")
+        var other = try store.store(privateKey: priv2, publicKey: pub2, projectPath: "/fixture/b", fileName: ".env", factor: .secureEnclave(LAContext()))
         other.wraps = entry.wraps
         #expect(throws: (any Error).self) { try store.unwrap(other, with: .secureEnclave(LAContext())) }
 
         // A mismatched private key is refused at store time.
-        #expect(throws: (any Error).self) { try store.store(privateKey: priv2, publicKey: pub, projectPath: "/x", fileName: ".env") }
+        #expect(throws: (any Error).self) { try store.store(privateKey: priv2, publicKey: pub, projectPath: "/x", fileName: ".env", factor: .secureEnclave(LAContext())) }
     }
 
     @Test(.enabled(if: SecureEnclave.isAvailable))
@@ -55,7 +55,7 @@ struct KeyStoreTests {
         let store = try KeyStore(directory: dir)
         let code = try store.initialise(requireBiometry: false)
         let (priv, pub) = try Dotenvx.generateKeyPair()
-        let entry = try store.store(privateKey: priv, publicKey: pub, projectPath: "/fixture/a", fileName: ".env")
+        let entry = try store.store(privateKey: priv, publicKey: pub, projectPath: "/fixture/a", fileName: ".env", factor: .secureEnclave(LAContext()))
         let fm = FileManager.default
         #expect(try fm.attributesOfItem(atPath: dir)[.posixPermissions] as? Int == 0o700)
         for f in ["device.json", "projects/\(entry.id).json"] {

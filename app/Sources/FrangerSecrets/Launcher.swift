@@ -19,7 +19,8 @@ public enum Launcher {
     }
 
     public enum LaunchError: Error, CustomStringConvertible {
-        case noFiles, notProtected(String), cannotStart(String, Int32), keyBelongsElsewhere(file: String, owner: String)
+        case noFiles, notProtected(String), cannotStart(String, Int32), keyBelongsElsewhere(file: String, owner: String),
+             locked(String), recoveryNotForRun(String, Requirement)
 
         public var description: String {
             switch self {
@@ -28,6 +29,9 @@ public enum Launcher {
             case .cannotStart(let cmd, let err): "cannot start \(cmd): \(String(cString: strerror(err)))"
             case .keyBelongsElsewhere(let file, let owner):
                 "\(file) names the key of \(owner). Franger only uses a key for the project and file it protects, so nothing was decrypted."
+            case .locked(let f): "\(f) is locked (policy: recovery code only), so it cannot be used to run anything"
+            case .recoveryNotForRun(let f, let r):
+                "\(f) requires \(r.label) to run. The recovery code is for getting access back (`frangerctl keys` enrol / policy), not for launches."
             }
         }
     }
@@ -62,6 +66,11 @@ public enum Launcher {
                         // can't borrow another project's key to have its secrets decrypted here.
                         guard entry.projectPath == root, entry.fileName == rel else {
                             throw LaunchError.keyBelongsElsewhere(file: rel, owner: "\(entry.projectPath)/\(entry.fileName)")
+                        }
+                        // Software policy on top of the wraps (see Requirement): the recovery code and locked keys don't launch.
+                        if entry.effectiveRequirement == .deny { throw LaunchError.locked(rel) }
+                        if factor.usesRecoveryCode && entry.effectiveRequirement != .touchID {
+                            throw LaunchError.recoveryNotForRun(rel, entry.effectiveRequirement)
                         }
                         key = try store.unwrap(entry, with: factor)
                     }

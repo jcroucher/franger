@@ -148,8 +148,8 @@ struct ActivityCard: View {
         Card(title: "Secret use", symbol: "key.horizontal") {
             ForEach(items.prefix(expanded ? 200 : 6)) { a in
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
-                    Image(systemName: a.kind == .run ? "play.circle.fill" : a.kind == .protect ? "lock.circle.fill" : "hand.raised.circle.fill")
-                        .foregroundStyle(a.kind == .refused ? Color.red : a.kind == .protect ? .green : .blue).frame(width: 18)
+                    Image(systemName: a.kind == .run ? "play.circle.fill" : a.kind == .protect ? "lock.circle.fill" : a.kind == .factors ? "key.fill" : "hand.raised.circle.fill")
+                        .foregroundStyle(a.kind == .refused ? Color.red : a.kind == .protect ? .green : a.kind == .factors ? .orange : .blue).frame(width: 18)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(verbatim: a.detail).fontWeight(.medium).lineLimit(2)
                         Text(verbatim: (a.project as NSString).abbreviatingWithTildeInPath).font(.caption).foregroundStyle(.secondary)

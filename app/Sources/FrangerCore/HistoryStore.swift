@@ -13,7 +13,7 @@ public struct HistoryEvent: Sendable, Hashable, Identifiable {
 }
 
 public struct ActivityItem: Sendable, Hashable, Identifiable {
-    public enum Kind: String, Sendable { case run, protect, refused }
+    public enum Kind: String, Sendable { case run, protect, refused, factors }
     public let id: Int64
     public let at: Date
     public let kind: Kind
