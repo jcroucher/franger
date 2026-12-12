@@ -227,17 +227,53 @@ struct StrongApprovalTests {
         }
     }
 
-    @Test func m2StoresAreUpgraded() throws {
-        let (store, _) = try setUp()
-        // Rewrite device.json the way M2 wrote it: version 1, no store key, no MAC.
+    /// Rewrites device.json the way M2 wrote it: version 1, no store key, no MAC.
+    func downgradeToV1(swapRecovery: Bool = false) throws {
         let path = dir + "/device.json"
         var json = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: path))) as! [String: Any]
         json.removeValue(forKey: "mac"); json.removeValue(forKey: "storeKeyWraps"); json["version"] = 1
+        if swapRecovery {
+            var recipients = json["recipients"] as! [[String: Any]]
+            let i = recipients.firstIndex { $0["kind"] as? String == "recovery" }!
+            let attacker = P256.KeyAgreement.PrivateKey()
+            recipients[i]["id"] = KeyStore.recipientID(attacker.publicKey)
+            recipients[i]["publicKey"] = attacker.publicKey.x963Representation.base64EncodedString()
+            json["recipients"] = recipients
+        }
         try JSONSerialization.data(withJSONObject: json).write(to: URL(fileURLWithPath: path))
-        let (e, priv) = try newEntry(store, .touchID, factor: se)
+    }
+
+    @Test func m2StoresAreUpgraded() throws {
+        let (store, _) = try setUp()
+        let (old, _) = try newEntry(store, .touchID, factor: se)
+        try downgradeToV1()
+        let (e, priv) = try newEntry(store, .touchID, file: ".env.two", factor: se)
         #expect(try store.unwrap(e, with: se).data == priv.data)
-        let after = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: path))) as! [String: Any]
+        _ = try store.unwrap(old, with: se) // keys stored before the upgrade still open
+        let after = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: dir + "/device.json"))) as! [String: Any]
         #expect(after["mac"] != nil && after["version"] as? Int == 2)
+    }
+
+    @Test func forgedOldFormatStoresAreRefused() throws {
+        // Recovery recipient swapped for an attacker's, disguised as an M2 store.
+        let (store, _) = try setUp()
+        _ = try newEntry(store, .touchID, factor: se)
+        try downgradeToV1(swapRecovery: true)
+        #expect(throws: KeyStore.StoreError.self) { try newEntry(store, .touchID, file: ".env.two", factor: se) }
+        #expect(try store.entries().count == 1)
+
+        // An old-format store with no keys to check it against is refused rather than trusted.
+        let dir2 = dir + "-empty"
+        let empty = try KeyStore(directory: dir2)
+        _ = try empty.initialise(requireBiometry: false)
+        let path = dir2 + "/device.json"
+        var json = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: path))) as! [String: Any]
+        json.removeValue(forKey: "mac"); json.removeValue(forKey: "storeKeyWraps"); json["version"] = 1
+        try JSONSerialization.data(withJSONObject: json).write(to: URL(fileURLWithPath: path))
+        let (priv, pub) = try Dotenvx.generateKeyPair()
+        #expect(throws: KeyStore.StoreError.self) {
+            try empty.store(privateKey: priv, publicKey: pub, projectPath: "/fixture/p", fileName: ".env", factor: se)
+        }
     }
 
     @Test func recoveryCodeRotation() throws {

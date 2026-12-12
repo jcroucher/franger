@@ -76,7 +76,7 @@ Anything that changes recipients or wraps a new project key must do two things f
 1. open the store key with an enrolled factor;
 2. check the MAC.
 
-**What this blocks:** an attacker quietly adding their own recipient to `device.json` so that future keys get wrapped to them. Such a store is refused (tested). A store downgraded by stripping its MAC is refused too (tested). Genuine M2 stores, which have exactly one Secure Enclave key and one recovery code, are upgraded automatically.
+**What this blocks:** an attacker quietly adding their own recipient to `device.json` so that future keys get wrapped to them. Such a store is refused (tested). A store downgraded by stripping its MAC is refused too (tested). An M2-format store (no MAC) is upgraded only when every key it already holds is wrapped to exactly its listed recipients and the offered factor opens one of them. A forged old-format file, such as one with the recovery recipient swapped for an attacker's, or one with no keys to check it against, is refused (tested).
 
 **What it doesn't block:** same-user malware replacing the *whole* key store folder. It would have its own valid store key, but none of your existing project keys would open with it, so you'd notice. Closing that gap needs a signed build with a keychain access group, planned for M5.
 

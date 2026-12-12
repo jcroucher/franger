@@ -188,6 +188,16 @@ public final class KeyStore: @unchecked Sendable {
             guard file.version == 1, kinds.count == 2, kinds.contains(.secureEnclave), kinds.contains(.recovery) else {
                 throw StoreError.tampered("the recipient list is not authenticated")
             }
+            // An old-format file could have been forged (e.g. the recovery recipient swapped for an attacker's),
+            // so it is only trusted when the keys it already protects agree with it: every entry is wrapped to
+            // exactly these recipients, and the offered factor really opens one of them.
+            let ids = Set(file.recipients.map(\.id))
+            let existing = try entries()
+            guard let first = existing.first,
+                  existing.allSatisfy({ Set($0.wraps.flatMap(\.recipientIDs)) == ids }),
+                  (try? unwrap(first, with: factor)) != nil else {
+                throw StoreError.tampered("this older key store can't be verified (it holds no keys that match its recipients); set it up again")
+            }
             let key = SymmetricKey(size: .bits256)
             try saveDevice(recipients: file.recipients, storeKey: key)
             return (file.recipients, key)
