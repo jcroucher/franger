@@ -105,7 +105,14 @@ public final class KeyStore: @unchecked Sendable {
         public var requirement: Requirement? = nil
 
         public var effectiveRequirement: Requirement { requirement ?? .touchID }
-        var associatedData: Data { Data("franger/v1|\(id)|\(fileName)|\(publicKey)".utf8) }
+        /// Authenticated with every wrap. Since M3 it includes the policy and project, so editing either field
+        /// in the JSON makes the wraps fail to open instead of weakening the policy (e.g. before a rewrap).
+        /// Entries from before policies existed (requirement nil) keep the M2 form; setting a requirement
+        /// on one re-wraps it. Dropping the requirement from a newer entry changes the data, so that fails too.
+        var associatedData: Data {
+            guard let requirement else { return Data("franger/v1|\(id)|\(fileName)|\(publicKey)".utf8) }
+            return Data("franger/v2|\(id)|\(fileName)|\(publicKey)|\(requirement.rawValue)|\(projectPath)".utf8)
+        }
     }
 
     // MARK: - Setup
@@ -178,29 +185,13 @@ public final class KeyStore: @unchecked Sendable {
 
     // MARK: - Store key and integrity
 
-    /// Opens the store key with `factor` and checks the recipient list's MAC. Stores written before
-    /// the MAC existed (one Secure Enclave key and one recovery code, the only shape M2 could write)
-    /// are upgraded; any other unauthenticated shape is refused.
+    /// Opens the store key with `factor` and checks the recipient list's MAC.
     func verifiedDevice(_ factor: Factor, excluding: Set<String> = []) throws -> (recipients: [Recipient], storeKey: SymmetricKey) {
         let file = try readDevice()
+        // Unauthenticated (M2-format) stores are refused, not upgraded: the recipient list and the wrap labels
+        // in such a file can't be told apart from a forgery. M2 stores only ever existed in test folders.
         guard let wraps = file.storeKeyWraps, let mac = file.mac else {
-            let kinds = file.recipients.map(\.kind)
-            guard file.version == 1, kinds.count == 2, kinds.contains(.secureEnclave), kinds.contains(.recovery) else {
-                throw StoreError.tampered("the recipient list is not authenticated")
-            }
-            // An old-format file could have been forged (e.g. the recovery recipient swapped for an attacker's),
-            // so it is only trusted when the keys it already protects agree with it: every entry is wrapped to
-            // exactly these recipients, and the offered factor really opens one of them.
-            let ids = Set(file.recipients.map(\.id))
-            let existing = try entries()
-            guard let first = existing.first,
-                  existing.allSatisfy({ Set($0.wraps.flatMap(\.recipientIDs)) == ids }),
-                  (try? unwrap(first, with: factor)) != nil else {
-                throw StoreError.tampered("this older key store can't be verified (it holds no keys that match its recipients); set it up again")
-            }
-            let key = SymmetricKey(size: .bits256)
-            try saveDevice(recipients: file.recipients, storeKey: key)
-            return (file.recipients, key)
+            throw StoreError.tampered("the recipient list is not authenticated (a store from an older development build: set it up again)")
         }
         let raw = try open(wraps, aad: Self.storeKeyAAD, with: factor, recipients: file.recipients, excluding: excluding)
         let key = SymmetricKey(data: raw)
@@ -278,7 +269,7 @@ public final class KeyStore: @unchecked Sendable {
         let key = try unwrap(entry, with: factor)
         var updated = entry
         updated.requirement = requirement
-        updated.wraps = try key.withBytes { try Self.wraps(Data($0), for: requirement, recipients: recipients, aad: entry.associatedData) }
+        updated.wraps = try key.withBytes { try Self.wraps(Data($0), for: requirement, recipients: recipients, aad: updated.associatedData) }
         try write(updated)
         return updated
     }
@@ -357,11 +348,12 @@ public final class KeyStore: @unchecked Sendable {
         return lockedOut
     }
 
-    /// Replaces the recovery code. Every key must open with `factor` first, so nothing is left behind.
-    /// Ordered so a crash at any point leaves either the old or the new code working for every key.
-    public func rotateRecoveryCode(factor: Factor) throws -> String {
+    /// Step 1 of replacing the recovery code: adds a new code alongside the old one, which keeps working.
+    /// Every key must open with `factor` first, so nothing is left behind. Show the returned code, then call
+    /// `finishRecoveryRotation(confirming:)` with it typed back: a crash or a lost screen at any point before
+    /// that leaves the old code working.
+    public func beginRecoveryRotation(factor: Factor) throws -> String {
         let (recipients, storeKey) = try verifiedDevice(factor)
-        guard let old = recipients.first(where: { $0.kind == .recovery }) else { throw StoreError.corrupt("no recovery recipient") }
         var opened: [(Entry, SecretBytes)] = []
         var failed: [String] = []
         for e in try entries() {
@@ -370,18 +362,36 @@ public final class KeyStore: @unchecked Sendable {
         guard failed.isEmpty else { throw StoreError.incomplete(failed) }
         let (code, key) = try RecoveryCode.generate()
         let new = Self.recoveryRecipient(key)
-        for (e, k) in opened { // 1. add the new code's wraps
+        for (e, k) in opened { // new wraps first, so the new code opens everything once it is listed
             var u = e
             u.wraps.append(try k.withBytes { try Self.seal(Data($0), to: [new], aad: e.associatedData) })
             try write(u)
         }
-        try saveDevice(recipients: recipients.filter { $0.id != old.id } + [new], storeKey: storeKey) // 2. switch
-        for (e, _) in opened { // 3. drop the old code's wraps
-            guard var u = try entries().first(where: { $0.id == e.id }) else { continue }
-            u.wraps.removeAll { $0.recipient == old.id }
-            try write(u)
-        }
+        try saveDevice(recipients: recipients + [new], storeKey: storeKey)
         return code
+    }
+
+    /// Step 2: proves the new code was recorded (it must open the store), then retires every other recovery code.
+    public func finishRecoveryRotation(confirming code: String) throws {
+        let (recipients, storeKey) = try verifiedDevice(.recoveryCode(code))
+        let key = try RecoveryCode.privateKey(from: code)
+        // Only the newest code (added last by beginRecoveryRotation) confirms; the old code must not retire the new one.
+        guard let keep = recipients.last(where: { $0.kind == .recovery }), keep.publicKey == key.publicKey.x963Representation else {
+            throw StoreError.recoveryCodeInvalid
+        }
+        let retired = Set(recipients.filter { $0.kind == .recovery && $0.id != keep.id }.map(\.id))
+        guard !retired.isEmpty else { return }
+        for var e in try entries() where e.wraps.contains(where: { $0.recipientIDs.contains(where: retired.contains) }) {
+            guard e.wraps.contains(where: { $0.recipient == keep.id }) else { continue } // never strand a key
+            e.wraps.removeAll { $0.recipientIDs.contains(where: retired.contains) }
+            try write(e)
+        }
+        try saveDevice(recipients: recipients.filter { !retired.contains($0.id) }, storeKey: storeKey)
+    }
+
+    /// True while an old recovery code is still accepted because a rotation wasn't confirmed.
+    public func recoveryRotationPending() throws -> Bool {
+        try recipients().filter { $0.kind == .recovery }.count > 1
     }
 
     // MARK: - Unwrapping

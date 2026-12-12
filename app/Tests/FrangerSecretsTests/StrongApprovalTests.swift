@@ -200,6 +200,38 @@ struct StrongApprovalTests {
         #expect(try store.unwrap(down, with: se).data == priv.data)
     }
 
+    @Test func editedPolicyOrProjectFieldsDoNotWeakenAnything() throws {
+        let (store, _) = try setUp()
+        let key = SoftKey()
+        _ = try store.enrollYubiKey(authenticator: key, name: "primary", factor: se)
+        let (e, _) = try newEntry(store, .touchIDAndYubiKey, factor: se)
+        let both: () -> KeyStore.Factor = { .offering([self.se, self.yk(key)]) }
+
+        // Malware rewrites the stored policy to Touch ID, hoping the next rewrap downgrades the wraps.
+        var forged = e
+        forged.requirement = .touchID
+        try store.write(forged)
+        #expect(throws: (any Error).self) { try store.unwrap(forged, with: both()) }
+        let report = try store.rewrapAll(factor: both())
+        #expect(report.updated.isEmpty && report.needsOtherFactor.count == 1)
+        let after = try #require(try store.entry(publicKey: e.publicKey))
+        #expect(throws: (any Error).self) { try store.unwrap(after, with: se) }
+
+        // Dropping the policy field entirely (pretending to be an M2 entry) fails the same way.
+        var legacy = e
+        legacy.requirement = nil
+        #expect(throws: (any Error).self) { try store.unwrap(legacy, with: both()) }
+
+        // Pointing the entry at another project fails too.
+        var moved = e
+        moved.projectPath = "/attacker/project"
+        #expect(throws: (any Error).self) { try store.unwrap(moved, with: both()) }
+
+        // The genuine entry still opens.
+        try store.write(e)
+        _ = try store.unwrap(e, with: both())
+    }
+
     @Test func injectedRecipientIsRefused() throws {
         let (store, _) = try setUp()
         // Same-user malware appends its own key to device.json to receive future keys.
@@ -243,15 +275,12 @@ struct StrongApprovalTests {
         try JSONSerialization.data(withJSONObject: json).write(to: URL(fileURLWithPath: path))
     }
 
-    @Test func m2StoresAreUpgraded() throws {
+    @Test func m2FormatStoresAreRefused() throws {
+        // Unauthenticated stores can't be told apart from forgeries (wrap labels are editable too), so none is trusted.
         let (store, _) = try setUp()
-        let (old, _) = try newEntry(store, .touchID, factor: se)
+        _ = try newEntry(store, .touchID, factor: se)
         try downgradeToV1()
-        let (e, priv) = try newEntry(store, .touchID, file: ".env.two", factor: se)
-        #expect(try store.unwrap(e, with: se).data == priv.data)
-        _ = try store.unwrap(old, with: se) // keys stored before the upgrade still open
-        let after = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: dir + "/device.json"))) as! [String: Any]
-        #expect(after["mac"] != nil && after["version"] as? Int == 2)
+        #expect(throws: KeyStore.StoreError.self) { try newEntry(store, .touchID, file: ".env.two", factor: se) }
     }
 
     @Test func forgedOldFormatStoresAreRefused() throws {
@@ -283,10 +312,18 @@ struct StrongApprovalTests {
         let (a, privA) = try newEntry(store, .touchID, factor: se)
         let (b, _) = try newEntry(store, .yubiKey, file: ".env.production", factor: se)
         // Touch ID alone can't open the YubiKey-only key, so nothing changes.
-        #expect(throws: KeyStore.StoreError.self) { try store.rotateRecoveryCode(factor: se) }
+        #expect(throws: KeyStore.StoreError.self) { try store.beginRecoveryRotation(factor: se) }
         #expect(try store.unwrap(a, with: .recoveryCode(old)).data == privA.data)
 
-        let new = try store.rotateRecoveryCode(factor: .offering([se, yk(key)]))
+        let new = try store.beginRecoveryRotation(factor: .offering([se, yk(key)]))
+        // Until confirmed (say the process died before the code was shown), the old code still opens everything.
+        #expect(try store.recoveryRotationPending())
+        for e in [a, b] { _ = try store.unwrap(try #require(try store.entry(publicKey: e.publicKey)), with: .recoveryCode(old)) }
+        #expect(throws: (any Error).self) { try store.finishRecoveryRotation(confirming: "0000-0000-0000-0000-0000-0000-0000-0000") }
+        #expect(throws: (any Error).self) { try store.finishRecoveryRotation(confirming: old) } // old doesn't count as confirming
+        #expect(try store.recoveryRotationPending())
+        try store.finishRecoveryRotation(confirming: new)
+        #expect(try !store.recoveryRotationPending())
         for e in [a, b] {
             let fresh = try #require(try store.entry(publicKey: e.publicKey))
             #expect(throws: (any Error).self) { try store.unwrap(fresh, with: .recoveryCode(old)) }

@@ -21,7 +21,8 @@ frangerctl keys enroll-yubikey NAME [--pin]   # Touch ID to approve, then 2 touc
 frangerctl keys policy PROJECT --require R [--file NAME]...
 frangerctl keys revoke RECIPIENT-ID
 frangerctl keys rewrap                         # add wraps for a newly enrolled key
-frangerctl keys rotate-recovery-code
+frangerctl keys rotate-recovery-code           # adds a new code; the old one is retired once you type the new one back
+frangerctl keys confirm-recovery-code          # finish an unconfirmed rotation
 frangerctl protect PROJECT --apply --require R
 ```
 
@@ -66,6 +67,10 @@ Results:
 
 A recorded assertion can't be replayed, because it signs an old challenge (tested).
 
+**What the challenge does and doesn't do.** The signed challenge is a verifiable record of what was approved. It does **not** bind the unlock itself to that operation. The hmac-secret uses one fixed salt, so the derived key is the same every time. A process that gets *one* touch out of you, by showing its own prompt and calling libfido2 itself, learns the secret that opens every YubiKey wrap.
+
+That's outside the threat model (we assume no stolen touches), but it means a YubiKey touch is as strong as the trust in whatever asked for it. A per-key salt would bind each unlock to one key, but it would need a touch at wrap time too. The signature counter is read but not tracked, so a cloned authenticator wouldn't be noticed. Fresh challenges still block replay.
+
 **UV mode is fixed at enrolment.** hmac-secret gives different outputs with and without user verification (CTAP 2.1). Each key records whether it was enrolled with a PIN, and always asserts the same way.
 
 ### Integrity of the key store
@@ -76,7 +81,9 @@ Anything that changes recipients or wraps a new project key must do two things f
 1. open the store key with an enrolled factor;
 2. check the MAC.
 
-**What this blocks:** an attacker quietly adding their own recipient to `device.json` so that future keys get wrapped to them. Such a store is refused (tested). A store downgraded by stripping its MAC is refused too (tested). An M2-format store (no MAC) is upgraded only when every key it already holds is wrapped to exactly its listed recipients and the offered factor opens one of them. A forged old-format file, such as one with the recovery recipient swapped for an attacker's, or one with no keys to check it against, is refused (tested).
+**What this blocks:** an attacker quietly adding their own recipient to `device.json` so that future keys get wrapped to them. Such a store is refused (tested). A store downgraded by stripping its MAC is refused too (tested). M2-format stores (no MAC) are **refused, not upgraded**. Their recipient list and wrap labels can't be told apart from a forgery, such as one with the recovery recipient swapped for an attacker's (tested). M2 stores only ever existed in test folders; set one up again.
+
+**Each wrap's authenticated data includes the file's policy and project path.** Editing either field in an entry's JSON makes its wraps fail to open, rather than letting a later `keys rewrap` re-wrap the key under a weaker policy (tested). Stripping the field to make the entry look like an M2 entry fails the same way. The Launcher's checks (locked, recovery code not for launches) therefore only ever see a policy that has been authenticated by a successful unwrap.
 
 **What it doesn't block:** same-user malware replacing the *whole* key store folder. It would have its own valid store key, but none of your existing project keys would open with it, so you'd notice. Closing that gap needs a signed build with a keychain access group, planned for M5.
 
@@ -85,10 +92,9 @@ Anything that changes recipients or wraps a new project key must do two things f
 - **`keys revoke`** removes the YubiKey and every wrap that includes it. It must be approved by a *different* factor (tested: a key can't approve its own removal).
   - Files left openable only by the recovery code are listed.
   - Copies of the key store made before revocation still hold the old wraps. If the key was lost or stolen, rotate the secrets themselves; key rotation is not built yet.
-- **`keys rotate-recovery-code`** works in three phases, so a crash at any point leaves either the old or the new code working for every key:
-  1. it opens every key first and aborts if any can't be opened;
-  2. it adds the new code's wraps;
-  3. it switches the recipient and then drops the old code's wraps.
+- **`keys rotate-recovery-code`** has two steps, so you can never end up with no working code:
+  1. **Add.** It opens every key first (and aborts if any won't open), adds the new code's wraps, then lists the new code *alongside* the old one, and shows it.
+  2. **Confirm.** Only when you type the new code back does it retire the old one. Only the newest code can confirm; typing the old code can't retire the new one (tested). If the process dies or the screen is lost before you confirm, the old code still works, and `keys status` shows the rotation as pending.
 - **Backup YubiKey.** Enrol it, then run `keys rewrap` with the *primary* key inserted. Enrolling with only Touch ID approval can't re-wrap YubiKey-only files, because Touch ID can't open them. Those files are reported, never silently skipped.
 
 ## Tested (PLAN §10 cases)
@@ -109,7 +115,9 @@ Cases covered:
 - policy downgrade without the current factors;
 - revoked key;
 - backup-key recovery;
-- recovery-code rotation;
+- recovery-code rotation (including an unconfirmed rotation);
+- an edited policy or project field;
+- an M2-format store (refused);
 - a recipient injected into `device.json`;
 - a stripped MAC;
 - M2 store upgrade;
