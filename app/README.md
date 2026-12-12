@@ -11,6 +11,9 @@ swift test
 swift run frangerctl keys init                        # Secure Enclave key + one-time recovery code
 swift run frangerctl protect ~/Projects/app           # preview; add --apply to encrypt
 swift run frangerctl run --project ~/Projects/app -- npm run dev   # Touch ID, then run with the values
+sudo /usr/bin/eslogger open exec close create rename unlink clone copyfile --format json \
+  | swift run frangerctl monitor --stdin             # live monitor (terminal needs Full Disk Access; see docs/m4)
+swift run frangerctl monitor status                  # health, coverage gaps, incidents
 ```
 
 **What works:**

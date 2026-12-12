@@ -1,0 +1,274 @@
+import AppKit
+import FrangerMonitor
+import Observation
+import SwiftUI
+
+/// What the Live Monitor screen shows, read from the monitor database that `frangerctl monitor` writes.
+/// The app never creates that database and never changes it; it polls it every few seconds.
+struct MonitorSnapshot: Sendable {
+    var available = false
+    var health: MonitorHealth?
+    var incidents: [Incident] = []
+    var accesses: [SensitiveAccess] = []
+    var baselineCount = 0
+    var learningSince: Date?
+    var exclusions: [MonitorStore.Exclusion] = []
+    var error: String?
+
+    nonisolated static func load() -> MonitorSnapshot {
+        let env = ProcessInfo.processInfo.environment
+        if env["FRANGER_SNAPSHOT_DIR"] != nil && env["FRANGER_DATA_DIR"] == nil { return MonitorSnapshot() }
+        guard let store = MonitorStore(readOnlyDirectory: MonitorStore.defaultDirectory) else { return MonitorSnapshot() }
+        var s = MonitorSnapshot(available: true)
+        do {
+            s.health = try store.health()
+            s.incidents = try store.incidents(limit: 50)
+            s.accesses = try store.recentAccesses(limit: 150)
+            s.baselineCount = try store.baseline().count
+            s.learningSince = try store.meta("learning_started").flatMap(Double.init).map { Date(timeIntervalSince1970: $0) }
+            s.exclusions = try store.exclusions()
+        } catch {
+            s.error = "\(error)"
+        }
+        return s
+    }
+
+    /// Sidebar badge: medium and high incidents seen in the last day.
+    var badgeCount: Int {
+        let since = Date().addingTimeInterval(-86_400)
+        return incidents.filter { $0.severity >= .medium && $0.lastSeen > since }.count
+    }
+
+    var isRunning: Bool { health.map { $0.state == .running && !$0.isStale() } ?? false }
+}
+
+@MainActor @Observable
+final class MonitorModel {
+    var snapshot = MonitorSnapshot()
+    private var polling: Task<Void, Never>?
+
+    init() {
+        polling = Task { [weak self] in
+            while !Task.isCancelled {
+                let s = await Task.detached { MonitorSnapshot.load() }.value
+                self?.snapshot = s
+                try? await Task.sleep(for: .seconds(3))
+            }
+        }
+    }
+}
+
+struct LiveMonitorView: View {
+    @Environment(AppModel.self) private var model
+    @State private var unexpectedOnly = true
+    @State private var copied = false
+
+    var snap: MonitorSnapshot { model.monitor.snapshot }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                PageHeader(title: "Live Monitor", subtitle: "Which programs open your credentials. Stored only on this Mac.") {
+                    statusPill
+                }
+                statusCard
+                coverageCard
+                incidentsCard
+                accessesCard
+                Text("Franger records paths and program identities, never file contents or command lines. Accesses are kept for 30 days.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            .padding(28)
+        }
+    }
+
+    // MARK: status
+
+    var statusPill: some View {
+        let (text, color): (String, Color) = {
+            guard let h = snap.health else { return ("Never run", .secondary) }
+            if h.isStale() { return ("Stopped unexpectedly", .red) }
+            switch h.state {
+            case .running: return ("Running", .green)
+            case .stopped: return (h.provider == "replay" ? "Replay finished" : "Stopped", .orange)
+            case .failed: return ("Failed to start", .red)
+            }
+        }()
+        return Label(text, systemImage: "circle.fill")
+            .font(.callout.weight(.medium))
+            .foregroundStyle(color)
+            .padding(.horizontal, 10).padding(.vertical, 4)
+            .background(color.opacity(0.12), in: Capsule())
+    }
+
+    var statusCard: some View {
+        Card(title: "Monitoring", symbol: "waveform.path.ecg") {
+            if let h = snap.health {
+                HStack(spacing: 28) {
+                    stat("Events read", h.lines.formatted())
+                    stat("Rate", h.provider == "replay" ? "— (replay)" : "\(Int(h.eventsPerSecond).formatted())/s")
+                    stat("Sensitive", h.sensitive.formatted())
+                    stat("Dropped by macOS", h.dropped.formatted(), bad: h.dropped > 0)
+                    stat("Last event", h.lastEventAt.map { $0.formatted(.relative(presentation: .named)) } ?? "—")
+                    stat("Baseline", "\(snap.baselineCount) pairs")
+                    Spacer()
+                }
+                if let since = snap.learningSince {
+                    Text("Learning what's normal since \(since.formatted(date: .abbreviated, time: .shortened)). During learning (7 days by default) new programs are remembered quietly; after that, a program opening a kind of credential for the first time is reported.")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+            }
+            if !snap.isRunning {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Start it from a terminal app that has Full Disk Access (System Settings › Privacy & Security). Only Apple's eslogger runs with sudo; Franger runs as you.")
+                        .font(.callout)
+                    HStack(alignment: .top) {
+                        Text(verbatim: Coverage.command(frangerctl: shellQuotedPath(model.frangerctlPath)))
+                            .font(.callout.monospaced()).textSelection(.enabled)
+                            .padding(8).frame(maxWidth: .infinity, alignment: .leading)
+                            .background(.background, in: RoundedRectangle(cornerRadius: 6))
+                        Button(copied ? "Copied" : "Copy") {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(Coverage.command(frangerctl: shellQuotedPath(model.frangerctlPath)), forType: .string)
+                            copied = true
+                        }
+                    }
+                }
+            }
+            if let e = snap.error {
+                Text(verbatim: e).font(.caption.monospaced()).foregroundStyle(.red)
+            }
+        }
+    }
+
+    func shellQuotedPath(_ p: String) -> String {
+        p.allSatisfy { $0.isLetter || $0.isNumber || "/._-".contains($0) } ? p : "'" + p.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
+    var coverageCard: some View {
+        let gaps = Coverage.gaps(snap.health)
+        return Card(title: "What the monitor can see", symbol: "scope") {
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(gaps) { g in
+                    Label {
+                        Text(g.text).foregroundStyle(g.level == .info ? .secondary : .primary)
+                    } icon: {
+                        Image(systemName: g.level == .problem ? "xmark.octagon.fill" : g.level == .warning ? "exclamationmark.triangle.fill" : "info.circle")
+                            .foregroundStyle(g.level == .problem ? .red : g.level == .warning ? .orange : .secondary)
+                    }
+                    .font(g.level == .info ? .callout : .body)
+                }
+            }
+        }
+    }
+
+    // MARK: incidents
+
+    var incidentsCard: some View {
+        Card(title: "Incidents", symbol: "exclamationmark.shield") {
+            if snap.incidents.isEmpty {
+                Text(snap.health == nil ? "Nothing yet: the monitor hasn't run." : "Nothing unusual seen.").foregroundStyle(.secondary)
+            } else {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(snap.incidents.prefix(25).enumerated()), id: \.element.id) { i, inc in
+                        if i > 0 { Divider().padding(.vertical, 10) }
+                        IncidentRow(incident: inc)
+                    }
+                }
+            }
+            if !snap.exclusions.isEmpty {
+                Text("\(snap.exclusions.count) exclusion(s) active, each with an expiry. Excluded programs are still recorded, just not reported.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    var accessesCard: some View {
+        let shown = snap.accesses.filter { !unexpectedOnly || !$0.trust.isExpected }.prefix(40)
+        return Card(title: "Recent credential access", symbol: "doc.badge.ellipsis") {
+            Toggle("Hide expected (indexers, security software, apps opening their own data)", isOn: $unexpectedOnly)
+                .toggleStyle(.checkbox).font(.callout)
+            if shown.isEmpty {
+                Text("None recorded.").foregroundStyle(.secondary)
+            } else {
+                Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 6) {
+                    GridRow {
+                        ForEach(["When", "Asset", "Path", "Program", "Signed by"], id: \.self) {
+                            Text($0).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                        }
+                    }
+                    ForEach(Array(shown)) { a in
+                        GridRow {
+                            Text(a.time.formatted(date: .omitted, time: .standard)).monospacedDigit()
+                            Tag(text: a.category.label, color: a.category.isCredentialStore ? .orange : .blue)
+                            Text(a.displayPath + (a.destination.map { " → " + PathDisplay.familiar($0) } ?? ""))
+                                .lineLimit(1).truncationMode(.middle).help(a.path)
+                            Text("\(a.process.displayName) (\(a.kind.rawValue))").lineLimit(1)
+                            Text(a.trust.label ?? signer(a.process)).foregroundStyle(a.trust.isExpected ? Color.secondary : .primary).lineLimit(1)
+                        }
+                        .font(.callout)
+                    }
+                }
+            }
+        }
+    }
+
+    func stat(_ label: String, _ value: String, bad: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(label).font(.caption).foregroundStyle(.secondary)
+            Text(value).font(.title3.weight(.medium)).foregroundStyle(bad ? .red : .primary)
+        }
+    }
+}
+
+func signer(_ p: ProcessIdentity) -> String {
+    if p.platformBinary { return "Apple (part of macOS)" }
+    if let t = p.teamID { return "Developer team \(t)" }
+    return "Unsigned / ad-hoc"
+}
+
+struct IncidentRow: View {
+    let incident: Incident
+    @State private var expanded = false
+
+    var body: some View {
+        let p = incident.process
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(incident.severity.label.uppercased())
+                    .font(.system(size: 10, weight: .bold, design: .rounded))
+                    .padding(.horizontal, 6).padding(.vertical, 2)
+                    .foregroundStyle(.white)
+                    .background((incident.severity == .high ? Color.orange : incident.severity == .medium ? .yellow : .blue).gradient, in: Capsule())
+                Text(incident.title).font(.headline)
+                Spacer()
+                if incident.count > 1 { Tag(text: "×\(incident.count)") }
+                Text(incident.lastSeen.formatted(.relative(presentation: .named))).font(.caption).foregroundStyle(.secondary)
+            }
+            Text(incident.detail).font(.callout)
+            DisclosureGroup(isExpanded: $expanded) {
+                Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 4) {
+                    row("Program", p.executablePath)
+                    row("Signing ID", p.signingID ?? "none")
+                    row("Signed by", signer(p) + (p.platformBinary || p.teamID != nil ? " — a signature says who built it, not that it's safe" : ""))
+                    row("Process", "pid \(p.pid)" + (p.ppid.map { ", parent pid \($0)" } ?? ""))
+                    if let r = incident.responsiblePath { row("Launched from", r) }
+                    row("Files", incident.paths.map { PathDisplay.familiar($0) }.joined(separator: "\n"))
+                    row("First seen", incident.firstSeen.formatted(date: .abbreviated, time: .standard))
+                    row("Exclude with", "frangerctl monitor exclude '\(incident.accessorKey)' --days 30")
+                }
+                .font(.callout)
+                .padding(.top, 4)
+            } label: {
+                Text("Provenance").font(.callout).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    func row(_ k: String, _ v: String) -> some View {
+        GridRow {
+            Text(k).foregroundStyle(.secondary)
+            Text(verbatim: v).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}

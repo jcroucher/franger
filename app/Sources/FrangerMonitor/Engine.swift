@@ -1,0 +1,255 @@
+import Foundation
+
+/// Turns provider events into redacted sensitive-access records, incidents and baseline changes (PLAN §4.5, §4.6).
+///
+/// Bounded memory: the correlation window keeps at most `maxGroups` process groups with `maxPerGroup`
+/// recent accesses each, and the repeat filter at most `maxRecent` keys.
+public final class MonitorEngine {
+    public struct Config: Sendable {
+        public var correlationWindow: TimeInterval = 120   // multi-category: accesses this close together
+        public var dedupeWindow: TimeInterval = 600         // fold repeats of the same incident
+        public var repeatWindow: TimeInterval = 5           // same process, same file, same kind: record once
+        public var learningPeriod: TimeInterval = 7 * 86_400 // baseline learning before "new accessor" alerts
+        public var liveProcessLookup = false                // resolve "launched from" via proc_pidpath (live only)
+        public var maxGroups = 2048
+        public var maxPerGroup = 64
+        public var maxRecent = 8192
+        public init() {}
+    }
+
+    public let rules: RuleSet
+    public let trust: TrustPolicy
+    public let config: Config
+    let store: MonitorStore?
+
+    // Outputs since the last `drain()`; tests read them, the CLI prints them.
+    public private(set) var accesses: [SensitiveAccess] = []
+    public private(set) var incidents: [Incident] = []
+    public private(set) var stats = (sensitive: 0, incidents: 0, repeats: 0)
+
+    var learningStarted: Date
+    var baseline: [String: MonitorStore.BaselineEntry] = [:] // "accessor|category"
+    var exclusions: [MonitorStore.Exclusion] = []
+    var exclusionsLoadedAt = Date.distantPast
+    var processNames: [Int: String] = [:]   // pid → executable, from exec events and decoded processes
+    var groups: [Int: [(Date, AssetCategory, String, String, Int)]] = [:] // parent pid → recent (time, category, path, program, pid)
+    var groupReported: [String: Int] = [:] // "pid:N" / "parent:N" → kinds already reported
+    var unattributedPids: Set<Int> = []
+    var recent: [String: Date] = [:]
+    var pending: [SensitiveAccess] = []
+    var pendingIncidents: [(Incident, String)] = []
+    var pendingBaseline: Set<String> = []
+
+    public init(rules: RuleSet, trust: TrustPolicy = TrustPolicy(), store: MonitorStore?, config: Config = Config(), now: Date = Date()) throws {
+        self.rules = rules
+        self.trust = trust
+        self.store = store
+        self.config = config
+        learningStarted = try store?.learningStarted(now: now) ?? now
+        for e in try store?.baseline() ?? [] { baseline[e.accessor + "|" + e.category.rawValue] = e }
+        try reloadExclusions(now: now)
+    }
+
+    public var isLearning: Bool { learningStarted.addingTimeInterval(config.learningPeriod) > Date() }
+
+    func reloadExclusions(now: Date) throws {
+        exclusions = try store?.exclusions(activeAt: now) ?? exclusions.filter { now < $0.expiresAt }
+        exclusionsLoadedAt = now
+    }
+
+    /// For tests without a store.
+    public func addExclusion(_ e: MonitorStore.Exclusion) { exclusions.append(e) }
+
+    public func drain() -> (accesses: [SensitiveAccess], incidents: [Incident]) {
+        defer { accesses.removeAll(); incidents.removeAll() }
+        return (accesses, incidents)
+    }
+
+    // MARK: - Handling
+
+    public func handle(_ e: AccessEvent) {
+        processNames[e.process.pid] = e.process.executablePath
+        if e.kind == .exec {
+            if let p = e.paths.first?.path { processNames[e.process.pid] = p } // exec replaces the image, same pid
+            trimProcessNames()
+            return
+        }
+        // The first path is the file the event is about (or the source of a copy/rename).
+        guard let primary = e.paths.first else { return }
+        let destination = e.paths.dropFirst().first?.path
+        var matched = rules.match(primary.path)
+        var subject = primary.path
+        if matched.isEmpty, let destination, e.kind == .rename || e.kind == .create {
+            // Something renamed *onto* a credential path, e.g. a replaced .env.keys.
+            matched = rules.match(destination)
+            subject = destination
+        }
+        guard let top = matched.first else { return }
+
+        let key = "\(e.process.pid)|\(e.kind.rawValue)|\(subject)"
+        if let last = recent[key], e.time.timeIntervalSince(last) < config.repeatWindow, e.time >= last {
+            stats.repeats += 1
+            return
+        }
+        recent[key] = e.time
+        if recent.count > config.maxRecent { recent = recent.filter { e.time.timeIntervalSince($0.value) < config.repeatWindow } }
+        if recent.count > config.maxRecent { recent.removeAll() }
+
+        let t = trust.classify(e.process, category: top.category)
+        let access = SensitiveAccess(time: e.time, kind: e.kind, path: subject, destination: subject == primary.path ? destination : nil,
+                                     rules: matched.map(\.id), category: top.category, write: e.write, process: e.process,
+                                     responsiblePath: responsiblePath(e.process), trust: t)
+        stats.sensitive += 1
+        accesses.append(access)
+        pending.append(access)
+        correlate(access)
+        learn(access)
+    }
+
+    func responsiblePath(_ p: ProcessIdentity) -> String? {
+        guard let r = p.responsiblePid, r != p.pid else { return nil }
+        if let n = processNames[r] { return n }
+        guard config.liveProcessLookup else { return nil }
+        var buf = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
+        guard proc_pidpath(Int32(r), &buf, UInt32(buf.count)) > 0 else { return nil }
+        let path = String(decoding: buf.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+        processNames[r] = path
+        return path
+    }
+
+    func trimProcessNames() {
+        if processNames.count > config.maxRecent { processNames.removeAll(keepingCapacity: true) }
+    }
+
+    // MARK: - Correlation
+
+    func correlate(_ a: SensitiveAccess) {
+        let p = a.process
+        guard !excluded(p.accessorKey, a.category, at: a.time) else { return }
+        let who = p.signingID ?? p.displayName
+        let path = PathDisplay.familiar(a.path)
+
+        if a.category == .frangerData && a.trust != .franger && !a.trust.isExpected {
+            raise(.frangerStore, .high, "\(who) opened Franger's key store",
+                  "Only Franger should open \(path). The keys there are wrapped, but this is worth checking.", a)
+        }
+        if a.kind.isCopyOrMove && (a.category.isCredentialStore || a.category == .dotenv) && !a.trust.isExpected {
+            let verb = a.kind == .rename ? "moved" : "copied"
+            let to = a.destination.map { " to \(PathDisplay.familiar($0))" } ?? ""
+            raise(.copied, a.kind == .rename ? .medium : .high, "\(a.category.label) \(verb) by \(who)",
+                  "\(path) was \(verb)\(to). A copy outside its usual place isn't watched by default rules.", a)
+        }
+        if p.isUnattributed && a.category.isCredentialStore && !a.trust.isExpected {
+            raise(.unattributed, a.category == .envKeys || a.category == .sshKey || a.category == .frangerData ? .high : .medium,
+                  "Unsigned program opened \(a.category.label)",
+                  "\(p.displayName) has no developer signature (ad-hoc or unsigned), so nobody vouches for it. It opened \(path).", a)
+        }
+
+        // One parent (a script, or a shell) whose children touch unrelated credential stores within the window.
+        // Not the responsible process: for anything typed in a terminal that is the terminal app, which would
+        // tie together a whole working session.
+        guard a.category.isCredentialStore, !a.trust.isExpected else { return }
+        let group = p.ppid ?? p.pid
+        var list = groups[group, default: []].filter { a.time.timeIntervalSince($0.0) < config.correlationWindow }
+        list.append((a.time, a.category, a.path, a.process.displayName, p.pid))
+        if list.count > config.maxPerGroup { list.removeFirst(list.count - config.maxPerGroup) }
+        groups[group] = list
+        if groups.count > config.maxGroups {
+            let cutoff = a.time.addingTimeInterval(-config.correlationWindow)
+            groups = groups.filter { ($0.value.last?.0 ?? .distantPast) > cutoff }
+            if groups.count > config.maxGroups { groups = [group: list] }
+            groupReported.removeAll()
+        }
+        // Same program: two kinds is already worth a look. Siblings under one parent (often an interactive shell,
+        // so ordinary work like `git push` then `aws ...`) only when an unsigned program is involved or 3+ kinds.
+        let mine = list.filter { $0.4 == p.pid }
+        let own = Set(mine.map(\.1))
+        let all = Set(list.map(\.1))
+        let anyUnattributed = a.process.isUnattributed || unattributedPids.contains { pid in list.contains { $0.4 == pid } }
+        if p.isUnattributed { unattributedPids.insert(p.pid); if unattributedPids.count > config.maxRecent { unattributedPids.removeAll() } }
+        if own.count >= 2 && own.count > groupReported["pid:\(p.pid)", default: 0] {
+            groupReported["pid:\(p.pid)"] = own.count
+            let cats = own.sorted { $0.rawValue < $1.rawValue }
+            raise(.multiCategory, .high, "One program opened \(cats.count) kinds of credentials",
+                  "\(p.displayName) opened " + cats.map(\.label).joined(separator: ", ") + " within \(Int(config.correlationWindow))s.",
+                  a, categories: cats, paths: Array(Set(mine.map(\.2))).sorted(), dedupeKey: "pid:\(p.pid)")
+        } else if all.count > own.count, all.count >= (anyUnattributed ? 2 : 3), all.count > groupReported["parent:\(group)", default: 0] {
+            groupReported["parent:\(group)"] = all.count
+            let cats = all.sorted { $0.rawValue < $1.rawValue }
+            var programs: [String] = []
+            for e in list where !programs.contains(e.3) { programs.append(e.3) }
+            let from = a.responsiblePath.map { ", launched from \(($0 as NSString).lastPathComponent)" } ?? ""
+            raise(.multiCategory, .medium, "Programs started by one parent opened \(cats.count) kinds of credentials",
+                  cats.map(\.label).joined(separator: ", ") + " within \(Int(config.correlationWindow))s, by "
+                    + programs.joined(separator: ", ") + " (parent pid \(group)\(from)).",
+                  a, categories: cats, paths: Array(Set(list.map(\.2))).sorted(), dedupeKey: "parent:\(group)")
+        }
+    }
+
+    func excluded(_ accessor: String, _ c: AssetCategory, at: Date) -> Bool {
+        if at.timeIntervalSince(exclusionsLoadedAt) > 60 { try? reloadExclusions(now: at) }
+        return exclusions.contains { $0.covers(accessor: accessor, category: c, at: at) }
+    }
+
+    func raise(_ kind: Incident.Kind, _ severity: Incident.Severity, _ title: String, _ detail: String, _ a: SensitiveAccess,
+               categories: [AssetCategory]? = nil, paths: [String]? = nil, dedupeKey: String? = nil) {
+        let cats = categories ?? [a.category]
+        let i = Incident(kind: kind, severity: severity, title: title, detail: detail, firstSeen: a.time, lastSeen: a.time, count: 1,
+                         accessorKey: a.process.accessorKey, categories: cats, paths: paths ?? [a.path], process: a.process,
+                         responsiblePath: a.responsiblePath)
+        let dedupe = dedupeKey.map { "\(kind.rawValue)|\($0)" }
+            ?? "\(kind.rawValue)|\(a.process.accessorKey)|\(cats.map(\.rawValue).joined(separator: ","))"
+        incidents.append(i)
+        pendingIncidents.append((i, dedupe))
+        stats.incidents += 1
+    }
+
+    // MARK: - Baseline
+
+    func learn(_ a: SensitiveAccess) {
+        let accessor = a.process.accessorKey
+        let key = accessor + "|" + a.category.rawValue
+        if var e = baseline[key] {
+            if let old = e.cdhash, let new = a.process.cdhash, old != new, a.trust == .none, a.category.isCredentialStore,
+               !excluded(accessor, a.category, at: a.time) {
+                raise(.binaryChanged, .low, "\(a.process.signingID ?? a.process.displayName) changed since it last opened \(a.category.label.lowercased())",
+                      "Same signer, different program hash (usually an update). First seen \(e.firstSeen.formatted(date: .abbreviated, time: .omitted)).", a)
+            }
+            e.lastSeen = max(e.lastSeen, a.time)
+            e.count += 1
+            if a.process.cdhash != nil { e.cdhash = a.process.cdhash }
+            baseline[key] = e
+        } else {
+            baseline[key] = MonitorStore.BaselineEntry(accessor: accessor, category: a.category, firstSeen: a.time, lastSeen: a.time,
+                                                      count: 1, cdhash: a.process.cdhash)
+            let learning = learningStarted.addingTimeInterval(config.learningPeriod) > a.time
+            if !learning && !a.trust.isExpected && !excluded(accessor, a.category, at: a.time) {
+                raise(.newAccessor, a.category.isCredentialStore ? .medium : .low,
+                      "New: \(a.process.signingID ?? a.process.displayName) opened \(a.category.label.lowercased())",
+                      "First time this program has opened \(a.category.label.lowercased()) since monitoring began (\(PathDisplay.familiar(a.path))).", a)
+            }
+        }
+        pendingBaseline.insert(key)
+    }
+
+    // MARK: - Persistence
+
+    /// Writes buffered records in one transaction. Call every second or so, and before exit.
+    public func flush(health: MonitorHealth?) throws {
+        guard let store else { pending.removeAll(); pendingIncidents.removeAll(); pendingBaseline.removeAll(); return }
+        let accesses = pending, incidents = pendingIncidents, keys = pendingBaseline
+        pending.removeAll(); pendingIncidents.removeAll(); pendingBaseline.removeAll()
+        try store.transaction {
+            for a in accesses { try store.insert(a) }
+            for (i, d) in incidents { _ = try store.upsert(i, dedupe: d, window: config.dedupeWindow) }
+            for k in keys { if let e = baseline[k] { try store.saveBaseline(e) } }
+            if var h = health {
+                h.sensitive = stats.sensitive
+                h.incidents = stats.incidents
+                h.repeatsSuppressed = stats.repeats
+                h.updatedAt = Date()
+                try store.saveHealth(h)
+            }
+        }
+    }
+}

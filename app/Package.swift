@@ -17,12 +17,15 @@ let package = Package(
         // Read-only scanning and audit logic. No UI, no network.
         .target(name: "FrangerCore"),
         // SwiftUI app.
-        .executableTarget(name: "Franger", dependencies: ["FrangerCore", "FrangerSecrets"]),
+        .executableTarget(name: "Franger", dependencies: ["FrangerCore", "FrangerSecrets", "FrangerMonitor"]),
         // Developer CLI: same core, text output. Useful for testing scans headlessly.
-        .executableTarget(name: "FrangerCLI", dependencies: ["FrangerCore", "FrangerSecrets"]),
+        .executableTarget(name: "FrangerCLI", dependencies: ["FrangerCore", "FrangerSecrets", "FrangerMonitor"]),
+        // Credential-access monitoring: eslogger provider, asset rules, correlation, baseline. No privileges of its own.
+        .target(name: "FrangerMonitor"),
         // Secrets: Dotenvx-format encryption, key custody (recipients), migration and the scoped launcher.
         .target(name: "FrangerSecrets", dependencies: [.product(name: "P256K", package: "swift-secp256k1")]),
         .testTarget(name: "FrangerCoreTests", dependencies: ["FrangerCore"]),
+        .testTarget(name: "FrangerMonitorTests", dependencies: ["FrangerMonitor"]),
         .testTarget(name: "FrangerSecretsTests", dependencies: ["FrangerSecrets"], resources: [.copy("dotenvx-vectors.json")]),
     ]
 )

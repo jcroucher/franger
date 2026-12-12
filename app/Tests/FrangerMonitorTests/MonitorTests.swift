@@ -1,0 +1,366 @@
+import Foundation
+import Testing
+@testable import FrangerMonitor
+
+struct RuleTests {
+    let rules = Fixture.rules
+    let h = Fixture.home
+
+    @Test func categoriesAndPriority() {
+        #expect(rules.match("\(h)/.ssh/id_ed25519").first?.category == .sshKey)
+        #expect(rules.match("\(h)/.ssh/id_ed25519.pub").isEmpty)
+        #expect(rules.match("\(h)/.ssh/known_hosts").isEmpty)
+        #expect(rules.match("\(h)/.aws/credentials").first?.category == .cloudCredentials)
+        #expect(rules.match("/fixture/x/.env.example").isEmpty)
+        #expect(rules.match("/fixture/x/.env.local").first?.category == .dotenv)
+        #expect(rules.match("/fixture/x/.env.keys").map(\.id) == ["env-keys"])
+        // A protected env file matches both rules; the specific one wins, both are recorded.
+        #expect(rules.match("/fixture/app/.env").map(\.id) == ["protected-env", "dotenv"])
+        #expect(rules.match("/fixture/franger-data/keys/device.json").first?.category == .frangerData)
+        #expect(rules.match("\(h)/Library/Application Support/Google/Chrome/Default/Login Data").first?.category == .browserSecrets)
+    }
+
+    @Test func watchedFoldersRankBelowSpecificRules() {
+        let r = RuleSet.defaults(home: h, frangerData: nil, watched: ["/fixture/w"])
+        #expect(r.match("/fixture/w/.env").map(\.id) == ["dotenv", "watch:/fixture/w"])
+    }
+
+    @Test func familiarPaths() {
+        #expect(PathDisplay.familiar("/private/tmp/x/.env", home: h) == "/tmp/x/.env")
+        #expect(PathDisplay.familiar("\(h)/.ssh/id_rsa", home: h) == "~/.ssh/id_rsa")
+        #expect(PathDisplay.familiar("/private/etcetera", home: h) == "/private/etcetera")
+    }
+
+    @Test func trustIsByIdentityNotPath() {
+        let t = TrustPolicy()
+        let spotlight = ProcessIdentity(executablePath: "/System/Library/mds", signingID: "com.apple.mds", platformBinary: true, pid: 1)
+        #expect(t.classify(spotlight, category: .passwordManager) == .platformIndexer("Spotlight"))
+        // Same signing ID but not Apple-signed: no trust.
+        let fake = ProcessIdentity(executablePath: "/tmp/mds", signingID: "com.apple.mds", adhocSigned: true, pid: 2)
+        #expect(t.classify(fake, category: .passwordManager) == .none)
+        let intego = ProcessIdentity(executablePath: "/Library/x", signingID: "com.intego.x", teamID: "TCG22P5KE4", pid: 3)
+        #expect(t.classify(intego, category: .sshKey) == .securitySoftware("Intego"))
+        let bitwarden = ProcessIdentity(executablePath: "/Applications/Bitwarden.app/x", signingID: "com.bitwarden.desktop", teamID: "LTZ2PFU5D6", pid: 4)
+        #expect(t.classify(bitwarden, category: .passwordManager) == .owner("Bitwarden"))
+        #expect(t.classify(bitwarden, category: .sshKey) == .none) // owners only own their own store
+        #expect(t.classify(bitwarden, category: .frangerData) == .none)
+    }
+}
+
+struct ParserTests {
+    let h = Fixture.home
+
+    @Test func parsesOpenWithProvenance() throws {
+        let p = Fixture.Proc(path: "/usr/bin/head", signingID: "com.apple.head", pid: 501, ppid: 400, responsible: 300)
+        let (provider, engine) = try Fixture.run([
+            Fixture.exec("/Applications/Terminal.app/Contents/MacOS/Terminal", args: [], proc: Fixture.Proc(path: "/x", pid: 300), seq: 1, global: 1),
+            Fixture.open("\(h)/.aws/credentials", proc: p, seq: 1, global: 2),
+        ])
+        let a = try #require(engine.drain().accesses.first)
+        #expect(a.process.signingID == "com.apple.head" && a.process.platformBinary && a.process.pid == 501 && a.process.ppid == 400)
+        #expect(a.responsiblePath == "/Applications/Terminal.app/Contents/MacOS/Terminal")
+        #expect(a.rules == ["aws"] && a.category == .cloudCredentials && !a.write)
+        #expect(a.time == EsloggerParser.date("2026-12-11T04:18:53.383008914Z"))
+        #expect(provider.health.byType == ["open": 1, "exec": 1] && provider.health.dropped == 0)
+        #expect(provider.health.schemaVersions == ["schema 1 / version 11"] && provider.health.schemaDrift.isEmpty)
+    }
+
+    @Test func uninterestingOpensAreSkippedWithoutFullDecode() throws {
+        let lines = (1...3000).map { Fixture.open("/usr/share/file\($0)", seq: $0, global: $0) }
+        let (provider, engine) = try Fixture.run(lines)
+        #expect(engine.drain().accesses.isEmpty)
+        #expect(provider.health.lines == 3000)
+        #expect(provider.health.fullParses == 3) // only the 1-in-1000 drift samples
+    }
+
+    @Test func toleratesSpacedJSON() throws {
+        // Same events with spaces after colons and commas (as Python's json.dumps writes them).
+        func spaced(_ l: String) -> String { l.replacingOccurrences(of: "\":", with: "\": ").replacingOccurrences(of: ",\"", with: ", \"") }
+        let (provider, engine) = try Fixture.run([
+            spaced(Fixture.open("/usr/share/x", seq: 1, global: 1)),
+            spaced(Fixture.open("\(h)/.netrc", seq: 2, global: 2)),
+            spaced(Fixture.open("/usr/share/y", seq: 4, global: 4)),
+        ])
+        #expect(engine.drain().accesses.map(\.path) == ["\(h)/.netrc"])
+        #expect(provider.health.droppedByType == ["open": 1] && provider.health.parseFailures == 0)
+        #expect(provider.health.fullParses == 1)
+    }
+
+    @Test func detectsDroppedEvents() throws {
+        let (provider, _) = try Fixture.run([
+            Fixture.open("/a", seq: 1, global: 1), Fixture.open("/b", seq: 2, global: 2),
+            Fixture.open("/c", seq: 7, global: 9), // 4 opens lost, 6 events lost overall
+        ])
+        #expect(provider.health.droppedByType == ["open": 4])
+        #expect(provider.health.droppedGlobal == 6)
+    }
+
+    @Test func reportsSchemaDriftUnknownShapesAndGarbage() throws {
+        let (provider, _) = try Fixture.run([
+            Fixture.line("open", body: #"{"fflag":1,"file":\#(Fixture.file(h + "/.ssh/id_rsa"))}"#, seq: 1, global: 1, version: 12),
+            Fixture.line("clone", body: #"{"surprise":true}"#, seq: 1, global: 2),
+            "not json at all",
+            #"{"event":{"open":"#,
+        ])
+        #expect(provider.health.schemaDrift == ["schema 1 / version 12"])
+        #expect(provider.health.unknownShape == ["clone": 1])
+        #expect(provider.health.parseFailures == 2)
+    }
+
+    @Test func execArgumentsAreNeverStored() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("franger-monitor-store-\(UUID().uuidString)").path
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        let store = try MonitorStore(directory: dir)
+        let engine = try MonitorEngine(rules: Fixture.rules, store: store, config: Fixture.quick)
+        let secret = "sk_live_FAKEFAKEFAKE1234567890"
+        let p = Fixture.Proc(path: "/fixture/bin/tool", signingID: "tool", platform: false, flags: 0x2, pid: 77)
+        let (provider, _) = try Fixture.run([
+            Fixture.exec("/fixture/bin/tool", args: ["tool", "--token=\(secret)"], proc: p, seq: 1, global: 1),
+            Fixture.open("\(h)/.ssh/id_ed25519", proc: p, seq: 1, global: 2),
+        ], engine: engine)
+        try engine.flush(health: provider.health)
+        #expect(provider.health.execWithArguments == 1)
+        let bytes = try Data(contentsOf: URL(fileURLWithPath: store.path))
+        let wal = (try? Data(contentsOf: URL(fileURLWithPath: store.path + "-wal"))) ?? Data()
+        #expect(!(bytes + wal).contains(Data(secret.utf8)))
+        #expect(try store.accessCount() == 1)
+        let attrs = try FileManager.default.attributesOfItem(atPath: store.path)
+        #expect((attrs[.posixPermissions] as? NSNumber)?.intValue == 0o600)
+    }
+
+    @Test func ownEventsAreIgnored() throws {
+        let me = Fixture.Proc(pid: Int(getpid()))
+        let (provider, engine) = try Fixture.run([Fixture.open("\(h)/.ssh/id_rsa", proc: me, seq: 1, global: 1)])
+        #expect(engine.drain().accesses.isEmpty && provider.health.ownEvents == 1)
+    }
+
+    @Test func longLinesAreSplitAcrossReads() throws {
+        let p = Fixture.Proc(path: "/" + String(repeating: "x", count: 200_000))
+        let (_, engine) = try Fixture.run([Fixture.open("\(h)/.netrc", proc: p, seq: 1, global: 1)])
+        #expect(engine.drain().accesses.count == 1)
+    }
+}
+
+struct IncidentTests {
+    let h = Fixture.home
+    let adhoc = Fixture.Proc(path: "/private/tmp/sim/bin/reader", signingID: "reader-55554944", platform: false, flags: 0x2, pid: 900, responsible: 800)
+
+    @Test func multiCategoryAcrossOneProcessTree() throws {
+        let cat = Fixture.Proc(path: "/bin/cat", pid: 901, responsible: 800)
+        let head = Fixture.Proc(path: "/usr/bin/head", signingID: "com.apple.head", pid: 902, responsible: 800)
+        let (_, engine) = try Fixture.run([
+            Fixture.open("\(h)/.ssh/id_ed25519", proc: cat, seq: 1, global: 1),
+            Fixture.open("\(h)/.aws/credentials", proc: head, seq: 2, global: 2),
+        ])
+        // Two Apple tools under one parent, two kinds: could be ordinary shell use, so not reported...
+        #expect(!engine.drain().incidents.contains { $0.kind == .multiCategory })
+        // ...but a third kind, or an unsigned sibling, is.
+        let kube = Fixture.Proc(path: "/usr/bin/python3", signingID: "com.apple.python3", pid: 904, responsible: 800)
+        _ = try Fixture.run([Fixture.open("\(h)/.kube/config", proc: kube, seq: 3, global: 3)], engine: engine)
+        let multi = engine.drain().incidents.filter { $0.kind == .multiCategory }
+        #expect(multi.count == 1 && multi[0].severity == .medium)
+        #expect(Set(multi[0].categories) == [.sshKey, .cloudCredentials, .containerConfig])
+    }
+
+    @Test func oneProgramAcrossCategoriesIsHighAndGrows() throws {
+        let p = Fixture.Proc(path: "/usr/bin/python3", signingID: "com.apple.python3", pid: 910, ppid: 909)
+        let (_, engine) = try Fixture.run([
+            Fixture.open("\(h)/.ssh/id_ed25519", proc: p, seq: 1, global: 1),
+            Fixture.open("\(h)/.aws/credentials", proc: p, seq: 2, global: 2),
+            Fixture.open("\(h)/.aws/config", proc: p, seq: 3, global: 3),     // same kind: no new report
+            Fixture.open("\(h)/.kube/config", proc: p, seq: 4, global: 4),   // third kind: reported again
+        ])
+        let multi = engine.drain().incidents.filter { $0.kind == .multiCategory }
+        #expect(multi.map(\.categories.count) == [2, 3] && multi.allSatisfy { $0.severity == .high })
+    }
+
+    @Test func sameTerminalDifferentShellsDoNotCorrelate() throws {
+        // git (ssh) in one tab and aws in another: same responsible process (the terminal), different parents.
+        let ssh = Fixture.Proc(path: "/usr/bin/ssh", signingID: "com.apple.openssh", pid: 920, ppid: 701, responsible: 700)
+        let aws = Fixture.Proc(path: "/opt/homebrew/bin/aws", signingID: "aws", platform: false, flags: 0x2, pid: 921, ppid: 702, responsible: 700)
+        let (_, engine) = try Fixture.run([
+            Fixture.open("\(h)/.ssh/id_ed25519", proc: ssh, seq: 1, global: 1),
+            Fixture.open("\(h)/.aws/credentials", proc: aws, seq: 2, global: 2),
+        ])
+        #expect(!engine.drain().incidents.contains { $0.kind == .multiCategory })
+    }
+
+    @Test func plainEnvFilesAloneDoNotCorrelate() throws {
+        let node = Fixture.Proc(path: "/opt/homebrew/bin/node", signingID: "node", platform: false, flags: 0x2, pid: 50)
+        let (_, engine) = try Fixture.run([
+            Fixture.open("/fixture/x/.env", proc: node, seq: 1, global: 1),
+            Fixture.open("/fixture/y/.env.local", proc: node, seq: 2, global: 2),
+        ])
+        #expect(engine.drain().incidents.filter { $0.kind != .newAccessor }.isEmpty)
+    }
+
+    @Test func unsignedReaderAndCopies() throws {
+        let cp = Fixture.Proc(path: "/bin/cp", signingID: "com.apple.cp", pid: 903, responsible: 800)
+        let (_, engine) = try Fixture.run([
+            Fixture.open("\(h)/.ssh/id_ed25519", proc: adhoc, seq: 1, global: 1),
+            Fixture.clone("\(h)/.ssh/id_ed25519", toDir: "/private/tmp/out", name: "k", proc: cp, seq: 1, global: 2),
+            Fixture.rename("/fixture/app/.env.keys", toDir: "/private/tmp/out", name: "keys", proc: cp, seq: 1, global: 3),
+        ])
+        let out = engine.drain()
+        let kinds = out.incidents.map(\.kind)
+        #expect(kinds.contains(.unattributed))
+        let copies = out.incidents.filter { $0.kind == .copied }
+        #expect(copies.count == 2)
+        #expect(copies.first?.severity == .high && copies.last?.severity == .medium)
+        #expect(out.accesses.first(where: { $0.kind == .clone })?.destination == "/private/tmp/out/k")
+        #expect(out.incidents.first(where: { $0.kind == .unattributed })?.process.accessorKey.hasPrefix("binary:/private/tmp/sim/bin/reader") == true)
+    }
+
+    @Test func frangerStoreAccessByOthers() throws {
+        let p = Fixture.Proc(path: "/usr/bin/python3", signingID: "com.apple.python3", pid: 60)
+        var trust = TrustPolicy()
+        trust.frangerExecutableDirs = ["/Applications/Franger.app/Contents/MacOS"]
+        let engine = try MonitorEngine(rules: Fixture.rules, trust: trust, store: nil, config: Fixture.quick)
+        let own = Fixture.Proc(path: "/Applications/Franger.app/Contents/MacOS/Franger", signingID: "dev.franger.app", platform: false, flags: 0x2, pid: 61)
+        _ = try Fixture.run([
+            Fixture.open("/fixture/franger-data/keys/device.json", proc: own, seq: 1, global: 1),
+            Fixture.open("/fixture/franger-data/keys/device.json", proc: p, seq: 2, global: 2),
+        ], engine: engine)
+        let incidents = engine.drain().incidents
+        #expect(incidents.filter { $0.kind != .newAccessor }.map(\.kind) == [.frangerStore])
+        #expect(incidents.first?.process.pid == 60)
+    }
+
+    @Test func expectedAccessorsRaiseNothing() throws {
+        let spotlight = Fixture.Proc(path: "/System/Library/Frameworks/CoreServices.framework/mds", signingID: "com.apple.mds", pid: 70, responsible: 70)
+        let (_, engine) = try Fixture.run([
+            Fixture.open("\(h)/.ssh/id_ed25519", proc: spotlight, seq: 1, global: 1),
+            Fixture.open("\(h)/.aws/credentials", proc: spotlight, seq: 2, global: 2),
+            Fixture.open("\(h)/Library/Application Support/Bitwarden/data.json", proc: spotlight, seq: 3, global: 3),
+        ])
+        let out = engine.drain()
+        #expect(out.accesses.count == 3 && out.accesses.allSatisfy { $0.trust == .platformIndexer("Spotlight") })
+        #expect(out.incidents.isEmpty)
+    }
+
+    @Test func repeatsAreFoldedAndIncidentsDeduplicatedInStore() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("franger-monitor-store-\(UUID().uuidString)").path
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        let store = try MonitorStore(directory: dir)
+        let engine = try MonitorEngine(rules: Fixture.rules, store: store, config: Fixture.quick)
+        let lines = (1...5).map { Fixture.open("\(h)/.ssh/id_ed25519", proc: adhoc, seq: $0, global: $0) }
+            + [Fixture.open("\(h)/.ssh/id_ed25519", proc: adhoc, seq: 6, global: 6, time: "2026-12-11T04:19:30.000000000Z")]
+        let (provider, _) = try Fixture.run(lines, engine: engine)
+        try engine.flush(health: provider.health)
+        #expect(try store.accessCount() == 2)  // 4 repeats within 5s folded
+        let unattributed = try store.incidents().filter { $0.kind == .unattributed }
+        #expect(unattributed.count == 1 && unattributed[0].count == 2)
+        #expect(try store.health()?.repeatsSuppressed == 4)
+    }
+}
+
+struct BaselineTests {
+    let h = Fixture.home
+
+    func store() throws -> (MonitorStore, String) {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("franger-monitor-store-\(UUID().uuidString)").path
+        return (try MonitorStore(directory: dir), dir)
+    }
+
+    @Test func learnsThenReportsNewAccessors() throws {
+        let (s, dir) = try store()
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        var config = MonitorEngine.Config()
+        config.learningPeriod = 3600
+        let git = Fixture.Proc(path: "/usr/bin/ssh", signingID: "com.apple.openssh", pid: 10, ppid: 5, responsible: 10)
+        // Learning: first sight recorded silently.
+        let e1 = try MonitorEngine(rules: Fixture.rules, store: s, config: config, now: Date(timeIntervalSince1970: 1_796_962_000))
+        _ = try Fixture.run([Fixture.open("\(h)/.ssh/id_ed25519", proc: git, seq: 1, global: 1)], engine: e1)
+        #expect(e1.drain().incidents.isEmpty)
+        try e1.flush(health: nil)
+        #expect(try s.baseline().map(\.accessor) == ["apple:com.apple.openssh"])
+        // After learning (an hour and a half later): known pair stays quiet, a new one is reported.
+        let e2 = try MonitorEngine(rules: Fixture.rules, store: s, config: config)
+        let newcomer = Fixture.Proc(path: "/usr/bin/curl", signingID: "com.apple.curl", pid: 11, ppid: 6, responsible: 11)
+        _ = try Fixture.run([
+            Fixture.open("\(h)/.ssh/id_ed25519", proc: git, seq: 1, global: 1, time: "2026-12-11T06:00:00.000000000Z"),
+            Fixture.open("\(h)/.netrc", proc: newcomer, seq: 2, global: 2, time: "2026-12-11T06:00:01.000000000Z"),
+        ], engine: e2)
+        let incidents = e2.drain().incidents
+        #expect(incidents.map(\.kind) == [.newAccessor])
+        #expect(incidents.first?.process.signingID == "com.apple.curl")
+        try e2.flush(health: nil)
+        let known = try s.baseline().first { $0.accessor == "apple:com.apple.openssh" }
+        #expect(known?.count == 2 && known!.firstSeen < known!.lastSeen)
+    }
+
+    @Test func exclusionsSuppressAndExpire() throws {
+        let (s, dir) = try store()
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        let reader = Fixture.Proc(path: "/fixture/bin/r", signingID: nil, platform: false, flags: 0x2, pid: 20)
+        let key = "binary:/fixture/bin/r#" + String(repeating: "A1", count: 20)
+        // Fixture events are dated 2026-12-11; an exclusion made then for 1 day covers them.
+        let made = Date(timeIntervalSince1970: 1_796_962_000)
+        try s.addExclusion(accessor: key, category: .sshKey, days: 1, note: "test", now: made)
+        let engine = try MonitorEngine(rules: Fixture.rules, store: s, config: Fixture.quick, now: made)
+        _ = try Fixture.run([Fixture.open("\(h)/.ssh/id_ed25519", proc: reader, seq: 1, global: 1),
+                             Fixture.open("\(h)/.aws/config", proc: reader, seq: 2, global: 2)], engine: engine)
+        let kinds = engine.drain().incidents.map { $0.categories }
+        #expect(!kinds.contains([.sshKey]))       // excluded category is quiet
+        #expect(kinds.contains([.cloudCredentials])) // others are not
+        #expect(try s.exclusions(activeAt: made.addingTimeInterval(2 * 86_400)).isEmpty) // expired
+        #expect(throws: MonitorStore.StoreError.self) { try s.addExclusion(accessor: key, category: nil, days: 0, note: "") }
+    }
+}
+
+struct ThroughputTests {
+    /// Firehose budget. M0 live run: eslogger emitted ~8,800 events/s average (bursts ~20k/s). The parser must
+    /// handle realistic (~1.7 KB) lines well above that: 50,000 lines/s in release (25,000 in debug), under 64 MB growth.
+    @Test func keepsUpWithTheFirehose() throws {
+        let n = 500_000
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent("franger-firehose-\(UUID().uuidString).jsonl").path
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        FileManager.default.createFile(atPath: path, contents: nil)
+        let out = try FileHandle(forWritingTo: URL(fileURLWithPath: path))
+        var chunk = ""
+        var bytes = 0
+        for i in 1...n {
+            let line: String
+            if i % 5000 == 0 {
+                line = Fixture.open("\(Fixture.home)/.ssh/id_ed25519", proc: Fixture.Proc(pid: 1000 + i), seq: i, global: i)
+            } else if i % 2 == 0 { // half the noise is under the home folder, where the cheap gate can't help
+                line = Fixture.open("\(Fixture.home)/Projects/app/node_modules/pkg\(i % 977)/index.js", seq: i, global: i)
+            } else {
+                line = Fixture.open("/System/Library/Frameworks/Foo.framework/Versions/A/Resources/file\(i % 977).plist", seq: i, global: i)
+            }
+            chunk += line + "\n"
+            if i % 10_000 == 0 { bytes += chunk.utf8.count; out.write(Data(chunk.utf8)); chunk = "" }
+        }
+        try out.close()
+
+        let engine = try MonitorEngine(rules: Fixture.rules, store: nil, config: Fixture.quick)
+        let fd = Darwin.open(path, O_RDONLY)
+        defer { close(fd) }
+        let provider = EsloggerProvider(fileDescriptor: fd, interest: Fixture.rules.isInteresting)
+        let rssBefore = residentBytes()
+        let start = Date()
+        provider.run(engine.handle)
+        let elapsed = Date().timeIntervalSince(start)
+        let growth = residentBytes() - rssBefore
+        let rate = Double(n) / elapsed
+        print("THROUGHPUT lines=\(n) bytes=\(bytes) avgLine=\(bytes / n) seconds=\(String(format: "%.2f", elapsed)) "
+              + "rate=\(Int(rate))/s rssGrowthMB=\(growth / 1_048_576) fullParses=\(provider.health.fullParses)")
+        #expect(provider.health.lines == n)
+        #expect(engine.stats.sensitive == n / 5000)
+        #if DEBUG
+        #expect(rate > 25_000) // debug builds: ~3x the M0 average
+        #else
+        #expect(rate > 50_000) // release (what the app ships): measured ~68k/s on an M-series Mac
+        #endif
+        #expect(growth < 64 * 1_048_576)
+    }
+
+    func residentBytes() -> Int {
+        var info = mach_task_basic_info()
+        var count = mach_msg_type_number_t(MemoryLayout<mach_task_basic_info>.size / MemoryLayout<natural_t>.size)
+        let kr = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { task_info(mach_task_self_, task_flavor_t(MACH_TASK_BASIC_INFO), $0, &count) }
+        }
+        return kr == KERN_SUCCESS ? Int(info.resident_size) : 0
+    }
+}

@@ -79,6 +79,7 @@ struct RootView: View {
         switch s {
         case .secrets: model.findings.filter { $0.category == .secrets && $0.severity >= .medium }.count
         case .audit: model.findings.filter { $0.category != .secrets && $0.severity >= .medium }.count
+        case .monitor: model.monitor.snapshot.badgeCount
         default: 0
         }
     }

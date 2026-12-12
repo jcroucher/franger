@@ -97,7 +97,9 @@ struct OverviewView: View {
                             text: model.roots.isEmpty ? "Projects — no folders chosen yet" : "Projects and env files in \(model.roots.count) folder(s)")
                 CoverageRow(state: .warning, text: "Listening ports — only your user's processes are visible without elevated access")
                 CoverageRow(state: .unknown, text: "Secret scanning of source code and git history — Gitleaks integration pending")
-                CoverageRow(state: .unknown, text: "Live credential-access monitoring — not running (M4)")
+                CoverageRow(state: model.monitor.snapshot.isRunning ? .pass : .unknown,
+                            text: model.monitor.snapshot.isRunning ? "Live credential-access monitoring — running"
+                                                                   : "Live credential-access monitoring — not running (see Live Monitor)")
             }
             Text("Franger is read-only in this version. It never prints, stores or sends secret values.")
                 .font(.caption).foregroundStyle(.secondary).padding(.top, 4)
