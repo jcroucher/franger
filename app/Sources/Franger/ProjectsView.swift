@@ -205,7 +205,7 @@ struct CodeScanCard: View {
             } else {
                 Label("Gitleaks is not installed, so only env files were checked.", systemImage: "minus.circle")
                     .foregroundStyle(.secondary)
-                Text("Install it with `brew install gitleaks` and scan again.").font(.caption).foregroundStyle(.secondary)
+                Text("Franger's bundled copy is missing or failed its check. See Trusted Components, or reinstall Franger.").font(.caption).foregroundStyle(.secondary)
             }
         }
     }

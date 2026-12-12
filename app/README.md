@@ -25,7 +25,7 @@ swift run frangerctl monitor status                  # health, coverage gaps, in
   - whether the file is committed to git (found by reading `.git/index`, never by running git);
   - `$(…)` command substitution;
   - file permissions.
-- Secrets in other project files, using Gitleaks if it's installed (`brew install gitleaks`):
+- Secrets in other project files, using Gitleaks, which ships inside Franger.app (`scripts/vendor.sh` bundles a pinned, SHA-256-checked release; `swift run` falls back to a Homebrew copy):
   - pinned config, redaction on, inline `gitleaks:allow` ignored, no symlinks followed;
   - the whole report is discarded if any value comes back unredacted;
   - current files only — git history isn't scanned yet, because that means running git in untrusted repos.

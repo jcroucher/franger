@@ -102,7 +102,7 @@ struct FindingsView: View {
                 .padding(.vertical, 6)
                 .glass()
             }
-            Label("Env files are checked by Franger; other project files by Gitleaks, if installed. Git history is not scanned yet.", systemImage: "info.circle")
+            Label("Env files are checked by Franger; other project files by Gitleaks, which ships with Franger. Git history is not scanned yet.", systemImage: "info.circle")
                 .font(.caption).foregroundStyle(.secondary)
         }
         .padding(.horizontal, 32).padding(.vertical, 28)

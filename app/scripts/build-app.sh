@@ -43,6 +43,9 @@ cat > $APP/Contents/Info.plist <<PLIST
 </plist>
 PLIST
 
+# Third-party components (Gitleaks, libfido2 and its libraries), so the user has nothing to install.
+scripts/vendor.sh $APP
+
 # No hardened runtime on the ad-hoc frangerctl: library validation would refuse Homebrew's libfido2 (different
 # signer). The Developer ID build (M5) bundles and signs libfido2 and turns the hardened runtime back on.
 codesign --force --sign - --timestamp=none $APP/Contents/MacOS/frangerctl

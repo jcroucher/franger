@@ -132,7 +132,7 @@ struct OverviewView: View {
                             text: model.roots.isEmpty ? "Projects: no folders chosen yet" : "Projects and env files in \(model.roots.count) folder\(model.roots.count == 1 ? "" : "s")")
                 CoverageRow(state: gitleaks ? .pass : .warning,
                             text: gitleaks ? "Secrets in project files (Gitleaks, working tree; git history isn't scanned)"
-                                           : "Secrets in project files: install Gitleaks (brew install gitleaks)")
+                                           : "Secrets in project files: Gitleaks is missing or failed its check (see Trusted Components)")
                 CoverageRow(state: .warning, text: "Listening ports: only your own processes are visible without elevated access")
                 CoverageRow(state: model.monitor.snapshot.isRunning ? .pass : .unknown,
                             text: model.monitor.snapshot.isRunning ? "Live credential-access monitoring: running"

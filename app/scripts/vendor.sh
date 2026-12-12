@@ -1,0 +1,88 @@
+#!/bin/zsh
+# Puts Franger's third-party components into an app bundle, so users have nothing to install:
+#
+#   scripts/vendor.sh path/to/Franger.app
+#
+# - Gitleaks: the official release for this Mac's architecture, at a pinned version, checked against a SHA-256 kept
+#   in this file. It's downloaded at BUILD time only (cached in app/.vendor); the app never downloads anything.
+# - libfido2 (+ libcbor, OpenSSL's libcrypto), for YubiKeys: copied from Homebrew's build and relinked to load from
+#   the app's Frameworks folder. A release build (M5) compiles these from pinned sources instead.
+#
+# Writes Contents/Resources/components.json (name, version, source, licence, SHA-256 of each bundled file), which
+# the app shows on its Trusted Components page and checks the files against. Licence texts go to
+# Contents/Resources/Licenses.
+set -euo pipefail
+cd "${0:A:h}/.."
+APP=${1:?usage: scripts/vendor.sh path/to/Franger.app}
+MACOS=$APP/Contents/MacOS
+FW=$APP/Contents/Frameworks
+LIC=$APP/Contents/Resources/Licenses
+CACHE=.vendor
+mkdir -p $FW $LIC $CACHE
+
+GITLEAKS_VERSION=8.30.1
+typeset -A GITLEAKS_SHA256=(
+  arm64  b40ab0ae55c505963e365f271a8d3846efbc170aa17f2607f13df610a9aeb6a5
+  x86_64 dfe101a4db2255fc85120ac7f3d25e4342c3c20cf749f2c20a18081af1952709
+)
+
+sha() { shasum -a 256 "$1" | cut -d' ' -f1 }
+entries=()
+# Signs the file (ad hoc; Developer ID in M5) and records it. Hashes are taken after signing, so they match what ships.
+entry() { # name version source licence file [upstream-sha256]
+  codesign --force --sign - --timestamp=none $5
+  entries+=("{\"name\":\"$1\",\"version\":\"$2\",\"source\":\"$3\",\"licence\":\"$4\",\"file\":\"${5#$APP/}\",\"sha256\":\"$(sha $5)\",\"upstreamSha256\":\"${6:-}\"}")
+}
+
+# --- Gitleaks -------------------------------------------------------------------------------------------------
+ARCH=$(uname -m)
+GL_ARCH=$([[ $ARCH == arm64 ]] && echo arm64 || echo x64)
+TARBALL=$CACHE/gitleaks_${GITLEAKS_VERSION}_darwin_${GL_ARCH}.tar.gz
+if [[ ! -f $TARBALL ]]; then
+  print "vendor: downloading Gitleaks $GITLEAKS_VERSION ($GL_ARCH)"
+  curl -fsSL --proto '=https' -o $TARBALL.part \
+    "https://github.com/gitleaks/gitleaks/releases/download/v$GITLEAKS_VERSION/gitleaks_${GITLEAKS_VERSION}_darwin_${GL_ARCH}.tar.gz"
+  mv $TARBALL.part $TARBALL
+fi
+if [[ $(sha $TARBALL) != ${GITLEAKS_SHA256[$ARCH]} ]]; then
+  /bin/rm -f $TARBALL
+  print -u2 "vendor: Gitleaks download does not match the pinned SHA-256; refusing to bundle it"
+  exit 1
+fi
+TMP=$(mktemp -d)
+tar -xzf $TARBALL -C $TMP gitleaks LICENSE
+install -m 755 $TMP/gitleaks $MACOS/gitleaks
+cp $TMP/LICENSE $LIC/gitleaks-LICENSE.txt
+/bin/rm -r $TMP
+entry Gitleaks $GITLEAKS_VERSION "github.com/gitleaks/gitleaks release, SHA-256 pinned" MIT $MACOS/gitleaks ${GITLEAKS_SHA256[$ARCH]}
+
+# --- libfido2 and its dependencies ----------------------------------------------------------------------------
+if [[ -f $MACOS/frangerctl ]]; then
+  for f in libfido2 libcbor openssl@4; do
+    [[ -d /opt/homebrew/opt/$f ]] || { print -u2 "vendor: $f isn't installed (brew install libfido2)"; exit 1; }
+  done
+  ver() { basename "$(realpath /opt/homebrew/opt/$1)" }
+  libs=(/opt/homebrew/opt/libfido2/lib/libfido2.1.dylib /opt/homebrew/opt/libcbor/lib/libcbor.0.15.dylib
+        /opt/homebrew/opt/openssl@4/lib/libcrypto.4.dylib)
+  for l in $libs; do install -m 644 "$(realpath $l)" $FW/${l:t}; done
+  # Each library and frangerctl load the copies through @rpath instead of /opt/homebrew.
+  for l in $libs; do
+    install_name_tool -id @rpath/${l:t} $FW/${l:t} 2>/dev/null
+    for target in $FW/*.dylib $MACOS/frangerctl; do
+      install_name_tool -change $l @rpath/${l:t} $target 2>/dev/null
+    done
+  done
+  install_name_tool -add_rpath @executable_path/../Frameworks $MACOS/frangerctl 2>/dev/null || true
+  if otool -L $MACOS/frangerctl $FW/*.dylib | grep -q /opt/homebrew; then
+    print -u2 "vendor: something still links to /opt/homebrew"; exit 1
+  fi
+  cp "$(realpath /opt/homebrew/opt/libfido2)/LICENSE" $LIC/libfido2-LICENSE.txt
+  cp "$(realpath /opt/homebrew/opt/libcbor)/LICENSE.md" $LIC/libcbor-LICENSE.txt
+  cp "$(realpath /opt/homebrew/opt/openssl@4)/LICENSE.txt" $LIC/openssl-LICENSE.txt
+  entry "libfido2 (Yubico)" "$(ver libfido2)" "Homebrew build, relinked into the app" BSD-2-Clause $FW/libfido2.1.dylib
+  entry libcbor "$(ver libcbor)" "Homebrew build, relinked into the app" MIT $FW/libcbor.0.15.dylib
+  entry "OpenSSL libcrypto" "$(ver openssl@4)" "Homebrew build, relinked into the app" Apache-2.0 $FW/libcrypto.4.dylib
+fi
+
+print "[${(j:,:)entries}]" > $APP/Contents/Resources/components.json
+print "vendor: bundled ${#entries} component(s)"

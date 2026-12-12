@@ -5,27 +5,30 @@ import FrangerSecrets
 import SwiftUI
 
 struct ComponentsView: View {
-    struct Component: Identifiable {
+    struct Row: Identifiable {
         var id: String { name }
-        let name, version, licence, role, status: String
+        let name, version, licence, role, source, status: String
         let statusColor: Color
     }
 
-    let components: [Component] = [
-        .init(name: "Gitleaks", version: "8.30.1", licence: "MIT", role: "Secret detection in code and git history",
-              status: "Used if installed (Homebrew) · not bundled yet", statusColor: .orange),
-        .init(name: "Dotenvx file format", version: "v2 format", licence: "BSD-3-Clause",
-              role: "Encrypted .env files — implemented natively, upstream CLI not used", status: "Planned (M2)", statusColor: .purple),
-        .init(name: "libfido2 (Yubico)", version: "1.17.0", licence: "BSD-2-Clause", role: "YubiKey FIDO2 hmac-secret",
-              status: "M0 spike only", statusColor: .purple),
-        .init(name: "eslogger (Apple)", version: "macOS 27", licence: "System binary", role: "Credential-access monitoring (notifications only)",
-              status: "Used when you start the monitor (sudo) · not bundled", statusColor: .orange),
+    static let roles = [
+        "Gitleaks": "Finds secrets in your project files",
+        "libfido2 (Yubico)": "Talks to YubiKeys (FIDO2 hmac-secret)",
+        "libcbor": "Data encoding used by libfido2",
+        "OpenSSL libcrypto": "Cryptography used by libfido2",
     ]
+
+    @State private var rows: [Row] = []
+    @State private var checking = false
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                PageHeader(title: "Trusted Components", subtitle: "Every third-party part Franger uses, where it came from, and whether it has been reviewed.")
+                PageHeader(title: "Trusted Components", subtitle: "Every third-party part Franger uses, where it came from, and whether it checks out.") {
+                    Button { Task { await refresh() } } label: { Label("Check Again", systemImage: "checkmark.shield") }
+                        .buttonStyle(PillButtonStyle(colors: Section.components.colors, compact: true))
+                        .disabled(checking)
+                }
                 Card {
                     Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 10) {
                         GridRow {
@@ -33,22 +36,68 @@ struct ComponentsView: View {
                         }
                         .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                         Divider().gridCellUnsizedAxes(.horizontal)
-                        ForEach(components) { c in
+                        ForEach(rows) { c in
                             GridRow {
                                 Text(c.name).fontWeight(.medium)
                                 Text(c.version).monospaced().foregroundStyle(.secondary)
                                 Text(c.licence)
-                                Text(c.role).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(c.role).fixedSize(horizontal: false, vertical: true)
+                                    Text(c.source).font(.caption).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
+                                }
                                 Tag(text: c.status, color: c.statusColor)
                             }
                         }
                     }
                 }
-                Text("This version bundles no third-party code. It uses macOS tools, plus Gitleaks if you have installed it with Homebrew; Franger runs it with a fixed config and redaction on, and never runs git in your projects. Nothing is downloaded or updated at runtime.")
+                Text("Everything Franger needs ships inside the app, so there's nothing to install. Each bundled file is checked against the fingerprint (SHA-256) recorded when the app was built, and a file that doesn't match is never run. Nothing is downloaded or updated while Franger runs: new versions only arrive with a new Franger. Licence texts are in Franger.app/Contents/Resources/Licenses.")
                     .font(.callout).foregroundStyle(.secondary)
             }
             .padding(28)
         }
+        .task { await refresh() }
+    }
+
+    private func refresh() async {
+        checking = true
+        rows = await Task.detached { Self.currentRows() }.value
+        checking = false
+    }
+
+    nonisolated static func currentRows() -> [Row] {
+        var out: [Row] = []
+        let bundled = BundledComponents.manifest()
+        for c in bundled {
+            let state = BundledComponents.check(c)
+            let (status, colour): (String, Color) = switch state {
+            case .verified: ("Bundled · verified", .green)
+            case .modified: ("Changed since build · not used", .red)
+            case .missing: ("Missing from the app", .red)
+            }
+            // Homebrew's revision suffix (1.17.0_2) isn't part of the upstream version.
+            let version = c.version.split(separator: "_").first.map(String.init) ?? c.version
+            out.append(Row(name: c.name, version: version, licence: c.licence, role: roles[c.name] ?? "", source: c.source,
+                           status: status, statusColor: colour))
+        }
+        // Running outside a built app (swift run): say where Gitleaks comes from instead.
+        if !bundled.contains(where: { $0.name == "Gitleaks" }) {
+            let tool = SecretScan.locate()
+            out.insert(Row(name: "Gitleaks", version: tool?.version ?? "—", licence: "MIT", role: roles["Gitleaks"]!,
+                           source: tool.map { "Found at \($0.path)" } ?? "Not bundled in this build",
+                           status: tool == nil ? "Not available · build the app" : "Using Homebrew copy",
+                           statusColor: tool == nil ? .red : .orange), at: 0)
+        }
+        out.append(Row(name: "Dotenvx file format", version: "v2", licence: "BSD-3-Clause",
+                       role: "Encrypted .env files", source: "Implemented in Franger; the dotenvx tool isn't used",
+                       status: "Built in", statusColor: .green))
+        let eslogger = FileManager.default.isExecutableFile(atPath: "/usr/bin/eslogger")
+        out.append(Row(name: "eslogger (Apple)", version: { let v = ProcessInfo.processInfo.operatingSystemVersion
+                           return "macOS \(v.majorVersion).\(v.minorVersion)" }(),
+                       licence: "Part of macOS", role: "Sees which apps open your credentials (Live Monitor)",
+                       source: "/usr/bin/eslogger",
+                       status: eslogger ? "Part of macOS · starts with admin approval" : "Not found on this Mac",
+                       statusColor: eslogger ? .green : .red))
+        return out
     }
 }
 

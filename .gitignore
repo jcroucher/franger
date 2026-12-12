@@ -24,3 +24,6 @@ app/build/
 
 # Agent worktrees
 .claude/worktrees/
+
+# Build-time downloads (scripts/vendor.sh)
+app/.vendor/

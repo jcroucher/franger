@@ -29,8 +29,8 @@ public struct CodeScan: Sendable, Hashable {
 /// - working tree only: git history needs `git`, which must not run in a hostile repo outside a sandbox;
 /// - output is parsed strictly and discarded completely if any value is not redacted.
 ///
-/// Known gap: the Homebrew build always applies a `.gitleaksignore` in the project root. Franger flags
-/// that file so its results are not trusted silently; a patched, bundled build removes the gap later.
+/// Known gap: the upstream build always applies a `.gitleaksignore` in the project root. Franger flags
+/// that file so its results are not trusted silently; a patched build removes the gap later.
 public enum SecretScan {
     public struct Tool: Sendable {
         public let path: String
@@ -43,7 +43,7 @@ public enum SecretScan {
     static let maxSecretsPerProject = 500
     static let parallelScans = 3
 
-    /// Finds a usable Gitleaks: bundled helper first, then Homebrew. Rejects writable-by-others binaries.
+    /// Finds a usable Gitleaks: the copy bundled in the app (hash-checked) first, then Homebrew. Rejects writable-by-others binaries.
     public static func locate() -> Tool? {
         var paths: [String] = []
         if let bundled = Bundle.main.url(forAuxiliaryExecutable: "gitleaks")?.path { paths.append(bundled) }
@@ -53,6 +53,8 @@ public enum SecretScan {
             guard let real = realpath(p) else { continue }
             let fromHomebrew = real.contains("/Cellar/gitleaks/")
             let fromBundle = Bundle.main.bundlePath != "/" && real.hasPrefix(Bundle.main.bundlePath + "/")
+            // A bundled copy is used only if it's byte-for-byte the one scripts/vendor.sh put there.
+            if fromBundle, BundledComponents.component(at: real).map({ BundledComponents.check($0) }) != .verified { continue }
             guard fromHomebrew || fromBundle,
                   let attrs = try? fm.attributesOfItem(atPath: real),
                   attrs[.type] as? FileAttributeType == .typeRegular,
