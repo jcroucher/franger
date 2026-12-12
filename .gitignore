@@ -21,3 +21,6 @@ spikes/**/out/
 
 # App bundle output
 app/build/
+
+# Agent worktrees
+.claude/worktrees/
