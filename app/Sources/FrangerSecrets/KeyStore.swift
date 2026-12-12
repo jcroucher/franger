@@ -43,7 +43,7 @@ public final class KeyStore: @unchecked Sendable {
             case .notInitialised: "key store not set up yet (run `frangerctl keys init`)"
             case .alreadyInitialised: "key store is already set up"
             case .noEntry(let what): "no key held for \(what)"
-            case .noUsableRecipient: "none of the offered factors can unlock this key"
+            case .noUsableRecipient: "none of the offered factors can unlock this key. If a factor it needs was revoked, open it with the recovery code (--recovery-code-file) and set a new policy with `frangerctl keys policy`"
             case .corrupt(let what): "key store file is damaged: \(what)"
             case .secureEnclaveUnavailable: "this Mac has no Secure Enclave"
             case .recoveryCodeInvalid: "recovery code is not valid"

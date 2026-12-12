@@ -110,7 +110,11 @@ func factor(_ o: Options, store: KeyStore, reason: String) throws -> (KeyStore.F
     context.localizedReason = reason
     guard try store.recipients().contains(where: { $0.kind == .fido2 }) else { return (.secureEnclave(context), nil) }
     let yk = YubiKeyFactor(authenticator: LibFido2Authenticator(), operation: reason, pin: { readPIN() })
-    yk.willTouch = { _ in FileHandle.standardError.write(Data("frangerctl: touch your YubiKey to approve…\n".utf8)) }
+    yk.willTouch = { _ in
+        // With no key plugged in the assertion fails straight away with "no YubiKey found"; don't ask for a touch first.
+        guard LibFido2Authenticator.connectedDevice() != nil else { return }
+        FileHandle.standardError.write(Data("frangerctl: touch your YubiKey to approve…\n".utf8))
+    }
     return (.offering([.secureEnclave(context), .yubiKey(yk)]), yk)
 }
 
@@ -156,7 +160,7 @@ func keysCommand(_ args: [String]) throws -> Int32 {
         let entries = try store.entries()
         print("Protected env files: \(entries.count)")
         for e in entries {
-            print("  \(e.projectPath)/\(e.fileName) · requires \(e.effectiveRequirement.label) · key \(e.publicKey.prefix(12))… · \(e.wraps.count) wraps")
+            print("  \(e.projectPath)/\(e.fileName) · requires \(e.effectiveRequirement.label) · key \(e.publicKey.prefix(12))… · \(e.wraps.count) wrap\(e.wraps.count == 1 ? "" : "s")")
         }
         if let device = LibFido2Authenticator.connectedDevice() { print("Security key connected: \(device)") }
         return 0
