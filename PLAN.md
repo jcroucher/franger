@@ -349,7 +349,7 @@ No public release before M5. Nothing is advertised as YubiKey-protected beyond w
 - the Dotenvx format, implemented natively rather than using its CLI;
 - YubiKey via FIDO2 hmac-secret rather than PIV;
 - hardware-bound key wrapping rather than approval-only;
-- the ES entitlement requested for the CCFuse team;
+- the ES entitlement is requested through the CCFuse team;
 - components bundled at build time, never downloaded at runtime.
 
 ## 13. References
