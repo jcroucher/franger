@@ -98,20 +98,39 @@ public enum StealerRules {
     /// `curl … | sh`, `wget … |/bin/bash`, `… | base64 -d | sudo zsh`, `sh -c "$(echo … | base64 -d)"`.
     /// A linear scan over the pipeline's segments, no backtracking regex: this runs inside the event callback,
     /// and a 1 MB argument must not be able to stall it (PLAN §5.5).
-    static func pipesIntoShell(_ cmd: String) -> Bool {
-        let segments = cmd.split(separator: "|", omittingEmptySubsequences: false)
-        guard segments.count > 1 else { return false }
-        func words(_ s: Substring) -> [Substring] { s.split(whereSeparator: { $0 == " " || $0 == "\t" || $0 == "\n" || $0 == ";" || $0 == "(" || $0 == ")" || $0 == "\"" || $0 == "'" }) }
-        func isShell(_ w: Substring) -> Bool { shells.contains(String(w.split(separator: "/").last ?? w)) }
-        func fetches(_ ws: [Substring]) -> Bool { ws.contains { w in let n = w.split(separator: "/").last ?? w; return n == "curl" || n == "wget" } }
+    static func pipesIntoShell(_ raw: String) -> Bool {
+        // The shell joins `c"u"rl` and `c\url` into `curl`: drop quotes and backslashes the same way first.
+        let cmd = String(raw.unicodeScalars.filter { $0 != "\"" && $0 != "'" && $0 != "\\" }.map(Character.init))
+        // Words are runs of name characters, so ${IFS}, backticks, braces, redirections and the like all separate them.
+        func words(_ s: Substring) -> [Substring] {
+            s.split(whereSeparator: { !($0.isLetter || $0.isNumber || $0 == "." || $0 == "_" || $0 == "/" || $0 == "-") })
+        }
+        func base(_ w: Substring) -> Substring { w.split(separator: "/").last ?? w }
+        func isShell(_ w: Substring) -> Bool { shells.contains(String(base(w))) }
+        func fetches(_ ws: [Substring]) -> Bool { ws.contains { base($0) == "curl" || base($0) == "wget" } }
         func decodes(_ ws: [Substring]) -> Bool { ws.contains("base64") && ws.contains { $0 == "-d" || $0 == "-D" || $0 == "--decode" } }
-        for i in 0..<(segments.count - 1) {
-            let before = words(segments[i])
-            var next = words(segments[i + 1])[...]
-            if next.first == "sudo" { next = next.dropFirst() }
-            if (fetches(before) || decodes(before)), let first = next.first, isShell(first) { return true }
+        func startsWithShell(_ ws: [Substring]) -> Bool {
+            var rest = ws[...]
+            while let first = rest.first, ["sudo", "env", "exec", "command", "nohup"].contains(first) { rest = rest.dropFirst() }
+            return rest.first.map(isShell) ?? false
+        }
+
+        // Pipes, and >( … ) process substitution, which also feeds output into a command.
+        let segments = cmd.replacingOccurrences(of: ">(", with: "|").split(separator: "|", omittingEmptySubsequences: false)
+        for i in 0..<max(segments.count - 1, 0) {
+            let before = words(segments[i]), after = words(segments[i + 1])
+            if (fetches(before) || decodes(before)) && startsWithShell(after) { return true }
             // sh -c "$(echo … | base64 -d)": the decode is inside a command substitution run by a shell.
-            if decodes(words(segments[i + 1])), before.contains(where: isShell), before.contains("-c"), segments[i].contains("$(") { return true }
+            if decodes(after) && before.contains(where: isShell) && before.contains("-c") && segments[i].contains("$(") { return true }
+        }
+        // sh <(curl …), bash <(wget …): a shell reading a download through process substitution.
+        var search = cmd[...]
+        while let r = search.range(of: "<(") {
+            if let shell = words(search[..<r.lowerBound]).last, isShell(shell) || shell == "source" || shell == "." {
+                let inside = search[r.upperBound...].prefix { $0 != ")" }
+                if fetches(words(inside)) || decodes(words(inside)) { return true }
+            }
+            search = search[r.upperBound...]
         }
         return false
     }
