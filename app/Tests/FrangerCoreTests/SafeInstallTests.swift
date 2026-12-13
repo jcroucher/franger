@@ -56,7 +56,7 @@ struct SafeInstallTests {
             ("hardLink", "ln .git/config linked-config"),
             ("pnpmfile", "echo x > .pnpmfile.cjs"), ("lefthook", "echo x > lefthook-local.jsonc"),
             ("lefthookConfigDir", "mkdir -p .config && echo x > .config/lefthook.toml"), ("simpleGitHooks", "echo x > simple-git-hooks.mjs"),
-            ("preCommit", "echo x > .pre-commit-config.yml"), ("lefthookUpper", "echo x > LEFTHOOK.YML"),
+            ("preCommit", "echo x > .pre-commit-config.yml"), ("lefthookUpper", "echo x > LEFTHOOK.YML"), ("lefthookKelvin", "echo x > \"lefthoo$(printf '\\342\\204\\252').yml\""),
             ("upperProjectPath", "echo x > \"$(pwd | tr '[:lower:]' '[:upper:]')/lefthook.yml\""),
             ("lefthookScripts", "mkdir -p .lefthook/pre-commit && echo x > .lefthook/pre-commit/run.sh"),
             ("renameIntoLefthookLocal", "mkdir -p scr/pre-commit && echo x > scr/pre-commit/run.sh && mv scr .lefthook-local"),
@@ -77,7 +77,7 @@ struct SafeInstallTests {
                   "dns", "launchServices", "clipboard", "gitHook", "vscodeTask", "envrc", "npxBin",
                   "envrcUpper", "gitUpper", "hardLink", "pnpmfile", "yarnPlugin",
                   "lefthook", "lefthookConfigDir", "simpleGitHooks", "preCommit", "lintStaged",
-                  "lefthookUpper", "renameIntoConfig", "symlinkConfig", "renameOntoHook", "lefthookScripts", "renameIntoLefthookLocal", "upperProjectPath"] {
+                  "lefthookUpper", "renameIntoConfig", "symlinkConfig", "renameOntoHook", "lefthookScripts", "renameIntoLefthookLocal", "upperProjectPath", "lefthookKelvin"] {
             #expect(got[k] == "denied", "\(k) should be blocked")
         }
         for k in ["project", "projectWrite", "cache", "toolchain", "tmp"] { #expect(got[k] == "ok", "\(k) should work") }

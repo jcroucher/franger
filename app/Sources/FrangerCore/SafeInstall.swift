@@ -77,33 +77,20 @@ public enum SafeInstall {
                                      ".config", // whole folder: lefthook, lint-staged and others read configs here
                                      ".nvmrc", ".node-version", ".python-version", ".ruby-version", ".gitattributes",
                                      ".gitmodules", "Brewfile", ".bundle"]
-    /// Whole families of hook and loader configs at the project's top level, by name pattern (any extension, with or
-    /// without a leading dot). Creating, renaming onto or symlinking these paths is a write to them, so it's denied;
-    /// folders that could be renamed into place are protected whole (.config, .git, .husky above).
-    static let protectedPatternsInProject = [
-        #"\.?lefthook(-local)?(\.[^/]+)?"#, #"\.?simple-git-hooks(\.[^/]+)?"#,
-        #"\.?pre-commit-config\.[^/]+"#, #"\.?pre-commit-hooks\.[^/]+"#, #"\.?pnpmfile\.[^/]+"#, #"\.?husky(rc)?(\.[^/]+)?"#,
-        #"\.?lint-?staged(rc)?(\.[^/]+)?"#, #"\.?commitlint(rc)?(\.[^/]+)?"#,
-    ]
-    /// Makes a pattern match either case: APFS treats LEFTHOOK.YML as lefthook.yml, but the sandbox's regex doesn't.
-    /// Letters outside escapes and bracket expressions become [xX].
-    static func caseInsensitive(_ pattern: String) -> String {
-        var out = "", escaped = false, inBracket = false
-        for ch in pattern {
-            if escaped { out.append(ch); escaped = false; continue }
-            if ch == "\\" { out.append(ch); escaped = true; continue }
-            if ch == "[" { inBracket = true } else if ch == "]" { inBracket = false }
-            if !inBracket, ch.isLetter, ch.isASCII { out += "[\(ch.lowercased())\(ch.uppercased())]" } else { out.append(ch) }
-        }
-        return out
-    }
-
-    /// Escapes a literal path for an extended regular expression.
-    static func regexEscaped(_ s: String) -> String {
-        var out = ""
-        for ch in s { if "\\.[]()*+?{}|^$".contains(ch) { out.append("\\") }; out.append(ch) }
-        return out
-    }
+    /// Hook and loader configs at the project's top level: every name and extension each tool reads, listed
+    /// exactly. Literal and subpath rules follow APFS name matching (case and Unicode folding, so LEFTHOOK.YML and a
+    /// Kelvin-sign "K" both hit lefthook.yml); the sandbox's regex rules don't, so none are used for this.
+    static let protectedConfigNames: [String] = {
+        func family(_ bases: [String], _ exts: [String]) -> [String] { bases.flatMap { b in exts.map { b + $0 } } }
+        let js = [".js", ".cjs", ".mjs", ".ts", ".cts", ".mts"], data = [".json", ".jsonc", ".json5", ".yaml", ".yml", ".toml"]
+        return family(["lefthook", ".lefthook", "lefthook-local", ".lefthook-local"], [""] + data)
+            + family(["simple-git-hooks", ".simple-git-hooks"], [""] + js + data)
+            + family([".pre-commit-config", ".pre-commit-hooks", "pre-commit-config"], [".yaml", ".yml"])
+            + family([".pnpmfile", "pnpmfile"], js)
+            + family([".huskyrc", "husky.config"], [""] + js + data)
+            + family([".lintstagedrc", ".lint-stagedrc", "lint-staged.config"], [""] + js + data)
+            + family([".commitlintrc", "commitlint.config"], [""] + js + data)
+    }()
     // Path rules match case-insensitively on APFS (the sandbox resolves through the file system), and a hard link to
     // a protected file can't be made or written through: both checked by tests.
     /// Per-user package-manager settings. They can hold a registry token; see `userConfig`.
@@ -203,9 +190,6 @@ public enum SafeInstall {
         let hiddenConfigs = configs.filter { $0.hasToken && !o.allowUserConfig }.map(\.path)
         let readable = [project] + toolchainReads.map(under) + cacheDirs(o.manager).map(under) + configs.map(\.path)
         let writable = [project] + cacheDirs(o.manager).map(under) + o.extraWrites
-        let patterns = spellings(project).flatMap { p in
-            protectedPatternsInProject.map { "(regex \(lit(caseInsensitive("^" + regexEscaped(p) + "/" + $0 + "(/|$)"))))" }
-        }.joined(separator: " ")
         let services = blockedServices.map { "(global-name \(lit($0)))" }.joined(separator: " ")
             + " " + blockedServicePrefixes.map { "(global-name-prefix \(lit($0)))" }.joined(separator: " ")
         // Rules are applied in order, later ones winning: broad denials, then the exceptions, then denials inside the
@@ -222,7 +206,7 @@ public enum SafeInstall {
         (allow file-write* \(subpaths(["/private/tmp", "/private/var/folders", "/dev/fd"])) (literal "/dev/null") (literal "/dev/zero") (literal "/dev/dtracehelper") (regex #"^/dev/tty"))
         (deny file-write* \(subpaths([home, "/Volumes", "/Users/Shared"])))
         (allow file-write* \(subpaths(writable)))
-        (deny file-write* \(subpaths(protectedInProject.map(inProject))) \(patterns))
+        (deny file-write* \(subpaths((protectedInProject + protectedConfigNames).map(inProject))))
         ; No password prompts, Keychain tools, persistence, app launching or raw network tools.
         (deny process-exec \(literals(blockedTools)))
         ; Nothing outside the sandbox can be asked to run code or show a dialog, and no Keychain, clipboard or DNS.
