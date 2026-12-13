@@ -17,6 +17,7 @@ enum DevSnapshots {
             ("3-secrets", .secrets, {}),
             ("3b-credentials", .credentials, {}),
             ("4-audit", .audit, {}),
+            ("4b-audit-areas", .audit, { NotificationCenter.default.post(name: .init("FrangerScrollToAuditAreas"), object: nil) }),
             ("5-monitor", .monitor, {}),
             ("5b-history", .history, {}),
             ("6-components", .components, {}),

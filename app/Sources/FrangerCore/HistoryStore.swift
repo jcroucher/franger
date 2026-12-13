@@ -339,6 +339,20 @@ extension ScanResult {
             out.append(SnapshotItem(kind: "listener", key: "\(l.command)|\(l.port)", label: "\(l.command) on port \(l.port)",
                                     state: "all interfaces", changedAt: nil, severityIfAdded: .low, severityIfChanged: .low))
         }
+        // New startup items, permission grants and extensions are what an infostealer leaves behind.
+        let addedSeverity: [String: Severity] = ["startup": .medium, "tcc": .medium, "browser": .low]
+        for section in auditSections where section.wasChecked {
+            for e in section.entries {
+                out.append(SnapshotItem(kind: section.key, key: e.id, label: "\(e.title) (\(e.tag.lowercased()))",
+                                        state: e.flags.isEmpty ? "present" : e.flags.joined(separator: "; "), changedAt: nil,
+                                        severityIfAdded: addedSeverity[section.key] ?? .low, severityIfChanged: .low))
+            }
+        }
+        for c in credentials where c.state != .unknown {
+            out.append(SnapshotItem(kind: "credential", key: c.path, label: "\(c.tool) \(c.displayPath)", state: c.state.rawValue,
+                                    changedAt: nil, severityIfAdded: c.state.isExposed ? .low : .info,
+                                    severityIfChanged: c.state.isExposed ? .low : .info))
+        }
         for p in projects {
             let state = p.isProtected ? "encrypted" : (p.plaintextEnvFiles.isEmpty ? "no plaintext env files" : "plaintext env files")
             out.append(SnapshotItem(kind: "project", key: p.path, label: p.name, state: state, changedAt: nil,
@@ -355,6 +369,8 @@ extension ScanResult {
     func coversSnapshot(kind: String, key: String) -> Bool {
         switch kind {
         case "project": isInScannedRoot(key)
+        case "credential": !credentials.contains { $0.path == key && $0.state == .unknown }
+        case let k where auditSections.contains(where: { $0.key == k }): auditSections.first { $0.key == k }!.wasChecked
         case "audit": !auditChecks.contains { $0.key == key && $0.status == .unknown }
         default: true
         }
@@ -362,6 +378,7 @@ extension ScanResult {
 
     /// Whether this scan checked what a stored finding is about, so its absence means it is resolved.
     func covers(rule: String, category: String, path: String?) -> Bool {
+        if let area = auditSections.first(where: { rule.hasPrefix($0.key + ".") }) { return area.wasChecked }
         if rule.hasPrefix("audit.") {  // a check that could not be read this time proves nothing
             let key = String(rule.dropFirst("audit.".count))
             return !auditChecks.contains { $0.key == key && $0.status == .unknown }

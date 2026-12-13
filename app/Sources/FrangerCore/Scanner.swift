@@ -8,6 +8,7 @@ public struct ScanResult: Sendable {
     public var listeners: [ListeningService] = []
     public var launchItems: [LaunchItem] = []
     public var credentials: [CredentialItem] = []
+    public var auditSections: [AuditSection] = [] // persistence, privacy permissions, browsers (PLAN §5.4)
     public var projects: [Project] = []
     public var findings: [Finding] = []
     public var secretScanner: SecretScan.Tool?
@@ -24,6 +25,8 @@ public enum Scanner {
         r.listeners = Network.listeners()
         r.launchItems = Persistence.launchItems()
         r.credentials = CredentialInventory.scan(home: CredentialInventory.defaultHome)
+        let remoteLogin = r.auditChecks.first { $0.key == "ssh" }.flatMap { $0.status == .unknown ? nil : $0.status == .warning }
+        r.auditSections = [StartupAudit.run(remoteLoginOn: remoteLogin), PrivacyPermissions.run(), BrowserExtensions.run()]
         r.projects = ProjectDiscovery.discover(roots: roots)
         r.secretScanner = SecretScan.locate()
         if let tool = r.secretScanner {
@@ -35,6 +38,7 @@ public enum Scanner {
             + Network.findings(from: r.listeners, firewallOn: firewallOn)
             + Persistence.findings(from: r.launchItems)
             + CredentialInventory.findings(from: r.credentials)
+            + r.auditSections.flatMap(\.findings)
             + ProjectDiscovery.findings(from: r.projects)
             + SecretScan.findings(from: r.projects, toolAvailable: r.secretScanner != nil))
             .sorted { ($0.severity, $1.title) > ($1.severity, $0.title) }

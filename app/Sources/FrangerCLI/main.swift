@@ -41,6 +41,16 @@ for p in result.projects {
 }
 print("\nListening on all interfaces: " + result.listeners.filter(\.isAllInterfaces).map { "\($0.command):\($0.port)" }.joined(separator: ", "))
 print("Launch items: \(result.launchItems.count)")
+for s in result.auditSections {
+    print("\n\(s.title): " + {
+        switch s.coverage {
+        case .complete: return s.summary
+        case let .partial(gap): return s.summary + "\n  (gap: \(gap))"
+        case let .unavailable(why): return "not checked. \(why)"
+        }
+    }())
+    for e in s.entries where !e.flags.isEmpty { print("  ! \(e.title) [\(e.tag)] — \(e.flags.joined(separator: "; "))") }
+}
 print("\nFindings: \(result.findings.count)")
 for f in result.findings {
     print("  [\(f.severity.label)] \(f.title) — \(f.asset)\n      \(f.evidence)")

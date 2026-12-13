@@ -3,7 +3,9 @@ import Foundation
 /// One place in the home folder where credentials live (PLAN §5.2, credential inventory).
 /// Holds counts, names and hosts only, never a credential value (PLAN §4).
 public struct CredentialItem: Identifiable, Sendable, Hashable {
-    public enum Kind: String, Sendable { case tokenFile = "Token file", shellHistory = "Shell history", sshKey = "SSH key" }
+    public enum Kind: String, Sendable {
+        case tokenFile = "Token file", shellHistory = "Shell history", shellConfig = "Shell startup file", sshKey = "SSH key"
+    }
 
     public enum State: String, Sendable {
         case plaintext = "Plaintext"            // a usable credential is stored unencrypted
@@ -54,6 +56,7 @@ public enum CredentialInventory {
             }
         }
         items += historyFiles.compactMap { checkHistory(home + "/" + $0, home: home) }
+        items += StartupAudit.shellFiles.compactMap { checkHistory(home + "/" + $0, home: home, kind: .shellConfig) }
         items += sshKeys(home: home)
         return items
     }
@@ -345,12 +348,14 @@ public enum CredentialInventory {
         return (counts, lines, specific)
     }
 
-    static func checkHistory(_ path: String, home: String) -> CredentialItem? {
+    static func checkHistory(_ path: String, home: String, kind: CredentialItem.Kind = .shellHistory) -> CredentialItem? {
         guard let info = lstatInfo(path) else { return nil }
-        let fix = "Delete those lines from the file, then rotate each credential: anything that could read the file may already have it. To keep commands out of history, start them with a space (zsh: `setopt HIST_IGNORE_SPACE`; bash: `HISTCONTROL=ignorespace`), or load secrets with `frangerctl run`."
+        let fix = kind == .shellConfig
+            ? "Remove the value from the file and rotate it. Load it only when needed instead: with `frangerctl run`, or from the Keychain (`export NAME=$(security find-generic-password -s NAME -w)`), which asks before releasing it to a new program."
+            : "Delete those lines from the file, then rotate each credential: anything that could read the file may already have it. To keep commands out of history, start them with a space (zsh: `setopt HIST_IGNORE_SPACE`; bash: `HISTCONTROL=ignorespace`), or load secrets with `frangerctl run`."
         func item(_ state: CredentialItem.State, _ detail: String, _ severity: Severity = .high) -> CredentialItem {
-            CredentialItem(path: path, displayPath: tilde(path, home: home), tool: "Shell history",
-                           kind: .shellHistory, state: state, detail: detail, permissions: info.mode, severity: severity, fix: fix)
+            CredentialItem(path: path, displayPath: tilde(path, home: home), tool: kind == .shellConfig ? "Shell startup" : "Shell history",
+                           kind: kind, state: state, detail: detail, permissions: info.mode, severity: severity, fix: fix)
         }
         guard info.isRegular, !info.isSymlink else { return item(.unknown, "Not a regular file; not read.") }
         guard info.size <= maxHistoryBytes, let data = FileManager.default.contents(atPath: path) else {
@@ -462,6 +467,10 @@ public enum CredentialInventory {
                 rule = "credentials.shell-history"
                 title = "Secrets in shell history"
                 why = "Shell history is plain text that infostealers routinely upload. Tokens typed on the command line stay there indefinitely."
+            case .shellConfig:
+                rule = "credentials.shell-config"
+                title = "Secrets in a shell startup file"
+                why = "Every program you start from a terminal inherits these variables, including package install scripts, and the file itself is plain text that stealers collect."
             case .sshKey:
                 rule = "credentials.ssh-no-passphrase"
                 title = "SSH key without a passphrase"

@@ -114,9 +114,9 @@ Snapshots of the Mac's security state, compared over time. Changes are reported 
 |---|---|---|
 | System settings | SIP, FileVault, Gatekeeper, firewall and stealth mode, updates, SSH and Screen Sharing | Built (M1) |
 | Network services | Services listening on all interfaces; exposed development databases | Built (M1) |
-| Persistence | LaunchAgents and LaunchDaemons (inventory built); login and background items (`sfltool dumpbtm`), configuration profiles, `sudoers`, shell startup files, cron and periodic jobs, SSH `authorized_keys` | M4.5 |
-| Privacy permissions (TCC) | Apps with Full Disk Access, Accessibility, Screen Recording, Input Monitoring, Automation; new grants | M4.5 |
-| Browsers | Extensions per profile (wallet and recently added ones highlighted); profiles that sync passwords | M4.5 |
+| Persistence | LaunchAgents and LaunchDaemons; shell startup files (suspicious lines, and secrets via the credential inventory), cron, SSH `authorized_keys`, `sudoers.d` names, configuration profiles and MDM enrollment. Still to do: login and background items (`sfltool dumpbtm` needs root, so the broker, M5) | Built (M4.5), except login items |
+| Privacy permissions (TCC) | Apps with Full Disk Access, Accessibility, Screen Recording, Input Monitoring, Automation; terminals with Full Disk Access (install scripts inherit it); path grants to user-writable programs. Needs Full Disk Access to read; reported as unchecked without it | Built (M4.5) |
+| Browsers | Chromium-family and Firefox extensions per profile: wallets, sideloaded and recently added broad-access extensions. Still to do: Safari, profiles that sync passwords | Built (M4.5), except Safari and sync |
 | Dependencies | Lockfiles in each project checked for known-vulnerable or malicious versions (OSV); optional malicious-package heuristics (GuardDog) | M4.5 |
 | Apps and certificates | Signing, quarantine and provenance of apps; unexpected executable changes; trusted root certificates, proxies, DNS, VPN, sharing | Later |
 | AI agents | MCP configurations and overly broad agent permissions | Later |

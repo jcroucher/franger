@@ -6,6 +6,7 @@ struct SystemAuditView: View {
 
     var body: some View {
         let r = model.result
+        ScrollViewReader { proxy in
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 PageHeader(title: "System Audit", subtitle: "Read-only checks of this Mac's security settings. Unknown is never treated as safe.")
@@ -21,8 +22,14 @@ struct SystemAuditView: View {
                 }
                 ListenersCard(listeners: r?.listeners ?? [], findings: model.findings.filter { $0.category == .network })
                 LaunchItemsCard(items: r?.launchItems ?? [])
+                ForEach(r?.auditSections ?? []) { AuditSectionCard(section: $0).id($0.key) }
             }
             .padding(28)
+        }
+        // Developer screenshots (DevSnapshots) scroll here to capture the cards below the fold.
+        .onReceive(NotificationCenter.default.publisher(for: .init("FrangerScrollToAuditAreas"))) { _ in
+            proxy.scrollTo("startup", anchor: .top)
+        }
         }
         .sheet(item: Binding(get: { model.selectedFinding }, set: { model.selectedFinding = $0 })) { f in
             FindingDetail(finding: f).frame(width: 560).padding(4)
@@ -141,6 +148,64 @@ struct LaunchItemsCard: View {
             if items.count > 8 {
                 Button(showAll ? "Show fewer" : "Show all \(items.count)") { withAnimation { showAll.toggle() } }
                     .buttonStyle(.link)
+            }
+        }
+    }
+}
+
+/// Persistence, privacy permissions and browser extensions (PLAN §5.4): findings, then the inventory.
+struct AuditSectionCard: View {
+    let section: AuditSection
+    @Environment(AppModel.self) private var model
+    @State private var showAll = false
+
+    var body: some View {
+        Card(title: section.title, symbol: section.symbol) {
+            if case let .unavailable(reason) = section.coverage {
+                Label(reason, systemImage: "questionmark.circle").foregroundStyle(.yellow)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text(section.summary).foregroundStyle(.secondary)
+                if !section.findings.isEmpty {
+                    VStack(spacing: 0) {
+                        ForEach(section.findings) { f in
+                            Button { model.selectedFinding = f } label: { FindingRow(finding: f) }.buttonStyle(.plain)
+                        }
+                    }
+                    Divider()
+                }
+                // Anything flagged first, so it's never hidden behind "Show all".
+                let sorted = section.entries.filter { !$0.flags.isEmpty } + section.entries.filter(\.flags.isEmpty)
+                let visible = showAll ? sorted : Array(sorted.prefix(max(8, section.entries.filter { !$0.flags.isEmpty }.count)))
+                VStack(spacing: 0) {
+                    ForEach(visible) { e in
+                        HStack(alignment: .firstTextBaseline, spacing: 10) {
+                            Image(systemName: e.flags.isEmpty ? "circle.fill" : "exclamationmark.triangle.fill")
+                                .font(e.flags.isEmpty ? .system(size: 6) : .callout)
+                                .foregroundStyle(e.flags.isEmpty ? Color.secondary : .orange)
+                                .frame(width: 18)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(verbatim: e.title).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
+                                Text(verbatim: e.detail).font(.caption).foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                if !e.flags.isEmpty {
+                                    Text(verbatim: e.flags.joined(separator: " · ")).font(.caption).foregroundStyle(.orange)
+                                }
+                            }
+                            Spacer()
+                            Tag(text: e.tag)
+                        }
+                        .padding(.vertical, 5)
+                    }
+                }
+                if sorted.count > visible.count || showAll {
+                    Button(showAll ? "Show fewer" : "Show all \(sorted.count)") { withAnimation { showAll.toggle() } }
+                        .buttonStyle(.link)
+                }
+                if case let .partial(gap) = section.coverage {
+                    Label(gap, systemImage: "info.circle").font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
     }
