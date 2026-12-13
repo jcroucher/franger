@@ -93,7 +93,7 @@ public final class MonitorEngine {
             if let p = e.paths.first?.path { // exec replaces the image, same pid
                 processNames[e.process.pid] = p
                 lineage.record(pid: e.process.pid, exe: p, ppid: e.process.ppid, cwd: e.cwd)
-                if !trust.isFrangerScanner(p) { frangerScanner.remove(e.process.pid) }
+                if !TrustPolicy.scannerCellars.contains(where: { p.hasPrefix($0) }) { frangerScanner.remove(e.process.pid) }
             }
             if let b = e.behaviour { behaviour(b, e) }
             trimProcessNames()
@@ -128,7 +128,7 @@ public final class MonitorEngine {
 
         var t = trust.classify(e.process, category: top.category)
         if t == .none, TrustPolicy.readOnFrangersBehalf.contains(top.category), frangerScanner.contains(e.process.pid),
-           trust.isFrangerScanner(e.process.executablePath) { t = .franger }
+           trust.isFrangerScanner(e.process) { t = .franger }
         let access = SensitiveAccess(time: e.time, kind: e.kind, path: subject, destination: subject == primary.path ? destination : nil,
                                      rules: matched.map(\.id), category: top.category, write: e.write, process: e.process,
                                      responsiblePath: responsiblePath(e.process), trust: t)

@@ -202,11 +202,27 @@ public struct TrustPolicy: Sendable {
         (p.executablePath as NSString).lastPathComponent == "Franger" && isFranger(p)
     }
 
-    /// Homebrew's gitleaks, which the secret scan uses when the app has no bundled copy (a bundled copy is in
-    /// Franger's own folder and trusted already).
-    public func isFrangerScanner(_ path: String) -> Bool {
-        ["/opt/homebrew/Cellar/gitleaks/", "/usr/local/Cellar/gitleaks/"].contains { path.hasPrefix($0) }
-            && (path as NSString).lastPathComponent == "gitleaks" && !path.contains("/../")
+    /// Homebrew's gitleaks, which the secret scan uses when the app has no bundled copy (a bundled copy is one of
+    /// `frangerBinaries` already). Homebrew's folder is the user's, so it's pinned like Franger's own binaries: the
+    /// cdhash must be one recorded when the monitor started, not just the path.
+    public var scannerHashes: Set<String> = []
+    public static let scannerCellars = ["/opt/homebrew/Cellar/gitleaks/", "/usr/local/Cellar/gitleaks/"]
+
+    public func isFrangerScanner(_ p: ProcessIdentity) -> Bool {
+        let path = p.executablePath
+        guard Self.scannerCellars.contains(where: { path.hasPrefix($0) }), (path as NSString).lastPathComponent == "gitleaks",
+              !path.contains("/../"), let hash = p.cdhash?.lowercased() else { return false }
+        return scannerHashes.contains(hash)
+    }
+
+    /// The cdhash of Homebrew's gitleaks as installed now (the links resolved into the Cellar).
+    public static func homebrewScannerHashes() -> Set<String> {
+        var out: Set<String> = []
+        for link in ["/opt/homebrew/bin/gitleaks", "/usr/local/bin/gitleaks"] {
+            let real = (link as NSString).resolvingSymlinksInPath
+            if scannerCellars.contains(where: { real.hasPrefix($0) }), let h = CodeHash.cdhash(ofFileAt: real) { out.insert(h) }
+        }
+        return out
     }
 
     /// What the app's secret scan may read on Franger's behalf: project env files. Only for gitleaks forked by the

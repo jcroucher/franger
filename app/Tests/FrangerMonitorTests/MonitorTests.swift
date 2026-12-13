@@ -256,6 +256,7 @@ struct IncidentTests {
         let pinned = String(repeating: "a1", count: 20)
         trust.frangerBinaries = ["/Applications/Franger.app/Contents/MacOS/Franger": pinned,
                                  "/Applications/Franger.app/Contents/MacOS/frangerctl": pinned]
+        trust.scannerHashes = [pinned]
         var config = Fixture.quick
         config.learningPeriod = 0
         let engine = try MonitorEngine(rules: Fixture.rules, trust: trust, store: nil, config: config)
@@ -302,16 +303,21 @@ struct IncidentTests {
             // The app's old gitleaks pid reused by a shell's child.
             fork(other, child: 63, seq: 17),
             Fixture.open("/fixture/c/.env.keys", proc: leaks(63, parent: 70), seq: 18, global: 18),
+            // Homebrew's gitleaks replaced after the monitor started (a different cdhash), forked by the app.
+            fork(app, child: 68, seq: 21),
+            Fixture.open("/fixture/e/.env.keys", proc: { var p = leaks(68, parent: 61); p.cdhash = String(repeating: "C3", count: 20); return p }(),
+                         seq: 22, global: 22),
             // A gitleaks look-alike path.
             fork(app, child: 67, seq: 19),
             Fixture.open("/fixture/d/.env.keys", proc: leaks(67, parent: 61, path: "/opt/homebrew/Cellar/gitleaks/../../../tmp/gitleaks"),
                          seq: 20, global: 20),
         ], engine: engine)
         let later = engine.drain()
-        #expect(later.accesses.count == 5 && later.accesses.allSatisfy { $0.trust == .none })
+        #expect(later.accesses.count == 6 && later.accesses.allSatisfy { $0.trust == .none })
         _ = pinned
         let flagged = Set(later.incidents.filter { $0.kind == .unattributed }.flatMap(\.paths))
-        #expect(flagged == ["\(h)/.ssh/id_ed25519", "/fixture/a/.env.keys", "/fixture/b/.env.keys", "/fixture/c/.env.keys", "/fixture/d/.env.keys"])
+        #expect(flagged == ["\(h)/.ssh/id_ed25519", "/fixture/a/.env.keys", "/fixture/b/.env.keys", "/fixture/c/.env.keys", "/fixture/d/.env.keys",
+                           "/fixture/e/.env.keys"])
     }
 
     /// Trust follows the code hash recorded at start, not the folder: another program at Franger's own path (copied
