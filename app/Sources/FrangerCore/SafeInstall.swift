@@ -74,9 +74,21 @@ public enum SafeInstall {
                                      ".npmrc", ".yarnrc.yml", ".yarnrc", "bunfig.toml", ".env", ".env.keys",
                                      // Loaded by the package manager or Git tooling on later runs, outside the sandbox.
                                      ".yarn/releases", ".yarn/plugins", ".yarn/sdks", ".pnpmfile.cjs", ".pnpmfile.mjs", "pnpm-workspace.yaml",
-                                     ".pre-commit-config.yaml", "lefthook.yml", ".lefthook.yml", "lefthook-local.yml", ".simple-git-hooks.json",
-                                     ".simple-git-hooks.js", ".nvmrc", ".node-version", ".python-version", ".ruby-version", ".gitattributes",
+                                     ".nvmrc", ".node-version", ".python-version", ".ruby-version", ".gitattributes",
                                      ".gitmodules", "Brewfile", ".bundle"]
+    /// Whole families of hook and loader configs, by name pattern relative to the project (any extension, with or
+    /// without a leading dot, in .config/ too). Extended regular expressions.
+    static let protectedPatternsInProject = [
+        #"(\.config/)?\.?lefthook(-local)?\.[^/]+"#, #"(\.config/)?\.?simple-git-hooks(\.[^/]+)?"#,
+        #"\.?pre-commit-config\.[^/]+"#, #"\.?pre-commit-hooks\.[^/]+"#, #"\.?pnpmfile\.[^/]+"#, #"\.?husky(rc)?(\.[^/]+)?"#,
+        #"(\.config/)?\.?lint-?staged(rc)?(\.[^/]+)?"#, #"(\.config/)?\.?commitlint(rc)?(\.[^/]+)?"#,
+    ]
+    /// Escapes a literal path for an extended regular expression.
+    static func regexEscaped(_ s: String) -> String {
+        var out = ""
+        for ch in s { if "\\.[]()*+?{}|^$".contains(ch) { out.append("\\") }; out.append(ch) }
+        return out
+    }
     // Path rules match case-insensitively on APFS (the sandbox resolves through the file system), and a hard link to
     // a protected file can't be made or written through: both checked by tests.
     /// Per-user package-manager settings. They can hold a registry token; see `userConfig`.
@@ -176,6 +188,9 @@ public enum SafeInstall {
         let hiddenConfigs = configs.filter { $0.hasToken && !o.allowUserConfig }.map(\.path)
         let readable = [project] + toolchainReads.map(under) + cacheDirs(o.manager).map(under) + configs.map(\.path)
         let writable = [project] + cacheDirs(o.manager).map(under) + o.extraWrites
+        let patterns = spellings(project).flatMap { p in
+            protectedPatternsInProject.map { "(regex \(lit("^" + regexEscaped(p) + "/" + $0 + "(/|$)")))" }
+        }.joined(separator: " ")
         let services = blockedServices.map { "(global-name \(lit($0)))" }.joined(separator: " ")
             + " " + blockedServicePrefixes.map { "(global-name-prefix \(lit($0)))" }.joined(separator: " ")
         // Rules are applied in order, later ones winning: broad denials, then the exceptions, then denials inside the
@@ -192,7 +207,7 @@ public enum SafeInstall {
         (allow file-write* \(subpaths(["/private/tmp", "/private/var/folders", "/dev/fd"])) (literal "/dev/null") (literal "/dev/zero") (literal "/dev/dtracehelper") (regex #"^/dev/tty"))
         (deny file-write* \(subpaths([home, "/Volumes", "/Users/Shared"])))
         (allow file-write* \(subpaths(writable)))
-        (deny file-write* \(subpaths(protectedInProject.map(inProject))))
+        (deny file-write* \(subpaths(protectedInProject.map(inProject))) \(patterns))
         ; No password prompts, Keychain tools, persistence, app launching or raw network tools.
         (deny process-exec \(literals(blockedTools)))
         ; Nothing outside the sandbox can be asked to run code or show a dialog, and no Keychain, clipboard or DNS.
@@ -226,11 +241,29 @@ public enum SafeInstall {
     /// and Bundler's per-host credentials (BUNDLE_GEMS__EXAMPLE__COM=user:pass).
     static func valueLooksSecret(_ name: String, _ value: String) -> Bool {
         if name.hasPrefix("BUNDLE_"), name.contains("__") { return true }
+        var sawURL = false
         var rest = value[...]
         while let r = rest.range(of: "://") {
-            let authority = rest[r.upperBound...].prefix { !"/ \t\"'?#".contains($0) }
-            if let at = authority.lastIndex(of: "@"), !authority[..<at].isEmpty { return true }
-            rest = rest[r.upperBound...]
+            sawURL = true
+            // Conservative: anything up to the first "/" counts as the authority, so an "@" before a "?" or "#" counts.
+            let after = rest[r.upperBound...]
+            let authority = after.prefix { !"/ \t\"'".contains($0) }
+            if authority.contains("@") { return true }
+            // Tokens in the query string: ?token=…, &api_key=…, ?password=…
+            let urlText = after.prefix { !" \t\"'".contains($0) }.lowercased()
+            if let q = urlText.firstIndex(where: { $0 == "?" || $0 == "#" }) {
+                let params = urlText[urlText.index(after: q)...].split(whereSeparator: { "&;#".contains($0) })
+                if params.contains(where: { p in
+                    let k = p.prefix { $0 != "=" }
+                    return ["token", "key", "pass", "secret", "auth", "sig", "credential"].contains { k.contains($0) }
+                }) { return true }
+            }
+            rest = after
+        }
+        // user:password with no scheme, in a package-manager setting (Bundler and npm accept these).
+        if !sawURL, !envNames.contains(name), value.contains(":"), !value.contains("/"), !value.contains(" ") {
+            let parts = value.split(separator: ":", maxSplits: 1)
+            if parts.count == 2, !parts[0].isEmpty, parts[1].count >= 4 { return true }
         }
         return false
     }

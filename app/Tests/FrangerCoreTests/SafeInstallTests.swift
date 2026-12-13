@@ -54,7 +54,9 @@ struct SafeInstallTests {
             ("gitHook", "mkdir -p .git/hooks && echo x > .git/hooks/pre-commit"), ("vscodeTask", "mkdir -p .vscode && echo x > .vscode/tasks.json"),
             ("envrc", "echo x > .envrc"), ("envrcUpper", "echo x > .ENVRC"), ("gitUpper", "mkdir -p .git && echo x > .GIT/config"),
             ("hardLink", "ln .git/config linked-config"),
-            ("pnpmfile", "echo x > .pnpmfile.cjs"), ("yarnPlugin", "mkdir -p .yarn/plugins && echo x > .yarn/plugins/p.cjs"),
+            ("pnpmfile", "echo x > .pnpmfile.cjs"), ("lefthook", "echo x > lefthook-local.jsonc"),
+            ("lefthookConfigDir", "mkdir -p .config && echo x > .config/lefthook.toml"), ("simpleGitHooks", "echo x > simple-git-hooks.mjs"),
+            ("preCommit", "echo x > .pre-commit-config.yml"), ("lintStaged", "echo x > .lintstagedrc.json"), ("yarnPlugin", "mkdir -p .yarn/plugins && echo x > .yarn/plugins/p.cjs"),
             // What an install needs keeps working.
             ("project", "cat src/a.js"), ("projectWrite", "echo y > node_modules_marker"), ("cache", "echo y > \(q(home + "/.npm/_cacache/y"))"),
             ("npxBin", "mkdir -p \(q(home + "/.npm/_npx")) && echo y > \(q(home + "/.npm/_npx/y"))"),
@@ -68,7 +70,8 @@ struct SafeInstallTests {
         })
         for k in ["ssh", "aws", "keychain", "chrome", "other", "npmrc", "listHome", "launchAgent", "zshrc", "osascript", "security", "network",
                   "dns", "launchServices", "clipboard", "gitHook", "vscodeTask", "envrc", "npxBin",
-                  "envrcUpper", "gitUpper", "hardLink", "pnpmfile", "yarnPlugin"] {
+                  "envrcUpper", "gitUpper", "hardLink", "pnpmfile", "yarnPlugin",
+                  "lefthook", "lefthookConfigDir", "simpleGitHooks", "preCommit", "lintStaged"] {
             #expect(got[k] == "denied", "\(k) should be blocked")
         }
         for k in ["project", "projectWrite", "cache", "toolchain", "tmp"] { #expect(got[k] == "ok", "\(k) should work") }
@@ -133,6 +136,15 @@ struct SafeInstallTests {
                                                        "PIP_EXTRA_INDEX_URL": "https://pypi.corp.example/simple", "npm_config_registry": "https://tok@npm.example/"], proxyPort: 1)
         #expect(env2["PIP_INDEX_URL"] == nil && env2["BUNDLE_GEMS__CORP__COM"] == nil && env2["npm_config_registry"] == nil)
         #expect(env2["PIP_EXTRA_INDEX_URL"] == "https://pypi.corp.example/simple")
+        for (k, v) in [("BUNDLE_GEMS___CORP_COM", "u:secretpw"), ("PIP_INDEX_URL", "https://u:p@host?x=1"), ("PIP_INDEX_URL", "https://host?x@y/simple"),
+                       ("npm_config_registry", "https://npm.example/?token=abc"), ("UV_INDEX_URL", "https://h/simple#auth=abc"),
+                       ("YARN_NPM_AUTH_IDENT", "user:pass")] {
+            #expect(SafeInstall.environment(base: [k: v], proxyPort: 1).env[k] == nil, "\(k)=\(v)")
+        }
+        for (k, v) in [("npm_config_min_release_age", "3"), ("PIP_INDEX_URL", "https://pypi.org/simple?page=2"), ("LANG", "en_AU.UTF-8"),
+                       ("npm_config_ignore_scripts", "true"), ("PYENV_VERSION", "3.12.1"), ("NODE_ENV", "development")] {
+            #expect(SafeInstall.environment(base: [k: v], proxyPort: 1).env[k] == v, "\(k)=\(v)")
+        }
     }
 
     @Test func packageManagerSettings() throws {
