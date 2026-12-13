@@ -56,7 +56,9 @@ struct SafeInstallTests {
             ("hardLink", "ln .git/config linked-config"),
             ("pnpmfile", "echo x > .pnpmfile.cjs"), ("lefthook", "echo x > lefthook-local.jsonc"),
             ("lefthookConfigDir", "mkdir -p .config && echo x > .config/lefthook.toml"), ("simpleGitHooks", "echo x > simple-git-hooks.mjs"),
-            ("preCommit", "echo x > .pre-commit-config.yml"), ("lintStaged", "echo x > .lintstagedrc.json"), ("yarnPlugin", "mkdir -p .yarn/plugins && echo x > .yarn/plugins/p.cjs"),
+            ("preCommit", "echo x > .pre-commit-config.yml"), ("lefthookUpper", "echo x > LEFTHOOK.YML"),
+            ("renameIntoConfig", "mkdir -p cfgdir && echo x > cfgdir/lefthook.yml && mv cfgdir .config"),
+            ("symlinkConfig", "mkdir -p elsewhere && ln -s elsewhere .config"), ("renameOntoHook", "echo x > staged.yml && mv staged.yml lefthook.yml"), ("lintStaged", "echo x > .lintstagedrc.json"), ("yarnPlugin", "mkdir -p .yarn/plugins && echo x > .yarn/plugins/p.cjs"),
             // What an install needs keeps working.
             ("project", "cat src/a.js"), ("projectWrite", "echo y > node_modules_marker"), ("cache", "echo y > \(q(home + "/.npm/_cacache/y"))"),
             ("npxBin", "mkdir -p \(q(home + "/.npm/_npx")) && echo y > \(q(home + "/.npm/_npx/y"))"),
@@ -71,7 +73,8 @@ struct SafeInstallTests {
         for k in ["ssh", "aws", "keychain", "chrome", "other", "npmrc", "listHome", "launchAgent", "zshrc", "osascript", "security", "network",
                   "dns", "launchServices", "clipboard", "gitHook", "vscodeTask", "envrc", "npxBin",
                   "envrcUpper", "gitUpper", "hardLink", "pnpmfile", "yarnPlugin",
-                  "lefthook", "lefthookConfigDir", "simpleGitHooks", "preCommit", "lintStaged"] {
+                  "lefthook", "lefthookConfigDir", "simpleGitHooks", "preCommit", "lintStaged",
+                  "lefthookUpper", "renameIntoConfig", "symlinkConfig", "renameOntoHook"] {
             #expect(got[k] == "denied", "\(k) should be blocked")
         }
         for k in ["project", "projectWrite", "cache", "toolchain", "tmp"] { #expect(got[k] == "ok", "\(k) should work") }

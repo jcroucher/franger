@@ -74,14 +74,16 @@ public enum SafeInstall {
                                      ".npmrc", ".yarnrc.yml", ".yarnrc", "bunfig.toml", ".env", ".env.keys",
                                      // Loaded by the package manager or Git tooling on later runs, outside the sandbox.
                                      ".yarn/releases", ".yarn/plugins", ".yarn/sdks", ".pnpmfile.cjs", ".pnpmfile.mjs", "pnpm-workspace.yaml",
+                                     ".config", // whole folder: lefthook, lint-staged and others read configs here
                                      ".nvmrc", ".node-version", ".python-version", ".ruby-version", ".gitattributes",
                                      ".gitmodules", "Brewfile", ".bundle"]
-    /// Whole families of hook and loader configs, by name pattern relative to the project (any extension, with or
-    /// without a leading dot, in .config/ too). Extended regular expressions.
+    /// Whole families of hook and loader configs at the project's top level, by name pattern (any extension, with or
+    /// without a leading dot). Creating, renaming onto or symlinking these paths is a write to them, so it's denied;
+    /// folders that could be renamed into place are protected whole (.config, .git, .husky above).
     static let protectedPatternsInProject = [
-        #"(\.config/)?\.?lefthook(-local)?\.[^/]+"#, #"(\.config/)?\.?simple-git-hooks(\.[^/]+)?"#,
+        #"\.?lefthook(-local)?\.[^/]+"#, #"\.?simple-git-hooks(\.[^/]+)?"#,
         #"\.?pre-commit-config\.[^/]+"#, #"\.?pre-commit-hooks\.[^/]+"#, #"\.?pnpmfile\.[^/]+"#, #"\.?husky(rc)?(\.[^/]+)?"#,
-        #"(\.config/)?\.?lint-?staged(rc)?(\.[^/]+)?"#, #"(\.config/)?\.?commitlint(rc)?(\.[^/]+)?"#,
+        #"\.?lint-?staged(rc)?(\.[^/]+)?"#, #"\.?commitlint(rc)?(\.[^/]+)?"#,
     ]
     /// Escapes a literal path for an extended regular expression.
     static func regexEscaped(_ s: String) -> String {
