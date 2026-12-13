@@ -10,6 +10,7 @@ public enum Behaviour: String, Sendable, Codable, CaseIterable {
     case passwordCheck = "password-check"           // dscl . -authonly: testing a password someone typed
     case quarantineRemoval = "quarantine-removal"   // xattr removing com.apple.quarantine
     case shellFromRuntime = "shell-from-runtime"    // a script runtime starting curl/wget piped to a shell, or base64-decoding code
+    case hiddenScript = "hidden-script"             // osascript fed through a pipe, so its script can't be read
 
     public var title: String {
         switch self {
@@ -19,6 +20,7 @@ public enum Behaviour: String, Sendable, Codable, CaseIterable {
         case .passwordCheck: "Login password checked from the command line"
         case .quarantineRemoval: "Quarantine removed from a download"
         case .shellFromRuntime: "Downloaded code run by a script"
+        case .hiddenScript: "AppleScript run from a pipe"
         }
     }
 
@@ -36,51 +38,69 @@ public enum Behaviour: String, Sendable, Codable, CaseIterable {
             "Removing the quarantine flag stops Gatekeeper checking a downloaded program before it runs."
         case .shellFromRuntime:
             "A command fetched code from the internet and ran it, or decoded hidden code and ran it."
+        case .hiddenScript:
+            "osascript ran a script passed through a pipe, so Franger couldn't see what it does. Stealers use this to hide their password prompt."
         }
     }
 }
 
 public enum StealerRules {
-    /// Classifies one exec. `executable` is the new image; `args` includes argv[0].
-    public static func classify(executable: String, args: [String]) -> Behaviour? {
-        let name = (executable as NSString).lastPathComponent
-        let rest = args.dropFirst().map { $0 }
+    /// Classifies one exec. `executable` is the new image, `signingID` its Apple signing ID when it's a platform binary
+    /// (so a renamed copy of `security` is still `security`); `args` includes argv[0].
+    public static func classify(executable: String, signingID: String? = nil, args: [String]) -> Behaviour? {
+        var names: Set<String> = [(executable as NSString).lastPathComponent]
+        if let s = signingID, s.hasPrefix("com.apple.") { names.insert(String(s.dropFirst("com.apple.".count))) }
+        let rest = Array(args.dropFirst())
         let lower = rest.map { $0.lowercased() }
-        switch name {
-        case "osascript":
+
+        if names.contains("osascript") {
             let script = lower.joined(separator: " ")
-            if script.contains("display dialog") && script.contains("hidden answer") { return .passwordPrompt }
-            if script.contains("with hidden answer") || (script.contains("password") && script.contains("default answer")) { return .passwordPrompt }
-        case "security":
-            guard let sub = lower.first(where: { !$0.hasPrefix("-") }) else { return nil }
-            if sub == "dump-keychain" { return .keychainDump }
-            if sub == "export" { return .keychainSecretRead }
-            if sub == "find-generic-password" || sub == "find-internet-password" {
-                if lower.contains("-w") || lower.contains("-g") || lower.contains(where: { $0.hasPrefix("-") && !$0.hasPrefix("--") && ($0.contains("w") || $0.contains("g")) && $0.count <= 4 }) {
-                    return .keychainSecretRead
+            if script.contains("hidden answer") || script.contains("hiddenanswer") { return .passwordPrompt } // AppleScript, JXA
+            if script.contains("password") && script.contains("default answer") { return .passwordPrompt }
+            // No -e and no script file: the script came through a pipe, so it can't be inspected.
+            if lower.isEmpty || lower == ["-"] || (lower.allSatisfy { $0.hasPrefix("-") } && !lower.contains("-e")) { return .hiddenScript }
+        }
+        if names.contains("security") {
+            // security [-hilqv] [-p prompt] command ...: skip options, and -p's value.
+            var i = 0
+            while i < lower.count, lower[i].hasPrefix("-") { i += lower[i] == "-p" ? 2 : 1 }
+            guard i < lower.count else { return nil }
+            let command = lower[i], options = lower[(i + 1)...]
+            if command == "dump-keychain" { return .keychainDump }
+            if command == "export" { return .keychainSecretRead }
+            if command == "find-generic-password" || command == "find-internet-password" {
+                let shows = options.contains { o in
+                    guard o.hasPrefix("-"), !o.hasPrefix("--") else { return false }
+                    return o == "-w" || o == "-g" || (o.count > 2 && o.dropFirst().allSatisfy { "agwsclrdtjkpu".contains($0) } && (o.contains("w") || o.contains("g")))
+                }
+                if shows { return .keychainSecretRead }
+            }
+        }
+        if names.contains("dscl"), lower.contains("-authonly") { return .passwordCheck }
+        if names.contains("xattr") {
+            let flags = lower.filter { $0.hasPrefix("-") }
+            let clears = flags.contains { $0.contains("c") }
+            let deletes = flags.contains { $0.contains("d") }
+            if clears || (deletes && lower.contains("com.apple.quarantine")) { return .quarantineRemoval }
+        }
+        if !names.isDisjoint(with: ["sh", "bash", "zsh", "dash", "ksh", "fish"]) {
+            // -c, or combined flags that include it (-lc, -ec, -xc); the command is the next argument.
+            if let i = lower.firstIndex(where: { $0.hasPrefix("-") && !$0.hasPrefix("--") && $0.contains("c") }), i + 1 < lower.count {
+                let cmd = lower[i + 1]
+                let range = NSRange(cmd.startIndex..., in: cmd)
+                if fetchIntoShell.firstMatch(in: cmd, range: range) != nil || decodeIntoShell.firstMatch(in: cmd, range: range) != nil {
+                    return .shellFromRuntime
                 }
             }
-        case "dscl":
-            if lower.contains("-authonly") { return .passwordCheck }
-        case "xattr":
-            let flags = lower.filter { $0.hasPrefix("-") }
-            let removes = flags.contains { $0.contains("d") || $0.contains("c") }
-            if removes && (lower.contains("com.apple.quarantine") || flags.contains { $0.contains("c") }) { return .quarantineRemoval }
-        case "sh", "bash", "zsh", "dash":
-            guard let i = lower.firstIndex(of: "-c"), i + 1 < lower.count else { return nil }
-            let cmd = lower[i + 1]
-            let fetches = cmd.contains("curl ") || cmd.contains("wget ")
-            if fetches && (cmd.contains("| sh") || cmd.contains("|sh") || cmd.contains("| bash") || cmd.contains("|bash") || cmd.contains("| zsh")) {
-                return .shellFromRuntime
-            }
-            if cmd.contains("base64") && (cmd.contains(" -d") || cmd.contains("--decode") || cmd.contains(" -D")) && cmd.contains("|") {
-                return .shellFromRuntime
-            }
-        default:
-            break
         }
         return nil
     }
+
+    // curl/wget piped into any shell, by name or path (| sh, |/bin/bash, | sudo zsh); and base64-decoded code run by a shell.
+    nonisolated(unsafe) static let fetchIntoShell = try! NSRegularExpression(
+        pattern: #"\b(curl|wget)\b[^|]*\|\s*(sudo\s+)?(\S*/)?(ba|z|da|k|fi)?sh\b"#)
+    nonisolated(unsafe) static let decodeIntoShell = try! NSRegularExpression(
+        pattern: #"base64\s+(-d|-D|--decode)\b[^|]*\|\s*(sudo\s+)?(\S*/)?(ba|z|da|k|fi)?sh\b|\b(ba|z|da)?sh\s+-c\s+["']?\$\(\s*(echo|printf)[^)]*\|\s*base64\s+(-d|-D|--decode)"#)
 
     /// Script runtimes: code from packages runs inside these. A process that descends from one is in
     /// "untrusted lineage", where the rules are stricter (PLAN §5.5).
@@ -109,14 +129,43 @@ public enum StealerRules {
 
 /// Which processes descend from a script runtime. Bounded; unknown parents are looked up live when allowed.
 struct Lineage {
-    struct Node { var exe: String; var ppid: Int?; var runtime: String? }
+    struct Node { var exe: String; var ppid: Int?; var runtime: String?; var cwd: String?; var tick: Int }
     var nodes: [Int: Node] = [:]
     var max = 8192
+    var tick = 0
 
-    mutating func record(pid: Int, exe: String, ppid: Int?) {
-        if nodes.count > max { nodes.removeAll(keepingCapacity: true) }
-        let inherited = nodes[pid]?.runtime // exec replaces the image, not the ancestry
-        nodes[pid] = Node(exe: exe, ppid: ppid ?? nodes[pid]?.ppid, runtime: StealerRules.runtime(forExecutable: exe) ?? inherited)
+    mutating func record(pid: Int, exe: String, ppid: Int?, cwd: String? = nil) {
+        tick += 1
+        if nodes.count >= max { evict() }
+        let old = nodes[pid] // exec replaces the image, not the ancestry
+        // Daemonising re-parents a process to launchd (ppid 1). Keep the parent it had before, so a script can't
+        // shed its lineage by double-forking.
+        let parent = (ppid == 1 || ppid == nil) && old?.ppid != nil ? old?.ppid : ppid ?? old?.ppid
+        nodes[pid] = Node(exe: exe, ppid: parent, runtime: StealerRules.runtime(forExecutable: exe) ?? old?.runtime,
+                          cwd: cwd ?? old?.cwd, tick: tick)
+    }
+
+    /// Drops the least recently seen quarter, so a flood of short-lived processes can't wipe out a running script's
+    /// ancestry all at once.
+    mutating func evict() {
+        let cutoff = nodes.values.map(\.tick).sorted()[nodes.count / 4]
+        nodes = nodes.filter { $0.value.tick > cutoff }
+    }
+
+    /// The nearest runtime ancestor, the topmost one (one install run), and the package from the nearest
+    /// working folder inside node_modules or site-packages, starting with the process itself.
+    mutating func origin(of pid: Int, live: Bool) -> Origin? {
+        guard let nearest = ancestorRuntime(of: pid, live: live) else { return nil }
+        var root = pid, current: Int? = pid, seen: Set<Int> = []
+        var found: (package: String, project: String)?
+        for _ in 0..<32 {
+            guard let p = current, p > 1, !seen.contains(p), let node = nodes[p] else { break }
+            seen.insert(p)
+            if found == nil, let cwd = node.cwd ?? (live ? Self.cwd(of: p) : nil) { found = Origin.package(fromFolder: cwd) }
+            if node.runtime != nil { root = p } // keeps climbing: the topmost runtime wins
+            current = node.ppid
+        }
+        return Origin(runtime: nearest, rootPid: root, package: found?.package, project: found?.project)
     }
 
     /// The runtime an ancestor (not the process itself) was running, e.g. "node" for an install script's `sh`.
@@ -138,6 +187,16 @@ struct Lineage {
         var buf = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
         guard proc_pidpath(Int32(pid), &buf, UInt32(buf.count)) > 0 else { return nil }
         return String(decoding: buf.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+    }
+
+    static func cwd(of pid: Int) -> String? {
+        var info = proc_vnodepathinfo()
+        let size = Int32(MemoryLayout<proc_vnodepathinfo>.size)
+        guard proc_pidinfo(Int32(pid), PROC_PIDVNODEPATHINFO, 0, &info, size) == size else { return nil }
+        return withUnsafeBytes(of: info.pvi_cdir.vip_path) { raw in
+            let s = String(decoding: raw.prefix { $0 != 0 }, as: UTF8.self)
+            return s.isEmpty ? nil : s
+        }
     }
 
     static func parent(of pid: Int) -> Int? {

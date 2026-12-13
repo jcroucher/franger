@@ -58,7 +58,7 @@ public final class NativeClient: @unchecked Sendable {
 
     /// The events the monitor needs, as notifications.
     static let subscriptions: [es_event_type_t] = [
-        ES_EVENT_TYPE_NOTIFY_OPEN, ES_EVENT_TYPE_NOTIFY_EXEC, ES_EVENT_TYPE_NOTIFY_CREATE, ES_EVENT_TYPE_NOTIFY_RENAME,
+        ES_EVENT_TYPE_NOTIFY_OPEN, ES_EVENT_TYPE_NOTIFY_EXEC, ES_EVENT_TYPE_NOTIFY_FORK, ES_EVENT_TYPE_NOTIFY_CREATE, ES_EVENT_TYPE_NOTIFY_RENAME,
         ES_EVENT_TYPE_NOTIFY_UNLINK, ES_EVENT_TYPE_NOTIFY_CLONE, ES_EVENT_TYPE_NOTIFY_COPYFILE,
     ]
 
@@ -132,32 +132,41 @@ public final class NativeClient: @unchecked Sendable {
             if let last = lastGlobalSeq, msg.global_seq_num > last + 1 { counters.dropped += Int(msg.global_seq_num - last - 1) }
             lastGlobalSeq = msg.global_seq_num
         }
-        let keep = !paths.isEmpty && (kind == .exec || kind == .create || paths.contains { interest($0.path) })
+        let keep = !paths.isEmpty && (kind == .exec || kind == .fork || kind == .create || paths.contains { interest($0.path) })
         if keep { counters.forwarded += 1 }
         lock.unlock()
         guard keep else { return }
 
         let write: Bool
         if kind == .open { write = (msg.event.open.fflag & 0x2) != 0 } // FWRITE
-        else { write = kind != .exec }
+        else { write = kind != .exec && kind != .fork }
         let t = msg.time
         let time = Date(timeIntervalSince1970: TimeInterval(t.tv_sec) + TimeInterval(t.tv_nsec) / 1e9)
         var behaviour: Behaviour?
+        var cwd: String?
         if kind == .exec, let exe = paths.first?.path {
+            let dir = Self.string(msg.event.exec.cwd.pointee.path)
+            cwd = dir.isEmpty ? nil : dir
             // Arguments are classified here, in the root process, and never leave it: only the label is streamed.
             var exec = msg.event.exec
-            let count = min(Int(es_exec_arg_count(&exec)), 256)
+            // Every argument: the kernel already caps their total size (ARG_MAX, 1 MB), so a long argv can't push
+            // the telling one out of reach.
+            let count = Int(es_exec_arg_count(&exec))
             let args = (0..<count).map { Self.string(es_exec_arg(&exec, UInt32($0))) }
-            behaviour = StealerRules.classify(executable: exe, args: args)
+            let target = exec.target.pointee
+            let signing = target.is_platform_binary ? Self.string(target.signing_id) : nil
+            behaviour = StealerRules.classify(executable: exe, signingID: signing, args: args)
         }
+        let childPid = kind == .fork ? Self.pid(msg.event.fork.child.pointee.audit_token) : nil
         handle(AccessEvent(kind: kind, time: time, process: Self.identity(msg.process.pointee, version: msg.version),
-                           paths: paths, write: write, behaviour: behaviour))
+                           paths: paths, write: write, behaviour: behaviour, cwd: cwd, childPid: childPid))
     }
 
     static func kind(_ t: es_event_type_t) -> EventKind? {
         switch t {
         case ES_EVENT_TYPE_NOTIFY_OPEN: .open
         case ES_EVENT_TYPE_NOTIFY_EXEC: .exec
+        case ES_EVENT_TYPE_NOTIFY_FORK: .fork
         case ES_EVENT_TYPE_NOTIFY_CREATE: .create
         case ES_EVENT_TYPE_NOTIFY_RENAME: .rename
         case ES_EVENT_TYPE_NOTIFY_UNLINK: .unlink
@@ -186,6 +195,8 @@ public final class NativeClient: @unchecked Sendable {
             return file(e.open.file).map { [EventPath(role: .file, path: $0)] } ?? []
         case .exec:
             return file(e.exec.target.pointee.executable).map { [EventPath(role: .file, path: $0)] } ?? []
+        case .fork:
+            return file(e.fork.child.pointee.executable).map { [EventPath(role: .file, path: $0)] } ?? []
         case .unlink:
             return file(e.unlink.target).map { [EventPath(role: .file, path: $0)] } ?? []
         case .create:

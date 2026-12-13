@@ -3,7 +3,7 @@ import Foundation
 /// File-system event types Franger asks eslogger (or, later, a native Endpoint Security client) for.
 /// Only `open` and `exec` shapes were seen in the M0 live run; the others are parsed leniently.
 public enum EventKind: String, Sendable, Codable, CaseIterable {
-    case open, exec, close, create, rename, unlink, clone, copyfile
+    case open, exec, close, create, rename, unlink, clone, copyfile, fork
 
     /// What `eslogger` is started with. Not `close`: it doubles the firehose (half of all events in the M4 live run)
     /// and adds little over `open`, whose flags already say whether a file was opened for writing. The parser still
@@ -73,8 +73,13 @@ public struct AccessEvent: Sendable, Hashable, Codable {
     public var paths: [EventPath]
     public var write: Bool          // open for writing / close after modification
     public var behaviour: Behaviour? // exec only: what the launch does, from its arguments (which are not kept)
+    public var cwd: String?          // exec only: working folder (for an install script, the package's folder)
+    public var childPid: Int?        // fork only: the new process (paths holds its program)
 
-    public init(kind: EventKind, time: Date, process: ProcessIdentity, paths: [EventPath], write: Bool, behaviour: Behaviour? = nil) {
+    public init(kind: EventKind, time: Date, process: ProcessIdentity, paths: [EventPath], write: Bool, behaviour: Behaviour? = nil,
+                cwd: String? = nil, childPid: Int? = nil) {
+        self.cwd = cwd
+        self.childPid = childPid
         self.kind = kind
         self.time = time
         self.process = process
@@ -213,6 +218,41 @@ public struct Incident: Sendable, Hashable, Identifiable {
     public var paths: [String]        // canonical
     public var process: ProcessIdentity
     public var responsiblePath: String?
+    public var origin: Origin?         // set when the process descends from a script runtime
+    public var behaviour: Behaviour?   // set for stealer-behaviour incidents
+}
+
+/// Where code in untrusted lineage came from (PLAN §5.6): the runtime it ran under, the top runtime process
+/// (one `npm install`, which groups an attack's alerts), and the package and project when the working folder says.
+public struct Origin: Sendable, Hashable, Codable {
+    public var runtime: String
+    public var rootPid: Int
+    public var package: String?
+    public var project: String?
+
+    public init(runtime: String, rootPid: Int, package: String? = nil, project: String? = nil) {
+        self.runtime = runtime
+        self.rootPid = rootPid
+        self.package = package
+        self.project = project
+    }
+
+    /// `…/app/node_modules/@scope/name/…` → ("@scope/name", "…/app"); also Python's site-packages.
+    public static func package(fromFolder path: String) -> (package: String, project: String)? {
+        for marker in ["/node_modules/", "/site-packages/"] {
+            guard let r = path.range(of: marker) else { continue }
+            let project = String(path[..<r.lowerBound])
+            // The innermost package: a dependency's own install script runs in its folder.
+            let tail = path[r.lowerBound...]
+            let last = tail.components(separatedBy: marker).last ?? ""
+            let parts = last.split(separator: "/").map(String.init)
+            guard let first = parts.first, !first.isEmpty else { continue }
+            let name = first.hasPrefix("@") && parts.count > 1 ? first + "/" + parts[1] : first
+            let projectRoot = marker == "/site-packages/" ? project.components(separatedBy: "/lib/python").first ?? project : project
+            return (name, projectRoot)
+        }
+        return nil
+    }
 }
 
 /// Paths as people know them. The kernel reports resolved paths (`/private/tmp`, not `/tmp`).

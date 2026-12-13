@@ -55,6 +55,11 @@ public final class MonitorStore {
                 created_at REAL NOT NULL, expires_at REAL NOT NULL, note TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS health(id INTEGER PRIMARY KEY CHECK(id = 1), json TEXT NOT NULL);
             """)
+        // M4.5: where an incident's code came from, and the stealer behaviour (both nullable, so old rows stay valid).
+        var columns: Set<String> = []
+        try query("PRAGMA table_info(incidents)", []) { columns.insert($0.text(1)) }
+        if !columns.contains("origin") { try exec("ALTER TABLE incidents ADD COLUMN origin TEXT") }
+        if !columns.contains("behaviour") { try exec("ALTER TABLE incidents ADD COLUMN behaviour TEXT") }
     }
 
     /// Opens an existing database read-only (the app). Nil when the monitor has never run.
@@ -193,21 +198,28 @@ public final class MonitorStore {
             for p in i.paths where !all.contains(p) && all.count < 20 { all.append(p) }
             // Latest wording wins (a growing multi-category incident lists more kinds each time).
             try run("""
-                UPDATE incidents SET last_seen = ?, count = ?, paths = ?, severity = MAX(severity, ?), title = ?, detail = ?, categories = ?
+                UPDATE incidents SET last_seen = ?, count = ?, paths = ?, severity = MAX(severity, ?), title = ?, detail = ?, categories = ?,
+                    origin = COALESCE(origin, ?), behaviour = COALESCE(behaviour, ?)
                 WHERE id = ?
                 """, [.real(i.lastSeen.timeIntervalSince1970), .int(Int64(count + 1)), .text(all.joined(separator: "\n")),
                       .int(Int64(i.severity.rawValue)), .text(i.title), .text(i.detail),
-                      .text(i.categories.map(\.rawValue).joined(separator: ",")), .int(id)])
+                      .text(i.categories.map(\.rawValue).joined(separator: ",")), Self.originValue(i.origin), .optText(i.behaviour?.rawValue),
+                      .int(id)])
             return false
         }
         try run("""
             INSERT INTO incidents(dedupe, kind, severity, title, detail, first_seen, last_seen, count, accessor, categories, paths,
-                exe, signing_id, team_id, platform, adhoc, cdhash, pid, ppid, rpid, rpath) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                exe, signing_id, team_id, platform, adhoc, cdhash, pid, ppid, rpid, rpath, origin, behaviour)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """, [.text(dedupe), .text(i.kind.rawValue), .int(Int64(i.severity.rawValue)), .text(i.title), .text(i.detail),
                   .real(i.firstSeen.timeIntervalSince1970), .real(i.lastSeen.timeIntervalSince1970), .int(Int64(i.count)),
                   .text(i.accessorKey), .text(i.categories.map(\.rawValue).joined(separator: ",")), .text(i.paths.joined(separator: "\n"))]
-                + Self.processValues(i.process) + [.optText(i.responsiblePath)])
+                + Self.processValues(i.process) + [.optText(i.responsiblePath), Self.originValue(i.origin), .optText(i.behaviour?.rawValue)])
         return true
+    }
+
+    static func originValue(_ o: Origin?) -> Value {
+        .optText(o.flatMap { try? encoder.encode($0) }.map { String(decoding: $0, as: UTF8.self) })
     }
 
     public func recentAccesses(limit: Int = 200, unexpectedOnly: Bool = false) throws -> [SensitiveAccess] {
@@ -228,14 +240,17 @@ public final class MonitorStore {
         var out: [Incident] = []
         try query("""
             SELECT id, kind, severity, title, detail, first_seen, last_seen, count, accessor, categories, paths,
-                exe, signing_id, team_id, platform, adhoc, cdhash, pid, ppid, rpid, rpath FROM incidents ORDER BY last_seen DESC LIMIT ?
+                exe, signing_id, team_id, platform, adhoc, cdhash, pid, ppid, rpid, rpath, origin, behaviour
+                FROM incidents ORDER BY last_seen DESC LIMIT ?
             """, [.int(Int64(limit))]) { r in
             out.append(Incident(id: r.int64(0), kind: Incident.Kind(rawValue: r.text(1)) ?? .unattributed,
                                 severity: Incident.Severity(rawValue: r.int(2)) ?? .low, title: r.text(3), detail: r.text(4),
                                 firstSeen: r.date(5), lastSeen: r.date(6), count: r.int(7), accessorKey: r.text(8),
                                 categories: r.text(9).split(separator: ",").compactMap { AssetCategory(rawValue: String($0)) },
                                 paths: r.text(10).split(separator: "\n").map(String.init),
-                                process: Self.process(r, from: 11), responsiblePath: r.optText(20)))
+                                process: Self.process(r, from: 11), responsiblePath: r.optText(20),
+                                origin: r.optText(21).flatMap { try? Self.decoder.decode(Origin.self, from: Data($0.utf8)) },
+                                behaviour: r.optText(22).flatMap(Behaviour.init(rawValue:))))
         }
         return out
     }

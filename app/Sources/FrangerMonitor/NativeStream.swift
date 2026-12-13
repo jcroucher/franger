@@ -101,7 +101,7 @@ public final class NativeStreamProvider: EventProvider {
         if let e = l.e {
             health.lastEventAt = e.time
             health.fullParses += 1
-            if e.kind == .exec || e.kind == .create || e.paths.contains(where: { interest($0.path) }) { handle(e) }
+            if e.kind == .exec || e.kind == .fork || e.kind == .create || e.paths.contains(where: { interest($0.path) }) { handle(e) }
         }
     }
 

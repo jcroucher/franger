@@ -73,10 +73,17 @@ public final class MonitorEngine {
     public func handle(_ e: AccessEvent) {
         processNames[e.process.pid] = e.process.executablePath
         lineage.record(pid: e.process.pid, exe: e.process.executablePath, ppid: e.process.ppid)
+        if e.kind == .fork {
+            // The child starts as a copy of its parent: same program, same ancestry, even if it later daemonises.
+            if let child = e.childPid, let exe = e.paths.first?.path {
+                lineage.record(pid: child, exe: exe, ppid: e.process.pid, cwd: lineage.nodes[e.process.pid]?.cwd)
+            }
+            return
+        }
         if e.kind == .exec {
             if let p = e.paths.first?.path { // exec replaces the image, same pid
                 processNames[e.process.pid] = p
-                lineage.record(pid: e.process.pid, exe: p, ppid: e.process.ppid)
+                lineage.record(pid: e.process.pid, exe: p, ppid: e.process.ppid, cwd: e.cwd)
             }
             if let b = e.behaviour { behaviour(b, e) }
             trimProcessNames()
@@ -116,10 +123,16 @@ public final class MonitorEngine {
         stats.sensitive += 1
         accesses.append(access)
         pending.append(access)
-        let via = lineage.ancestorRuntime(of: e.process.pid, live: config.liveProcessLookup)
-        if let via { fromRuntime(access, via: via) }
-        if top.category == .startupItem { return } // no baseline: new persistence is the audit's and History's job
-        correlate(access, lineage: via)
+        let origin = lineage.origin(of: e.process.pid, live: config.liveProcessLookup)
+        if let origin {
+            fromRuntime(access, origin: origin)
+        } else if top.category == .startupItem, e.process.isUnattributed, !t.isExpected,
+                  !excluded(e.process.accessorKey, top.category, at: e.time) {
+            raise(.newPersistence, .medium, "Unsigned program changed a startup item",
+                  "\(e.process.displayName) has no developer signature and \(e.kind == .unlink ? "deleted" : "wrote") \(access.displayPath), "
+                    + "which runs again after every login or new terminal.", access)
+        }
+        correlate(access, origin: origin)
         learn(access)
         if e.kind == .open, !e.write, !t.isExpected, top.category.isCredentialStore || top.category == .dotenv {
             lastRead[e.process.pid] = access
@@ -171,7 +184,8 @@ public final class MonitorEngine {
     /// A launch whose arguments matched an infostealer technique. Some are only alarming from untrusted lineage:
     /// people run `security find-generic-password -w` and `xattr -d com.apple.quarantine` themselves.
     func behaviour(_ b: Behaviour, _ e: AccessEvent) {
-        let via = lineage.ancestorRuntime(of: e.process.pid, live: config.liveProcessLookup)
+        let origin = lineage.origin(of: e.process.pid, live: config.liveProcessLookup)
+        let via = origin?.runtime
         let severity: Incident.Severity
         switch b {
         case .keychainDump, .passwordCheck: severity = .high
@@ -180,33 +194,37 @@ public final class MonitorEngine {
             guard via != nil else { return }
             severity = .high
         case .quarantineRemoval: severity = via == nil ? .low : .high
+        case .hiddenScript:
+            guard via != nil else { return } // editors and tools pipe AppleScript all the time; package code shouldn't
+            severity = .medium
         }
         let exe = e.paths.first?.path ?? e.process.executablePath
         var launched = e.process
         launched.executablePath = exe
         launched.signingID = nil; launched.teamID = nil; launched.cdhash = nil
         let parent = e.process.ppid.flatMap { processNames[$0] }.map { ($0 as NSString).lastPathComponent }
-        let origin = via.map { " It was started by code running in \($0) (a package script or tool)." } ?? ""
-        let detail = b.explanation + " \((exe as NSString).lastPathComponent) ran" + (parent.map { ", started by \($0)" } ?? "") + "." + origin
+        let source = via.map { " It was started by code running in \($0) (a package script or tool)." } ?? ""
+        let detail = b.explanation + " \((exe as NSString).lastPathComponent) ran" + (parent.map { ", started by \($0)" } ?? "") + "." + source
         let key = "\(b.rawValue)|\(e.process.ppid ?? e.process.pid)"
         guard !excluded("behaviour:" + b.rawValue, .watched, at: e.time) else { return }
         let i = Incident(kind: .stealerBehaviour, severity: severity, title: b.title + (via.map { " from \($0)" } ?? ""), detail: detail,
                          firstSeen: e.time, lastSeen: e.time, count: 1, accessorKey: "behaviour:" + b.rawValue, categories: [],
-                         paths: [exe], process: launched, responsiblePath: responsiblePath(e.process))
+                         paths: [exe], process: launched, responsiblePath: responsiblePath(e.process), origin: origin, behaviour: b)
         incidents.append(i)
         pendingIncidents.append((i, "stealer-behaviour|" + key))
         stats.incidents += 1
     }
 
     /// Code started by a script runtime (an npm install script, say) touching credentials or startup items.
-    func fromRuntime(_ a: SensitiveAccess, via: String) {
+    func fromRuntime(_ a: SensitiveAccess, origin: Origin) {
+        let via = origin.runtime
         guard !a.trust.isExpected, !excluded(a.process.accessorKey, a.category, at: a.time) else { return }
         let who = a.process.signingID ?? a.process.displayName
         let path = PathDisplay.familiar(a.path)
         if a.category == .startupItem {
             raise(.newPersistence, .high, "Code started by \(via) changed a startup item",
                   "\(who) \(a.kind == .unlink ? "deleted" : "wrote") \(path). Startup items run again after every login or new terminal, "
-                    + "which is how malware from a package keeps running after the install finishes.", a)
+                    + "which is how malware from a package keeps running after the install finishes.", a, origin: origin)
             return
         }
         guard a.category.isCredentialStore, a.kind == .open || a.kind.isCopyOrMove,
@@ -215,10 +233,12 @@ public final class MonitorEngine {
                                          .frangerData, .protectedEnv]
         raise(.packageScript, high.contains(a.category) ? .high : .medium, "Code started by \(via) opened \(a.category.label)",
               "\(who) opened \(path). It descends from \(via), so it may be a package's install script or a tool it started. "
-                + "Package code has no reason to read this.", a, dedupeKey: "\(a.process.ppid ?? a.process.pid)|\(a.category.rawValue)")
+                + "Package code has no reason to read this.", a, dedupeKey: "\(a.process.ppid ?? a.process.pid)|\(a.category.rawValue)",
+              origin: origin)
     }
 
-    func correlate(_ a: SensitiveAccess, lineage via: String? = nil) {
+    func correlate(_ a: SensitiveAccess, origin: Origin? = nil) {
+        let via = origin?.runtime
         let p = a.process
         guard !excluded(p.accessorKey, a.category, at: a.time) else { return }
         let who = p.signingID ?? p.displayName
@@ -226,18 +246,18 @@ public final class MonitorEngine {
 
         if a.category == .frangerData && a.trust != .franger && !a.trust.isExpected {
             raise(.frangerStore, .high, "\(who) opened Franger's key store",
-                  "Only Franger should open \(path). The keys there are wrapped, but this is worth checking.", a)
+                  "Only Franger should open \(path). The keys there are wrapped, but this is worth checking.", a, origin: origin)
         }
         if a.kind.isCopyOrMove && (a.category.isCredentialStore || a.category == .dotenv) && !a.trust.isExpected {
             let verb = a.kind == .rename ? "moved" : "copied"
             let to = a.destination.map { " to \(PathDisplay.familiar($0))" } ?? ""
             raise(.copied, a.kind == .rename ? .medium : .high, "\(a.category.label) \(verb) by \(who)",
-                  "\(path) was \(verb)\(to). A copy outside its usual place isn't watched by default rules.", a)
+                  "\(path) was \(verb)\(to). A copy outside its usual place isn't watched by default rules.", a, origin: origin)
         }
         if p.isUnattributed && a.category.isCredentialStore && !a.trust.isExpected {
             raise(.unattributed, a.category == .envKeys || a.category == .sshKey || a.category == .frangerData ? .high : .medium,
                   "Unsigned program opened \(a.category.label)",
-                  "\(p.displayName) has no developer signature (ad-hoc or unsigned), so nobody vouches for it. It opened \(path).", a)
+                  "\(p.displayName) has no developer signature (ad-hoc or unsigned), so nobody vouches for it. It opened \(path).", a, origin: origin)
         }
 
         // One parent (a script, or a shell) whose children touch unrelated credential stores within the window.
@@ -268,7 +288,7 @@ public final class MonitorEngine {
             let cats = own.sorted { $0.rawValue < $1.rawValue }
             raise(.multiCategory, .high, "One program opened \(cats.count) kinds of credentials",
                   "\(p.displayName) opened " + cats.map(\.label).joined(separator: ", ") + " within \(Int(config.correlationWindow))s.",
-                  a, categories: cats, paths: Array(Set(mine.map(\.2))).sorted(), dedupeKey: "pid:\(p.pid)")
+                  a, categories: cats, paths: Array(Set(mine.map(\.2))).sorted(), dedupeKey: "pid:\(p.pid)", origin: origin)
         } else if all.count > own.count, all.count >= (anyUnattributed ? 2 : 3), all.count > groupReported["parent:\(group)", default: 0] {
             groupReported["parent:\(group)"] = all.count
             let cats = all.sorted { $0.rawValue < $1.rawValue }
@@ -278,7 +298,7 @@ public final class MonitorEngine {
             raise(.multiCategory, .medium, "Programs started by one parent opened \(cats.count) kinds of credentials",
                   cats.map(\.label).joined(separator: ", ") + " within \(Int(config.correlationWindow))s, by "
                     + programs.joined(separator: ", ") + " (parent pid \(group)\(from)).",
-                  a, categories: cats, paths: Array(Set(list.map(\.2))).sorted(), dedupeKey: "parent:\(group)")
+                  a, categories: cats, paths: Array(Set(list.map(\.2))).sorted(), dedupeKey: "parent:\(group)", origin: origin)
         }
     }
 
@@ -288,11 +308,11 @@ public final class MonitorEngine {
     }
 
     func raise(_ kind: Incident.Kind, _ severity: Incident.Severity, _ title: String, _ detail: String, _ a: SensitiveAccess,
-               categories: [AssetCategory]? = nil, paths: [String]? = nil, dedupeKey: String? = nil) {
+               categories: [AssetCategory]? = nil, paths: [String]? = nil, dedupeKey: String? = nil, origin: Origin? = nil) {
         let cats = categories ?? [a.category]
         let i = Incident(kind: kind, severity: severity, title: title, detail: detail, firstSeen: a.time, lastSeen: a.time, count: 1,
                          accessorKey: a.process.accessorKey, categories: cats, paths: paths ?? [a.path], process: a.process,
-                         responsiblePath: a.responsiblePath)
+                         responsiblePath: a.responsiblePath, origin: origin)
         let dedupe = dedupeKey.map { "\(kind.rawValue)|\($0)" }
             ?? "\(kind.rawValue)|\(a.process.accessorKey)|\(cats.map(\.rawValue).joined(separator: ","))"
         incidents.append(i)
@@ -320,8 +340,9 @@ public final class MonitorEngine {
                                                       count: 1, cdhash: a.process.cdhash)
             let learning = learningStarted.addingTimeInterval(config.learningPeriod) > a.time
             if !learning && !a.trust.isExpected && !excluded(accessor, a.category, at: a.time) {
+                let verb = a.category == .startupItem ? "changed" : "opened"
                 raise(.newAccessor, a.category.isCredentialStore ? .medium : .low,
-                      "New: \(a.process.signingID ?? a.process.displayName) opened \(a.category.label.lowercased())",
+                      "New: \(a.process.signingID ?? a.process.displayName) \(verb) \(a.category.label.lowercased())",
                       "First time this program has opened \(a.category.label.lowercased()) since monitoring began (\(PathDisplay.familiar(a.path))).", a)
             }
         }

@@ -150,6 +150,8 @@ public final class EsloggerParser {
             return nil
         }
         var behaviour: Behaviour?
+        var cwd: String?
+        var childPid: Int?
         switch kind {
         case .open:
             if let p = file(body["file"]) { paths = [EventPath(role: .file, path: p)] }
@@ -160,14 +162,24 @@ public final class EsloggerParser {
             write = (body["modified"] as? Bool) == true
         case .exec:
             if let t = body["target"] as? [String: Any], let p = file(t["executable"]) { paths = [EventPath(role: .file, path: p)] }
+            cwd = file(body["cwd"])
             // Arguments are classified here and dropped: only the behaviour label leaves this function.
             if let args = body["args"] as? [Any], !args.isEmpty {
                 health.execWithArguments += 1
-                if let exe = paths.first?.path { behaviour = StealerRules.classify(executable: exe, args: args.compactMap { $0 as? String }) }
+                if let exe = paths.first?.path {
+                    let target = body["target"] as? [String: Any]
+                    let signing = (target?["is_platform_binary"] as? Bool) == true ? target?["signing_id"] as? String : nil
+                    behaviour = StealerRules.classify(executable: exe, signingID: signing, args: args.compactMap { $0 as? String })
+                }
             }
         case .unlink:
             if let p = file(body["target"]) { paths = [EventPath(role: .file, path: p)] }
             write = true
+        case .fork:
+            if let child = body["child"] as? [String: Any], let c = Self.process(child) {
+                paths = [EventPath(role: .file, path: c.executablePath)]
+                childPid = c.pid
+            }
         case .create:
             if let p = destination(body["destination"]) { paths = [EventPath(role: .destination, path: p)] }
             write = true
@@ -201,10 +213,10 @@ public final class EsloggerParser {
             return nil
         }
         let time = (obj["time"] as? String).flatMap(Self.date) ?? Date()
-        let e = AccessEvent(kind: kind, time: time, process: process, paths: paths, write: write, behaviour: behaviour)
+        let e = AccessEvent(kind: kind, time: time, process: process, paths: paths, write: write, behaviour: behaviour, cwd: cwd, childPid: childPid)
         // Creates go to the engine too (they are rare): `cp` copies with read + create + write, no clone event, so
         // "read a credential file, then create a file" is the only sign of that copy.
-        return kind == .exec || kind == .create || paths.contains(where: { interest($0.path) }) ? e : nil
+        return kind == .exec || kind == .fork || kind == .create || paths.contains(where: { interest($0.path) }) ? e : nil
     }
 
     static func process(_ p: [String: Any]?) -> ProcessIdentity? {
