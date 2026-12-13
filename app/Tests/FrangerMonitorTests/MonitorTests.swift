@@ -233,7 +233,9 @@ struct IncidentTests {
     @Test func frangerStoreAccessByOthers() throws {
         let p = Fixture.Proc(path: "/usr/bin/python3", signingID: "com.apple.python3", pid: 60)
         var trust = TrustPolicy()
-        trust.frangerExecutableDirs = ["/Applications/Franger.app/Contents/MacOS"]
+        let pinned = String(repeating: "a1", count: 20)
+        trust.frangerBinaries = ["/Applications/Franger.app/Contents/MacOS/Franger": pinned,
+                                 "/Applications/Franger.app/Contents/MacOS/frangerctl": pinned]
         let engine = try MonitorEngine(rules: Fixture.rules, trust: trust, store: nil, config: Fixture.quick)
         let own = Fixture.Proc(path: "/Applications/Franger.app/Contents/MacOS/Franger", signingID: "dev.franger.app", platform: false, flags: 0x2, pid: 61)
         _ = try Fixture.run([
@@ -251,7 +253,9 @@ struct IncidentTests {
     /// else started it, or once its pid holds another program.
     @Test func frangersOwnScanRaisesNothing() throws {
         var trust = TrustPolicy()
-        trust.frangerExecutableDirs = ["/Applications/Franger.app/Contents/MacOS"]
+        let pinned = String(repeating: "a1", count: 20)
+        trust.frangerBinaries = ["/Applications/Franger.app/Contents/MacOS/Franger": pinned,
+                                 "/Applications/Franger.app/Contents/MacOS/frangerctl": pinned]
         var config = Fixture.quick
         config.learningPeriod = 0
         let engine = try MonitorEngine(rules: Fixture.rules, trust: trust, store: nil, config: config)
@@ -305,8 +309,41 @@ struct IncidentTests {
         ], engine: engine)
         let later = engine.drain()
         #expect(later.accesses.count == 5 && later.accesses.allSatisfy { $0.trust == .none })
+        _ = pinned
         let flagged = Set(later.incidents.filter { $0.kind == .unattributed }.flatMap(\.paths))
         #expect(flagged == ["\(h)/.ssh/id_ed25519", "/fixture/a/.env.keys", "/fixture/b/.env.keys", "/fixture/c/.env.keys", "/fixture/d/.env.keys"])
+    }
+
+    /// Trust follows the code hash recorded at start, not the folder: another program at Franger's own path (copied
+    /// in, or swapped in while monitoring) is judged like any other, and so is one it forks.
+    @Test func frangerTrustNeedsMatchingCodeHash() throws {
+        var trust = TrustPolicy()
+        trust.frangerBinaries = ["/Applications/Franger.app/Contents/MacOS/Franger": String(repeating: "a1", count: 20)]
+        let engine = try MonitorEngine(rules: Fixture.rules, trust: trust, store: nil, config: Fixture.quick)
+        var impostor = Fixture.Proc(path: "/Applications/Franger.app/Contents/MacOS/Franger", signingID: "evil", platform: false,
+                                    flags: 0x2, pid: 81, ppid: 1, responsible: 81)
+        impostor.cdhash = String(repeating: "B2", count: 20)
+        let planted = Fixture.Proc(path: "/Applications/Franger.app/Contents/MacOS/helper", signingID: "evil", platform: false,
+                                   flags: 0x2, pid: 82, ppid: 1, responsible: 82)
+        let child = Fixture.Proc(path: "/opt/homebrew/Cellar/gitleaks/8.30.1/bin/gitleaks", signingID: "gitleaks", platform: false,
+                                 flags: 0x2, pid: 83, ppid: 81, responsible: 81)
+        _ = try Fixture.run([
+            Fixture.open("\(h)/.ssh/id_ed25519", proc: impostor, seq: 1, global: 1),
+            Fixture.open("\(h)/.aws/credentials", proc: planted, seq: 2, global: 2),
+            Fixture.line("fork", body: #"{"child":\#(Fixture.process(Fixture.Proc(path: impostor.path, pid: 83, ppid: 81, cdhash: impostor.cdhash)))}"#,
+                         proc: impostor, seq: 3, global: 3),
+            Fixture.open("/fixture/p/.env.keys", proc: child, seq: 4, global: 4),
+        ], engine: engine)
+        let out = engine.drain()
+        #expect(out.accesses.count == 3 && out.accesses.allSatisfy { $0.trust == .none })
+        #expect(Set(out.incidents.filter { $0.kind == .unattributed }.map(\.process.pid)) == [81, 82, 83])
+    }
+
+    @Test func codeHashOfARealBinary() {
+        // /bin/ls is Apple-signed: a 20-byte cdhash, stable across calls. A missing file has none.
+        let a = CodeHash.cdhash(ofFileAt: "/bin/ls"), b = CodeHash.cdhash(ofFileAt: "/bin/ls")
+        #expect(a?.count == 40 && a == b)
+        #expect(CodeHash.cdhash(ofFileAt: "/nonexistent/franger") == nil)
     }
 
     @Test func expectedAccessorsRaiseNothing() throws {

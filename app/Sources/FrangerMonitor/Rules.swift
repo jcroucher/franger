@@ -1,4 +1,5 @@
 import Foundation
+import Security
 
 /// A sensitive-asset rule. Rules carry an explicit priority; every matching rule is recorded and the
 /// highest-priority one sets the category (M0 lesson: `.env` matched `dotenv` before `watch:`).
@@ -169,19 +170,36 @@ public struct TrustPolicy: Sendable {
         .keychainFile: ["com.apple.security": "security", "com.apple.securityd": "securityd", "com.apple.secd": "secd",
                         "com.apple.trustd": "trustd", "com.apple.keychainaccess": "Keychain Access"],
     ]
-    /// Franger's own binaries: the folder the running monitor lives in. Matching by path is acceptable here only
-    /// because the folder is the user's own build/app bundle; a signed build (M5) should check the team ID instead.
-    public var frangerExecutableDirs: [String] = []
+    /// Franger's own binaries, by path and code hash (cdhash), recorded when the monitor starts. A process is Franger
+    /// only if both match: a program copied into Franger's folder, or a binary replaced there while monitoring, has
+    /// a different cdhash. (The folder is the user's own, so a path alone would let malware running as the user
+    /// borrow Franger's trust.) A Developer ID build (M5) can check the team ID as well.
+    public var frangerBinaries: [String: String] = [:] // canonical path → lowercase hex cdhash
+
+    /// The binaries Franger ships next to each other in Contents/MacOS (or a build folder).
+    public static let frangerBinaryNames = ["Franger", "frangerctl", "franger-es", "gitleaks", "osv-scanner"]
+
+    /// Records the cdhash of each Franger binary in `folder` that has a valid signature (ad hoc counts: on Apple
+    /// silicon every binary is at least ad-hoc signed).
+    public static func frangerBinaries(inFolder folder: String) -> [String: String] {
+        var out: [String: String] = [:]
+        for name in frangerBinaryNames {
+            let path = folder + "/" + name
+            if let hash = CodeHash.cdhash(ofFileAt: path) { out[path] = hash }
+        }
+        return out
+    }
+
+    public func isFranger(_ p: ProcessIdentity) -> Bool {
+        guard let expected = frangerBinaries[p.executablePath], let actual = p.cdhash?.lowercased() else { return false }
+        return actual == expected
+    }
 
     public init() {}
 
-    public func isFrangerExecutable(_ path: String) -> Bool {
-        frangerExecutableDirs.contains { path.hasPrefix($0.hasSuffix("/") ? $0 : $0 + "/") }
-    }
-
     /// The app itself (not frangerctl, whose `run` and `install` start the user's own code).
-    public func isFrangerApp(_ path: String) -> Bool {
-        (path as NSString).lastPathComponent == "Franger" && isFrangerExecutable(path)
+    public func isFrangerApp(_ p: ProcessIdentity) -> Bool {
+        (p.executablePath as NSString).lastPathComponent == "Franger" && isFranger(p)
     }
 
     /// Homebrew's gitleaks, which the secret scan uses when the app has no bundled copy (a bundled copy is in
@@ -196,12 +214,27 @@ public struct TrustPolicy: Sendable {
     public static let readOnFrangersBehalf: Set<AssetCategory> = [.dotenv, .envKeys, .protectedEnv]
 
     public func classify(_ p: ProcessIdentity, category: AssetCategory) -> Trust {
-        if isFrangerExecutable(p.executablePath) { return .franger }
+        if isFranger(p) { return .franger }
         if p.platformBinary, let s = p.signingID, let n = platformIndexers[s] { return .platformIndexer(n) }
         if let t = p.teamID, !p.platformBinary, let n = securitySoftware[t] { return .securitySoftware(n) }
         if category == .frangerData { return .none } // no app other than Franger owns Franger's key store
         if p.platformBinary, let s = p.signingID, let n = platformOwners[category]?[s] { return .owner(n) }
         if let t = p.teamID, !p.platformBinary, let n = owners[category]?[t] { return .owner(n) }
         return .none
+    }
+}
+
+/// The code-directory hash macOS reports for a running process (Endpoint Security's `cdhash`), computed for a file.
+public enum CodeHash {
+    public static func cdhash(ofFileAt path: String) -> String? {
+        var code: SecStaticCode?
+        guard SecStaticCodeCreateWithPath(URL(fileURLWithPath: path) as CFURL, [], &code) == errSecSuccess, let code,
+              SecStaticCodeCheckValidity(code, SecCSFlags(rawValue: kSecCSBasicValidateOnly), nil) == errSecSuccess
+        else { return nil }
+        var info: CFDictionary?
+        guard SecCodeCopySigningInformation(code, [], &info) == errSecSuccess,
+              let dict = info as? [String: Any], let unique = dict[kSecCodeInfoUnique as String] as? Data, unique.count == 20
+        else { return nil }
+        return unique.map { String(format: "%02x", $0) }.joined()
     }
 }

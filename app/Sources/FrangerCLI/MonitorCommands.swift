@@ -109,7 +109,8 @@ func monitorRules(_ o: MonitorOptions) -> RuleSet {
 func monitorTrust() -> TrustPolicy {
     var t = TrustPolicy()
     if let exe = Bundle.main.executablePath {
-        t.frangerExecutableDirs = [(PathDisplay.canonical(exe) as NSString).deletingLastPathComponent]
+        // Hashes are taken now: a Franger binary replaced while the monitor runs is no longer trusted.
+        t.frangerBinaries = TrustPolicy.frangerBinaries(inFolder: (PathDisplay.canonical(exe) as NSString).deletingLastPathComponent)
     }
     return t
 }

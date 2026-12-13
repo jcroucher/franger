@@ -80,7 +80,7 @@ public final class MonitorEngine {
                 lineage.record(pid: child, exe: exe, ppid: e.process.pid, cwd: lineage.nodes[e.process.pid]?.cwd)
                 // A fork by the Franger app itself (identified from this event, not a later pid lookup) may be its
                 // secret scan. Any other fork reusing the pid clears it.
-                if trust.isFrangerApp(e.process.executablePath) {
+                if trust.isFrangerApp(e.process) {
                     frangerScanner.insert(child)
                     if frangerScanner.count > 64 { frangerScanner = [child] }
                 } else {

@@ -16,6 +16,7 @@ enum Fixture {
         var pid = 4242
         var ppid = 100
         var responsible = 90
+        var cdhash = String(repeating: "A1", count: 20)
     }
 
     static func stat(_ ino: Int) -> String {
@@ -34,7 +35,7 @@ enum Fixture {
         {"audit_token":{"asid":100006,"auid":501,"euid":501,"egid":20,"ruid":501,"rgid":20,"pid":\(p.pid),"pidversion":1},\
         "parent_audit_token":{"pid":\(p.ppid),"pidversion":1},"responsible_audit_token":{"pid":\(p.responsible),"pidversion":1},\
         "ppid":\(p.ppid),"original_ppid":\(p.ppid),"group_id":\(p.pid),"session_id":90,"codesigning_flags":\(p.flags),\
-        "is_platform_binary":\(p.platform),"is_es_client":false,"cdhash":"\(String(repeating: "A1", count: 20))",\
+        "is_platform_binary":\(p.platform),"is_es_client":false,"cdhash":"\(p.cdhash)",\
         "signing_id":\(json(p.signingID)),"team_id":\(json(p.teamID)),"executable":\(file(p.path)),"tty":null,\
         "start_time":"2026-12-11T04:18:50.000000Z"}
         """
