@@ -132,7 +132,7 @@ Snapshots of the Mac's security state, compared over time. Changes are reported 
 - **Health:** shown in the app (event rate, drops, schema drift, coverage gaps).
 - **Backends:** behind an `EventProvider` interface. Today it uses Apple's `eslogger` (root and Full Disk Access; notifications only; measured at about 9,000 events/s). The native Endpoint Security extension replaces it in M6.
 
-**Stealer-behaviour rules** *(M4.5 as alerts; M6 as blocking)*. Rules are stricter when the process descends from a package manager or `node` ("untrusted lineage"):
+**Stealer-behaviour rules** *(alerts built, M4.5; M6 as blocking)*. Exec arguments are classified the moment an event is parsed (in `franger-es` for native mode) and only a behaviour label is kept, never the arguments. Rules are stricter when the process descends from a script runtime (`node`, `bun`, `deno`, Python, Ruby: "untrusted lineage"); lineage comes from exec events, with a live lookup for processes started before monitoring. Known gaps: `osascript` running a script file rather than `-e`, and anything done in-process without launching a tool. The rules:
 
 - `osascript` showing a password dialog (`display dialog … hidden answer`);
 - `security dump-keychain` / `find-generic-password -w` / `export`;

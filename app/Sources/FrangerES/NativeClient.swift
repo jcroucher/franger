@@ -142,8 +142,16 @@ public final class NativeClient: @unchecked Sendable {
         else { write = kind != .exec }
         let t = msg.time
         let time = Date(timeIntervalSince1970: TimeInterval(t.tv_sec) + TimeInterval(t.tv_nsec) / 1e9)
+        var behaviour: Behaviour?
+        if kind == .exec, let exe = paths.first?.path {
+            // Arguments are classified here, in the root process, and never leave it: only the label is streamed.
+            var exec = msg.event.exec
+            let count = min(Int(es_exec_arg_count(&exec)), 256)
+            let args = (0..<count).map { Self.string(es_exec_arg(&exec, UInt32($0))) }
+            behaviour = StealerRules.classify(executable: exe, args: args)
+        }
         handle(AccessEvent(kind: kind, time: time, process: Self.identity(msg.process.pointee, version: msg.version),
-                           paths: paths, write: write))
+                           paths: paths, write: write, behaviour: behaviour))
     }
 
     static func kind(_ t: es_event_type_t) -> EventKind? {

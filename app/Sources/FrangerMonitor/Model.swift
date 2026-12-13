@@ -72,13 +72,15 @@ public struct AccessEvent: Sendable, Hashable, Codable {
     public var process: ProcessIdentity
     public var paths: [EventPath]
     public var write: Bool          // open for writing / close after modification
+    public var behaviour: Behaviour? // exec only: what the launch does, from its arguments (which are not kept)
 
-    public init(kind: EventKind, time: Date, process: ProcessIdentity, paths: [EventPath], write: Bool) {
+    public init(kind: EventKind, time: Date, process: ProcessIdentity, paths: [EventPath], write: Bool, behaviour: Behaviour? = nil) {
         self.kind = kind
         self.time = time
         self.process = process
         self.paths = paths
         self.write = write
+        self.behaviour = behaviour
     }
 }
 
@@ -96,6 +98,7 @@ public enum AssetCategory: String, Sendable, Codable, CaseIterable {
     case keychainFile = "keychain-file"
     case browserSecrets = "browser-secrets"
     case passwordManager = "password-manager"
+    case startupItem = "startup-item"
     case watched
 
     public var label: String {
@@ -111,12 +114,13 @@ public enum AssetCategory: String, Sendable, Codable, CaseIterable {
         case .keychainFile: "Keychain file"
         case .browserSecrets: "Browser passwords / cookies"
         case .passwordManager: "Password manager vault"
+        case .startupItem: "Startup item"
         case .watched: "Watched folder"
         }
     }
 
     /// Plain `.env` files are read by every dev tool all day; only baseline changes are reported for them.
-    public var isCredentialStore: Bool { self != .dotenv && self != .watched }
+    public var isCredentialStore: Bool { self != .dotenv && self != .watched && self != .startupItem }
 }
 
 /// A sensitive access after filtering, ready to store. Paths and identity only, no contents or arguments.
@@ -186,6 +190,9 @@ public struct Incident: Sendable, Hashable, Identifiable {
         case frangerStore = "franger-store"     // something other than Franger opened Franger's key store
         case newAccessor = "new-accessor"       // first time this program touched this kind of asset (after learning)
         case binaryChanged = "binary-changed"   // same signer, different binary hash
+        case stealerBehaviour = "stealer-behaviour" // a launch that matches what infostealers do (PLAN §5.5)
+        case packageScript = "package-script"   // code started by a script runtime opened a credential store
+        case newPersistence = "new-persistence" // code started by a script runtime added a startup item
     }
     public enum Severity: Int, Sendable, Codable, Comparable {
         case low = 1, medium, high

@@ -149,6 +149,7 @@ public final class EsloggerParser {
             }
             return nil
         }
+        var behaviour: Behaviour?
         switch kind {
         case .open:
             if let p = file(body["file"]) { paths = [EventPath(role: .file, path: p)] }
@@ -158,8 +159,12 @@ public final class EsloggerParser {
             if let p = file(body["target"]) { paths = [EventPath(role: .file, path: p)] }
             write = (body["modified"] as? Bool) == true
         case .exec:
-            if let args = body["args"] as? [Any], !args.isEmpty { health.execWithArguments += 1 } // never read further
             if let t = body["target"] as? [String: Any], let p = file(t["executable"]) { paths = [EventPath(role: .file, path: p)] }
+            // Arguments are classified here and dropped: only the behaviour label leaves this function.
+            if let args = body["args"] as? [Any], !args.isEmpty {
+                health.execWithArguments += 1
+                if let exe = paths.first?.path { behaviour = StealerRules.classify(executable: exe, args: args.compactMap { $0 as? String }) }
+            }
         case .unlink:
             if let p = file(body["target"]) { paths = [EventPath(role: .file, path: p)] }
             write = true
@@ -196,7 +201,7 @@ public final class EsloggerParser {
             return nil
         }
         let time = (obj["time"] as? String).flatMap(Self.date) ?? Date()
-        let e = AccessEvent(kind: kind, time: time, process: process, paths: paths, write: write)
+        let e = AccessEvent(kind: kind, time: time, process: process, paths: paths, write: write, behaviour: behaviour)
         // Creates go to the engine too (they are rare): `cp` copies with read + create + write, no clone event, so
         // "read a credential file, then create a file" is the only sign of that copy.
         return kind == .exec || kind == .create || paths.contains(where: { interest($0.path) }) ? e : nil

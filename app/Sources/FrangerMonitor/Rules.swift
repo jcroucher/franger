@@ -123,6 +123,10 @@ public struct RuleSet: Sendable {
             AssetRule(id: "password-manager", category: .passwordManager, priority: 50,
                       scope: .under([h + "/Library/Group Containers/2BUA8C4S2C.com.1password", appSupport + "Bitwarden/",
                                      appSupport + "KeePassXC/"])) { _ in true },
+            // Writes only matter here (the engine ignores reads): new launch agents, edited shell profiles, new SSH login keys.
+            AssetRule(id: "startup-item", category: .startupItem, priority: 30,
+                      scope: .under([h + "/Library/LaunchAgents/", "/Library/LaunchAgents/", "/Library/LaunchDaemons/",
+                                     h + "/.ssh/authorized_keys"] + ["/.zshenv", "/.zprofile", "/.zshrc", "/.zlogin", "/.bash_profile", "/.bashrc", "/.profile"].map { h + $0 })) { _ in true },
             AssetRule(id: "keepass-db", category: .passwordManager, priority: 50, scope: .name) { $0.hasSuffix(".kdbx") },
         ]
         if let frangerData {

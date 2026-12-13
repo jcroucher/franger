@@ -33,6 +33,7 @@ public final class MonitorEngine {
     var exclusions: [MonitorStore.Exclusion] = []
     var exclusionsLoadedAt = Date.distantPast
     var processNames: [Int: String] = [:]   // pid → executable, from exec events and decoded processes
+    var lineage = Lineage()                  // which processes descend from a script runtime (PLAN §5.5)
     var groups: [Int: [(Date, AssetCategory, String, String, Int)]] = [:] // parent pid → recent (time, category, path, program, pid)
     var groupReported: [String: Int] = [:] // "pid:N" / "parent:N" → kinds already reported
     var unattributedPids: Set<Int> = []
@@ -71,8 +72,13 @@ public final class MonitorEngine {
 
     public func handle(_ e: AccessEvent) {
         processNames[e.process.pid] = e.process.executablePath
+        lineage.record(pid: e.process.pid, exe: e.process.executablePath, ppid: e.process.ppid)
         if e.kind == .exec {
-            if let p = e.paths.first?.path { processNames[e.process.pid] = p } // exec replaces the image, same pid
+            if let p = e.paths.first?.path { // exec replaces the image, same pid
+                processNames[e.process.pid] = p
+                lineage.record(pid: e.process.pid, exe: p, ppid: e.process.ppid)
+            }
+            if let b = e.behaviour { behaviour(b, e) }
             trimProcessNames()
             return
         }
@@ -100,6 +106,9 @@ public final class MonitorEngine {
         if recent.count > config.maxRecent { recent = recent.filter { e.time.timeIntervalSince($0.value) < config.repeatWindow } }
         if recent.count > config.maxRecent { recent.removeAll() }
 
+        // Startup items: only changes matter (launchd and Finder read them all the time).
+        if top.category == .startupItem && !(e.write || e.kind.isCopyOrMove || e.kind == .create) { return }
+
         let t = trust.classify(e.process, category: top.category)
         let access = SensitiveAccess(time: e.time, kind: e.kind, path: subject, destination: subject == primary.path ? destination : nil,
                                      rules: matched.map(\.id), category: top.category, write: e.write, process: e.process,
@@ -107,7 +116,10 @@ public final class MonitorEngine {
         stats.sensitive += 1
         accesses.append(access)
         pending.append(access)
-        correlate(access)
+        let via = lineage.ancestorRuntime(of: e.process.pid, live: config.liveProcessLookup)
+        if let via { fromRuntime(access, via: via) }
+        if top.category == .startupItem { return } // no baseline: new persistence is the audit's and History's job
+        correlate(access, lineage: via)
         learn(access)
         if e.kind == .open, !e.write, !t.isExpected, top.category.isCredentialStore || top.category == .dotenv {
             lastRead[e.process.pid] = access
@@ -154,7 +166,59 @@ public final class MonitorEngine {
 
     // MARK: - Correlation
 
-    func correlate(_ a: SensitiveAccess) {
+    // MARK: - Stealer behaviour (PLAN §5.5)
+
+    /// A launch whose arguments matched an infostealer technique. Some are only alarming from untrusted lineage:
+    /// people run `security find-generic-password -w` and `xattr -d com.apple.quarantine` themselves.
+    func behaviour(_ b: Behaviour, _ e: AccessEvent) {
+        let via = lineage.ancestorRuntime(of: e.process.pid, live: config.liveProcessLookup)
+        let severity: Incident.Severity
+        switch b {
+        case .keychainDump, .passwordCheck: severity = .high
+        case .passwordPrompt: severity = via == nil ? .medium : .high
+        case .keychainSecretRead, .shellFromRuntime:
+            guard via != nil else { return }
+            severity = .high
+        case .quarantineRemoval: severity = via == nil ? .low : .high
+        }
+        let exe = e.paths.first?.path ?? e.process.executablePath
+        var launched = e.process
+        launched.executablePath = exe
+        launched.signingID = nil; launched.teamID = nil; launched.cdhash = nil
+        let parent = e.process.ppid.flatMap { processNames[$0] }.map { ($0 as NSString).lastPathComponent }
+        let origin = via.map { " It was started by code running in \($0) (a package script or tool)." } ?? ""
+        let detail = b.explanation + " \((exe as NSString).lastPathComponent) ran" + (parent.map { ", started by \($0)" } ?? "") + "." + origin
+        let key = "\(b.rawValue)|\(e.process.ppid ?? e.process.pid)"
+        guard !excluded("behaviour:" + b.rawValue, .watched, at: e.time) else { return }
+        let i = Incident(kind: .stealerBehaviour, severity: severity, title: b.title + (via.map { " from \($0)" } ?? ""), detail: detail,
+                         firstSeen: e.time, lastSeen: e.time, count: 1, accessorKey: "behaviour:" + b.rawValue, categories: [],
+                         paths: [exe], process: launched, responsiblePath: responsiblePath(e.process))
+        incidents.append(i)
+        pendingIncidents.append((i, "stealer-behaviour|" + key))
+        stats.incidents += 1
+    }
+
+    /// Code started by a script runtime (an npm install script, say) touching credentials or startup items.
+    func fromRuntime(_ a: SensitiveAccess, via: String) {
+        guard !a.trust.isExpected, !excluded(a.process.accessorKey, a.category, at: a.time) else { return }
+        let who = a.process.signingID ?? a.process.displayName
+        let path = PathDisplay.familiar(a.path)
+        if a.category == .startupItem {
+            raise(.newPersistence, .high, "Code started by \(via) changed a startup item",
+                  "\(who) \(a.kind == .unlink ? "deleted" : "wrote") \(path). Startup items run again after every login or new terminal, "
+                    + "which is how malware from a package keeps running after the install finishes.", a)
+            return
+        }
+        guard a.category.isCredentialStore, a.kind == .open || a.kind.isCopyOrMove,
+              !StealerRules.expectedInLineage(a.process, category: a.category, rules: a.rules) else { return }
+        let high: Set<AssetCategory> = [.sshKey, .cloudCredentials, .keychainFile, .browserSecrets, .passwordManager, .envKeys,
+                                         .frangerData, .protectedEnv]
+        raise(.packageScript, high.contains(a.category) ? .high : .medium, "Code started by \(via) opened \(a.category.label)",
+              "\(who) opened \(path). It descends from \(via), so it may be a package's install script or a tool it started. "
+                + "Package code has no reason to read this.", a, dedupeKey: "\(a.process.ppid ?? a.process.pid)|\(a.category.rawValue)")
+    }
+
+    func correlate(_ a: SensitiveAccess, lineage via: String? = nil) {
         let p = a.process
         guard !excluded(p.accessorKey, a.category, at: a.time) else { return }
         let who = p.signingID ?? p.displayName
@@ -196,7 +260,8 @@ public final class MonitorEngine {
         let mine = list.filter { $0.4 == p.pid }
         let own = Set(mine.map(\.1))
         let all = Set(list.map(\.1))
-        let anyUnattributed = a.process.isUnattributed || unattributedPids.contains { pid in list.contains { $0.4 == pid } }
+        // Stricter for untrusted lineage: two kinds of credential under one script runtime is already a pattern.
+        let anyUnattributed = via != nil || a.process.isUnattributed || unattributedPids.contains { pid in list.contains { $0.4 == pid } }
         if p.isUnattributed { unattributedPids.insert(p.pid); if unattributedPids.count > config.maxRecent { unattributedPids.removeAll() } }
         if own.count >= 2 && own.count > groupReported["pid:\(p.pid)", default: 0] {
             groupReported["pid:\(p.pid)"] = own.count
