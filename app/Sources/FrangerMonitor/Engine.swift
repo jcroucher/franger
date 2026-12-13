@@ -34,6 +34,7 @@ public final class MonitorEngine {
     var exclusionsLoadedAt = Date.distantPast
     var processNames: [Int: String] = [:]   // pid → executable, from exec events and decoded processes
     var lineage = Lineage()                  // which processes descend from a script runtime (PLAN §5.5)
+    var frangerScanner: Set<Int> = []        // pids the Franger app forked for its secret scan (gitleaks)
     var groups: [Int: [(Date, AssetCategory, String, String, Int)]] = [:] // parent pid → recent (time, category, path, program, pid)
     var groupReported: [String: Int] = [:] // "pid:N" / "parent:N" → kinds already reported
     var unattributedPids: Set<Int> = []
@@ -77,6 +78,14 @@ public final class MonitorEngine {
             // The child starts as a copy of its parent: same program, same ancestry, even if it later daemonises.
             if let child = e.childPid, let exe = e.paths.first?.path {
                 lineage.record(pid: child, exe: exe, ppid: e.process.pid, cwd: lineage.nodes[e.process.pid]?.cwd)
+                // A fork by the Franger app itself (identified from this event, not a later pid lookup) may be its
+                // secret scan. Any other fork reusing the pid clears it.
+                if trust.isFrangerApp(e.process.executablePath) {
+                    frangerScanner.insert(child)
+                    if frangerScanner.count > 64 { frangerScanner = [child] }
+                } else {
+                    frangerScanner.remove(child)
+                }
             }
             return
         }
@@ -84,6 +93,7 @@ public final class MonitorEngine {
             if let p = e.paths.first?.path { // exec replaces the image, same pid
                 processNames[e.process.pid] = p
                 lineage.record(pid: e.process.pid, exe: p, ppid: e.process.ppid, cwd: e.cwd)
+                if !trust.isFrangerScanner(p) { frangerScanner.remove(e.process.pid) }
             }
             if let b = e.behaviour { behaviour(b, e) }
             trimProcessNames()
@@ -117,7 +127,8 @@ public final class MonitorEngine {
         if top.category == .startupItem && !(e.write || e.kind.isCopyOrMove || e.kind == .create) { return }
 
         var t = trust.classify(e.process, category: top.category)
-        if t == .none, TrustPolicy.readOnFrangersBehalf.contains(top.category), startedByFranger(e.process) { t = .franger }
+        if t == .none, TrustPolicy.readOnFrangersBehalf.contains(top.category), frangerScanner.contains(e.process.pid),
+           trust.isFrangerScanner(e.process.executablePath) { t = .franger }
         let access = SensitiveAccess(time: e.time, kind: e.kind, path: subject, destination: subject == primary.path ? destination : nil,
                                      rules: matched.map(\.id), category: top.category, write: e.write, process: e.process,
                                      responsiblePath: responsiblePath(e.process), trust: t)
@@ -139,13 +150,6 @@ public final class MonitorEngine {
             lastRead[e.process.pid] = access
             if lastRead.count > config.maxGroups { lastRead = lastRead.filter { e.time.timeIntervalSince($0.value.time) < config.copyWindow } }
         }
-    }
-
-    /// The process's direct parent is one of Franger's own binaries (the app running its secret scan).
-    func startedByFranger(_ p: ProcessIdentity) -> Bool {
-        guard let parent = p.ppid, parent > 1,
-              let exe = lineage.nodes[parent]?.exe ?? (config.liveProcessLookup ? Lineage.path(of: parent) : nil) else { return false }
-        return trust.isFrangerExecutable(exe)
     }
 
     /// `cp` (and most copy code) reads the source and creates the target with no clone or copyfile event. A create

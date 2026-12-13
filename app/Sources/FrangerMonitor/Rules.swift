@@ -179,8 +179,20 @@ public struct TrustPolicy: Sendable {
         frangerExecutableDirs.contains { path.hasPrefix($0.hasSuffix("/") ? $0 : $0 + "/") }
     }
 
-    /// What a tool Franger starts may read on Franger's behalf: the project secret files its secret scan
-    /// (gitleaks) reads. Anything else that tool opens is judged like any other program.
+    /// The app itself (not frangerctl, whose `run` and `install` start the user's own code).
+    public func isFrangerApp(_ path: String) -> Bool {
+        (path as NSString).lastPathComponent == "Franger" && isFrangerExecutable(path)
+    }
+
+    /// Homebrew's gitleaks, which the secret scan uses when the app has no bundled copy (a bundled copy is in
+    /// Franger's own folder and trusted already).
+    public func isFrangerScanner(_ path: String) -> Bool {
+        ["/opt/homebrew/Cellar/gitleaks/", "/usr/local/Cellar/gitleaks/"].contains { path.hasPrefix($0) }
+            && (path as NSString).lastPathComponent == "gitleaks" && !path.contains("/../")
+    }
+
+    /// What the app's secret scan may read on Franger's behalf: project env files. Only for gitleaks forked by the
+    /// app; anything else it opens is judged like any other program.
     public static let readOnFrangersBehalf: Set<AssetCategory> = [.dotenv, .envKeys, .protectedEnv]
 
     public func classify(_ p: ProcessIdentity, category: AssetCategory) -> Trust {
