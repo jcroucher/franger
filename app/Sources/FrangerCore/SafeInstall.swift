@@ -71,7 +71,14 @@ public enum SafeInstall {
     /// the sandbox (Git hooks, editor tasks, agent hooks, direnv and mise environments, CI workflows).
     static let protectedInProject = [".git", ".github", ".gitlab-ci.yml", ".husky", ".vscode", ".idea", ".zed", ".cursor", ".claude",
                                      ".envrc", ".direnv", ".mise.toml", "mise.toml", ".mise", ".tool-versions", ".devcontainer",
-                                     ".npmrc", ".yarnrc.yml", ".yarnrc", "bunfig.toml", ".env", ".env.keys"]
+                                     ".npmrc", ".yarnrc.yml", ".yarnrc", "bunfig.toml", ".env", ".env.keys",
+                                     // Loaded by the package manager or Git tooling on later runs, outside the sandbox.
+                                     ".yarn/releases", ".yarn/plugins", ".yarn/sdks", ".pnpmfile.cjs", ".pnpmfile.mjs", "pnpm-workspace.yaml",
+                                     ".pre-commit-config.yaml", "lefthook.yml", ".lefthook.yml", "lefthook-local.yml", ".simple-git-hooks.json",
+                                     ".simple-git-hooks.js", ".nvmrc", ".node-version", ".python-version", ".ruby-version", ".gitattributes",
+                                     ".gitmodules", "Brewfile", ".bundle"]
+    // Path rules match case-insensitively on APFS (the sandbox resolves through the file system), and a hard link to
+    // a protected file can't be made or written through: both checked by tests.
     /// Per-user package-manager settings. They can hold a registry token; see `userConfig`.
     static func userConfigFiles(_ m: Manager) -> [String] {
         switch m {
@@ -215,12 +222,25 @@ public enum SafeInstall {
             .contains { n.contains($0) } || n == "NODE_OPTIONS" || n == "PYTHONSTARTUP"
     }
 
+    /// Credentials carried in a value rather than a name: URLs with user:password@ (PIP_INDEX_URL, npm_config_registry),
+    /// and Bundler's per-host credentials (BUNDLE_GEMS__EXAMPLE__COM=user:pass).
+    static func valueLooksSecret(_ name: String, _ value: String) -> Bool {
+        if name.hasPrefix("BUNDLE_"), name.contains("__") { return true }
+        var rest = value[...]
+        while let r = rest.range(of: "://") {
+            let authority = rest[r.upperBound...].prefix { !"/ \t\"'?#".contains($0) }
+            if let at = authority.lastIndex(of: "@"), !authority[..<at].isEmpty { return true }
+            rest = rest[r.upperBound...]
+        }
+        return false
+    }
+
     /// Environment that sends every package manager through the proxy. Returns the names left out (never values).
     public static func environment(base: [String: String], proxyPort: UInt16, keep: [String] = []) -> (env: [String: String], dropped: [String]) {
         var env: [String: String] = [:], dropped: [String] = []
         for (k, v) in base {
             let wanted = envNames.contains(k) || envPrefixes.contains { k.hasPrefix($0) }
-            if keep.contains(k) || (wanted && !looksSecret(k)) { env[k] = v } else { dropped.append(k) }
+            if keep.contains(k) || (wanted && !looksSecret(k) && !valueLooksSecret(k, v)) { env[k] = v } else { dropped.append(k) }
         }
         let url = "http://127.0.0.1:\(proxyPort)"
         for k in ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy",

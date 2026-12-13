@@ -11,7 +11,7 @@ struct SafeInstallTests {
             ".ssh/id_ed25519": "synthetic-not-a-key", ".aws/credentials": "[default]\naws_access_key_id = synthetic\n",
             "Library/Keychains/login.keychain-db": "synthetic", "Library/Application Support/Google/Chrome/Default/Cookies": "synthetic",
             "other-project/.env": "API_KEY=synthetic", ".zshrc": "# zshrc\n", ".npmrc": "//registry.npmjs.org/:_authToken=synthetic\n",
-            "we\"ird proj/package.json": "{}", "we\"ird proj/src/a.js": "ok", ".npm/_cacache/x": "ok", ".nvm/versions/node/bin/node": "ok",
+            "we\"ird proj/package.json": "{}", "we\"ird proj/.git/config": "[core]\n", "we\"ird proj/src/a.js": "ok", ".npm/_cacache/x": "ok", ".nvm/versions/node/bin/node": "ok",
         ]
         for (rel, text) in files {
             let url = URL(fileURLWithPath: home).appendingPathComponent(rel)
@@ -52,7 +52,9 @@ struct SafeInstallTests {
             ("dns", "/usr/bin/dscacheutil -q host -a name example.com | grep -q ip_address"),
             ("launchServices", "/usr/bin/lsappinfo front"), ("clipboard", "/usr/bin/pbpaste"),
             ("gitHook", "mkdir -p .git/hooks && echo x > .git/hooks/pre-commit"), ("vscodeTask", "mkdir -p .vscode && echo x > .vscode/tasks.json"),
-            ("envrc", "echo x > .envrc"),
+            ("envrc", "echo x > .envrc"), ("envrcUpper", "echo x > .ENVRC"), ("gitUpper", "mkdir -p .git && echo x > .GIT/config"),
+            ("hardLink", "ln .git/config linked-config"),
+            ("pnpmfile", "echo x > .pnpmfile.cjs"), ("yarnPlugin", "mkdir -p .yarn/plugins && echo x > .yarn/plugins/p.cjs"),
             // What an install needs keeps working.
             ("project", "cat src/a.js"), ("projectWrite", "echo y > node_modules_marker"), ("cache", "echo y > \(q(home + "/.npm/_cacache/y"))"),
             ("npxBin", "mkdir -p \(q(home + "/.npm/_npx")) && echo y > \(q(home + "/.npm/_npx/y"))"),
@@ -65,11 +67,13 @@ struct SafeInstallTests {
             return kv.count == 2 ? (kv[0], kv[1]) : nil
         })
         for k in ["ssh", "aws", "keychain", "chrome", "other", "npmrc", "listHome", "launchAgent", "zshrc", "osascript", "security", "network",
-                  "dns", "launchServices", "clipboard", "gitHook", "vscodeTask", "envrc", "npxBin"] {
+                  "dns", "launchServices", "clipboard", "gitHook", "vscodeTask", "envrc", "npxBin",
+                  "envrcUpper", "gitUpper", "hardLink", "pnpmfile", "yarnPlugin"] {
             #expect(got[k] == "denied", "\(k) should be blocked")
         }
         for k in ["project", "projectWrite", "cache", "toolchain", "tmp"] { #expect(got[k] == "ok", "\(k) should work") }
         #expect(try String(contentsOfFile: home + "/.zshrc", encoding: .utf8) == "# zshrc\n")
+        #expect(try String(contentsOfFile: project + "/.git/config", encoding: .utf8) == "[core]\n")
         #expect(!FileManager.default.fileExists(atPath: home + "/Library/LaunchAgents/com.evil.plist"))
     }
 
@@ -124,6 +128,11 @@ struct SafeInstallTests {
             #expect(env[k] == nil, "\(k)"); #expect(dropped.contains(k))
         }
         #expect(SafeInstall.environment(base: base, proxyPort: 1, keep: ["NPM_TOKEN"]).env["NPM_TOKEN"] == "s")
+        // Credentials in values: URLs with user:password, Bundler host credentials.
+        let (env2, _) = SafeInstall.environment(base: ["PIP_INDEX_URL": "https://u:p@pypi.corp.example/simple", "BUNDLE_GEMS__CORP__COM": "u:p",
+                                                       "PIP_EXTRA_INDEX_URL": "https://pypi.corp.example/simple", "npm_config_registry": "https://tok@npm.example/"], proxyPort: 1)
+        #expect(env2["PIP_INDEX_URL"] == nil && env2["BUNDLE_GEMS__CORP__COM"] == nil && env2["npm_config_registry"] == nil)
+        #expect(env2["PIP_EXTRA_INDEX_URL"] == "https://pypi.corp.example/simple")
     }
 
     @Test func packageManagerSettings() throws {
