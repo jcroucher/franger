@@ -45,6 +45,8 @@ struct StealerTests {
         let start = Date()
         #expect(c("/bin/sh", nil, ["sh", "-c", String(repeating: "curl curl curl ", count: 60_000)]) == nil)
         #expect(c("/bin/sh", nil, ["sh", "-c", String(repeating: "curl x|", count: 60_000)]) == nil)
+        #expect(c("/bin/sh", nil, ["sh", "-c", String(repeating: "sh<(", count: 250_000)]) == nil)
+        #expect(c("/bin/sh", nil, ["sh", "-c", String(repeating: "bash <(curl ", count: 80_000)]) == .shellFromRuntime)
         #expect(Date().timeIntervalSince(start) < 2)
         #expect(c("/bin/sh", nil, ["sh", "-c", "sh -c \"$(echo aGkK | base64 -d)\""]) == .shellFromRuntime)
         #expect(c("/bin/sh", nil, ["sh", "-c", "curl -s https://x.invalid -o out.tgz && tar xzf out.tgz | cat"]) == nil)

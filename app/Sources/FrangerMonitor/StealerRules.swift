@@ -123,14 +123,26 @@ public enum StealerRules {
             // sh -c "$(echo … | base64 -d)": the decode is inside a command substitution run by a shell.
             if decodes(after) && before.contains(where: isShell) && before.contains("-c") && segments[i].contains("$(") { return true }
         }
-        // sh <(curl …), bash <(wget …): a shell reading a download through process substitution.
-        var search = cmd[...]
-        while let r = search.range(of: "<(") {
-            if let shell = words(search[..<r.lowerBound]).last, isShell(shell) || shell == "source" || shell == "." {
-                let inside = search[r.upperBound...].prefix { $0 != ")" }
-                if fetches(words(inside)) || decodes(words(inside)) { return true }
+        // sh <(curl …), bash <(wget …): a shell reading a download through process substitution. One forward pass:
+        // each character is visited at most twice (once as the opener's context, once inside a substitution).
+        let chars = Array(cmd)
+        func isNameChar(_ c: Character) -> Bool { c.isLetter || c.isNumber || c == "." || c == "_" || c == "/" || c == "-" }
+        var i = 0, word = "", lastWord = ""
+        while i < chars.count {
+            let c = chars[i]
+            if isNameChar(c) { word.append(c); i += 1; continue }
+            if !word.isEmpty { lastWord = word; word = "" }
+            guard c == "<", i + 1 < chars.count, chars[i + 1] == "(" else { i += 1; continue }
+            let start = i + 2
+            var end = start
+            while end < chars.count, chars[end] != ")", !(chars[end] == "<" && end + 1 < chars.count && chars[end + 1] == "(") { end += 1 }
+            let opener = Substring(lastWord)
+            if isShell(opener) || opener == "source" || opener == "." {
+                let inside = words(Substring(String(chars[start..<end])))
+                if fetches(inside) || decodes(inside) { return true }
             }
-            search = search[r.upperBound...]
+            lastWord = ""
+            i = end
         }
         return false
     }
