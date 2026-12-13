@@ -85,6 +85,19 @@ public enum SafeInstall {
         #"\.?pre-commit-config\.[^/]+"#, #"\.?pre-commit-hooks\.[^/]+"#, #"\.?pnpmfile\.[^/]+"#, #"\.?husky(rc)?(\.[^/]+)?"#,
         #"\.?lint-?staged(rc)?(\.[^/]+)?"#, #"\.?commitlint(rc)?(\.[^/]+)?"#,
     ]
+    /// Makes a pattern match either case: APFS treats LEFTHOOK.YML as lefthook.yml, but the sandbox's regex doesn't.
+    /// Letters outside escapes and bracket expressions become [xX].
+    static func caseInsensitive(_ pattern: String) -> String {
+        var out = "", escaped = false, inBracket = false
+        for ch in pattern {
+            if escaped { out.append(ch); escaped = false; continue }
+            if ch == "\\" { out.append(ch); escaped = true; continue }
+            if ch == "[" { inBracket = true } else if ch == "]" { inBracket = false }
+            if !inBracket, ch.isLetter, ch.isASCII { out += "[\(ch.lowercased())\(ch.uppercased())]" } else { out.append(ch) }
+        }
+        return out
+    }
+
     /// Escapes a literal path for an extended regular expression.
     static func regexEscaped(_ s: String) -> String {
         var out = ""
@@ -191,7 +204,7 @@ public enum SafeInstall {
         let readable = [project] + toolchainReads.map(under) + cacheDirs(o.manager).map(under) + configs.map(\.path)
         let writable = [project] + cacheDirs(o.manager).map(under) + o.extraWrites
         let patterns = spellings(project).flatMap { p in
-            protectedPatternsInProject.map { "(regex \(lit("^" + regexEscaped(p) + "/" + $0 + "(/|$)")))" }
+            protectedPatternsInProject.map { "(regex \(lit(caseInsensitive("^" + regexEscaped(p) + "/" + $0 + "(/|$)"))))" }
         }.joined(separator: " ")
         let services = blockedServices.map { "(global-name \(lit($0)))" }.joined(separator: " ")
             + " " + blockedServicePrefixes.map { "(global-name-prefix \(lit($0)))" }.joined(separator: " ")
