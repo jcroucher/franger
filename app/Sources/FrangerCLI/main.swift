@@ -7,9 +7,10 @@ var args = Array(CommandLine.arguments.dropFirst())
 if let status = runSecretsCommand(args) { exit(status) }
 if let status = runMonitorCommand(args) { exit(status) }
 if args.first == "credentials" { exit(runCredentialsCommand(Array(args.dropFirst()))) }
+if args.first == "deps" { exit(runDepsCommand(Array(args.dropFirst()))) }
 if args.first == "install" { exit(runInstallCommand(Array(args.dropFirst()))) }
 guard args.first == "scan" else {
-    print("usage:\n  frangerctl scan [--record] [PROJECT_ROOT ...]\n  frangerctl credentials [--home DIR]\n" + installUsage + "\n" + secretsUsage + "\n" + monitorUsage)
+    print("usage:\n  frangerctl scan [--record] [PROJECT_ROOT ...]\n  frangerctl credentials [--home DIR]\n" + depsUsage + "\n" + installUsage + "\n" + secretsUsage + "\n" + monitorUsage)
     exit(2)
 }
 args.removeFirst()

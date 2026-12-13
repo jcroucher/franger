@@ -103,6 +103,29 @@ final class AppModel {
         }
     }
 
+    var isUpdatingVulnerabilityData = false
+    var vulnerabilityDataStatus: String?
+
+    /// Downloads OSV's databases for the ecosystems the projects use, then scans again. Never runs on its own.
+    func updateVulnerabilityData() {
+        guard !isUpdatingVulnerabilityData else { return }
+        isUpdatingVulnerabilityData = true
+        vulnerabilityDataStatus = "Downloading vulnerability data…"
+        let projects = (result?.projects ?? []).map(\.path)
+        Task {
+            let outcomes = await Task.detached(priority: .userInitiated) { () -> [String: OSVDatabase.Outcome] in
+                let ecosystems = Set(DependencyScan.lockfiles(in: projects).map(\.ecosystem)).sorted()
+                return OSVDatabase().update(ecosystems)
+            }.value
+            let failed = outcomes.filter { if case .failed = $0.value { true } else { false } }.keys.sorted()
+            vulnerabilityDataStatus = failed.isEmpty
+                ? "Vulnerability data is up to date for " + outcomes.keys.sorted().joined(separator: ", ") + "."
+                : "Couldn't download data for " + failed.joined(separator: ", ") + ". Check the connection and try again."
+            isUpdatingVulnerabilityData = false
+            scan()
+        }
+    }
+
     func addRoots(_ urls: [URL]) {
         for u in urls where !roots.contains(u.path) { roots.append(u.path) }
         scan()

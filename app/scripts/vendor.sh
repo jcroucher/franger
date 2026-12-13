@@ -5,6 +5,8 @@
 #
 # - Gitleaks: the official release for this Mac's architecture, at a pinned version, checked against a SHA-256 kept
 #   in this file. It's downloaded at BUILD time only (cached in app/.vendor); the app never downloads anything.
+# - OSV-Scanner: the official release binary for this architecture, SHA-256 pinned the same way, plus its licence
+#   from the same tag (also pinned). Its vulnerability databases are data, downloaded later only when the user asks.
 # - libfido2 (+ libcbor, OpenSSL's libcrypto), for YubiKeys: copied from Homebrew's build and relinked to load from
 #   the app's Frameworks folder. A release build (M5) compiles these from pinned sources instead.
 #
@@ -25,6 +27,13 @@ typeset -A GITLEAKS_SHA256=(
   arm64  b40ab0ae55c505963e365f271a8d3846efbc170aa17f2607f13df610a9aeb6a5
   x86_64 dfe101a4db2255fc85120ac7f3d25e4342c3c20cf749f2c20a18081af1952709
 )
+
+OSV_VERSION=2.7.1
+typeset -A OSV_SHA256=(
+  arm64  b22c02877a811c8f78956e8643efa554932b7378f590d13f8e97d4e9448a29f3
+  x86_64 b8420d5485ba792626315f1bf9a5a2046e971d38eea75bf9090c38852dbc3b1b
+)
+OSV_LICENSE_SHA256=cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30
 
 sha() { shasum -a 256 "$1" | cut -d' ' -f1 }
 entries=()
@@ -55,6 +64,29 @@ install -m 755 $TMP/gitleaks $MACOS/gitleaks
 cp $TMP/LICENSE $LIC/gitleaks-LICENSE.txt
 /bin/rm -r $TMP
 entry Gitleaks $GITLEAKS_VERSION "github.com/gitleaks/gitleaks release, SHA-256 pinned" MIT $MACOS/gitleaks ${GITLEAKS_SHA256[$ARCH]}
+
+# --- OSV-Scanner ----------------------------------------------------------------------------------------------
+OSV_ARCH=$([[ $ARCH == arm64 ]] && echo arm64 || echo amd64)
+fetch() { # url file sha256 what
+  if [[ ! -f $2 ]]; then
+    print "vendor: downloading $4"
+    curl -fsSL --proto '=https' -o $2.part "$1"
+    mv $2.part $2
+  fi
+  if [[ $(sha $2) != $3 ]]; then
+    /bin/rm -f $2
+    print -u2 "vendor: $4 does not match the pinned SHA-256; refusing to bundle it"
+    exit 1
+  fi
+}
+OSV_BIN=$CACHE/osv-scanner_${OSV_VERSION}_darwin_$OSV_ARCH
+fetch "https://github.com/google/osv-scanner/releases/download/v$OSV_VERSION/osv-scanner_darwin_$OSV_ARCH" $OSV_BIN ${OSV_SHA256[$ARCH]} \
+  "OSV-Scanner $OSV_VERSION ($OSV_ARCH)"
+fetch "https://raw.githubusercontent.com/google/osv-scanner/v$OSV_VERSION/LICENSE" $CACHE/osv-scanner-$OSV_VERSION-LICENSE \
+  $OSV_LICENSE_SHA256 "OSV-Scanner's licence"
+install -m 755 $OSV_BIN $MACOS/osv-scanner
+cp $CACHE/osv-scanner-$OSV_VERSION-LICENSE $LIC/osv-scanner-LICENSE.txt
+entry OSV-Scanner $OSV_VERSION "github.com/google/osv-scanner release, SHA-256 pinned" Apache-2.0 $MACOS/osv-scanner ${OSV_SHA256[$ARCH]}
 
 # --- libfido2 and its dependencies ----------------------------------------------------------------------------
 if [[ -f $MACOS/frangerctl ]]; then

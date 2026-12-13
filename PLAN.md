@@ -134,7 +134,7 @@ Snapshots of the Mac's security state, compared over time. Changes are reported 
 | Persistence | LaunchAgents and LaunchDaemons; shell startup files (suspicious lines, and secrets via the credential inventory), cron, SSH `authorized_keys`, `sudoers.d` names, configuration profiles and MDM enrollment. Still to do: login and background items (`sfltool dumpbtm` needs root, so the broker, M5) | Built (M4.5), except login items |
 | Privacy permissions (TCC) | Apps with Full Disk Access, Accessibility, Screen Recording, Input Monitoring, Automation; terminals with Full Disk Access (install scripts inherit it); path grants to user-writable programs. Needs Full Disk Access to read; reported as unchecked without it | Built (M4.5) |
 | Browsers | Chromium-family and Firefox extensions per profile: wallets, sideloaded and recently added broad-access extensions. Still to do: Safari, profiles that sync passwords | Built (M4.5), except Safari and sync |
-| Dependencies | Lockfiles in each project checked for known-vulnerable or malicious versions (OSV); optional malicious-package heuristics (GuardDog) | M4.5 |
+| Dependencies | Lockfiles in each project checked for known-vulnerable or malicious (MAL-) versions with OSV-Scanner, offline: Franger downloads OSV's public per-ecosystem databases only when asked (only ecosystem names are sent), and runs the bundled, hash-pinned scanner sandboxed with no network, its own config (a project's `osv-scanner.toml` can't hide results) and an explicit lockfile list, so lockfiles without data are reported as unchecked, never clean. Still to do: optional malicious-package heuristics (GuardDog), CocoaPods | Built (M4.5) |
 | Apps and certificates | Signing, quarantine and provenance of apps; unexpected executable changes; trusted root certificates, proxies, DNS, VPN, sharing | Later |
 | AI agents | MCP configurations and overly broad agent permissions | Later |
 
@@ -300,6 +300,8 @@ Bundling GPL or AGPL code would impose its terms on Franger, so every licence is
 
 ## 9. User experience
 
+**Where it lives:** the menu bar, with no Dock icon (`LSUIElement`). The icon changes when a critical or high finding or a monitor alert needs attention; its panel shows the counts, the monitor's state, Scan Now and Open Franger. Closing the window leaves Franger running there. Starting at login waits for the signed build (M5).
+
 **Onboarding:**
 
 1. Choose project folders.
@@ -335,7 +337,7 @@ Explain each macOS permission at the moment it's needed.
 | M2 — protected projects | Native Dotenvx format, key custody, migration, launcher, CLI | Test projects run with no plaintext env files or keys on disk | Done, stage 1 (`docs/m2`) |
 | M3 — strong approval | YubiKey and Touch ID policies, combined factors, revocation, recovery | Policies enforced by key wrapping; bypass and recovery tests pass | Done; real YubiKey check passed (`docs/m3`) |
 | M4 — monitoring | eslogger provider, asset rules, correlation, baseline, Live Monitor | Simulated access detected with provenance; resource limits met | Done; live run passed (`docs/m4`) |
-| M4.5 — infostealer defence, no entitlement | Credential inventory, safe installs, stealer rules as alerts, incident mode, the M4.5 audit areas (§5.4) | A simulated npm stealer finds nothing in a safe install; each behaviour is alerted; incident mode lists the right actions | Built (Dec 2026). Login items wait for M5 (root); dependency checks (OSV) not started |
+| M4.5 — infostealer defence, no entitlement | Credential inventory, safe installs, stealer rules as alerts, incident mode, the M4.5 audit areas (§5.4) | A simulated npm stealer finds nothing in a safe install; each behaviour is alerted; incident mode lists the right actions | Built (Dec 2026). Login items wait for M5 (root) |
 | M5 — release hardening | Developer ID signing and notarisation, broker and session agent, libraries built from source, licence notices, updates, security review | Signed, notarised release; independent review of privileged boundaries | Next, in parallel |
 | M6 — native Endpoint Security | Native client in all three modes' terms (§7.1): notifications first, then AUTH; system-extension packaging; stealer rules become blocking | Stable native monitoring in full and developer mode; tested blocking and safe failure; reduced mode unchanged | Started: notification client, `franger-es`, mode detection and UI built. Developer mode to be verified in a SIP-off VM; full mode needs the entitlement |
 | M7 — protected files | Vaults, file and folder modes, gatekeeper, protected-items list, Finder action | Real apps run unchanged on protected data; unapproved access denied and reported; lock, restore and crash recovery tested | After M6 |

@@ -12,6 +12,7 @@ public struct ScanResult: Sendable {
     public var projects: [Project] = []
     public var findings: [Finding] = []
     public var secretScanner: SecretScan.Tool?
+    public var dependencyScanner: DependencyScan.Tool?
 
     public init() {}
 }
@@ -33,6 +34,10 @@ public enum Scanner {
             let scans = SecretScan.scan(projects: r.projects.map(\.path), tool: tool)
             for i in r.projects.indices { r.projects[i].codeScan = scans[r.projects[i].path] }
         }
+        // Offline: uses the vulnerability data already downloaded, and never downloads it here.
+        r.dependencyScanner = DependencyScan.locate()
+        let deps = DependencyScan.scan(projects: r.projects.map(\.path), tool: r.dependencyScanner)
+        r.auditSections.append(DependencyScan.section(from: deps, toolAvailable: r.dependencyScanner != nil))
         let firewallOn: Bool? = r.auditChecks.first { $0.key == "firewall" }.map { $0.status == .pass }
         r.findings = (SystemAudit.findings(from: r.auditChecks)
             + Network.findings(from: r.listeners, firewallOn: firewallOn)

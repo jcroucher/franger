@@ -27,8 +27,8 @@ struct SystemAuditView: View {
             .padding(28)
         }
         // Developer screenshots (DevSnapshots) scroll here to capture the cards below the fold.
-        .onReceive(NotificationCenter.default.publisher(for: .init("FrangerScrollToAuditAreas"))) { _ in
-            proxy.scrollTo("startup", anchor: .top)
+        .onReceive(NotificationCenter.default.publisher(for: .init("FrangerScrollToAuditAreas"))) { n in
+            proxy.scrollTo(n.object as? String ?? "startup", anchor: .top)
         }
         }
         .sheet(item: Binding(get: { model.selectedFinding }, set: { model.selectedFinding = $0 })) { f in
@@ -207,6 +207,31 @@ struct AuditSectionCard: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
+            if section.key == "deps", !section.entries.isEmpty { VulnerabilityDataBar(section: section) }
         }
+    }
+}
+
+/// Dependency checks run offline against OSV's databases; this downloads them, only when the user asks.
+struct VulnerabilityDataBar: View {
+    let section: AuditSection
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let needed = section.findings.contains { $0.rule == "deps.no-data" || $0.rule == "deps.stale-data" }
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Image(systemName: "arrow.down.circle").foregroundStyle(.secondary)
+            Text(model.vulnerabilityDataStatus
+                 ?? "Checks run offline. Downloading the data sends only ecosystem names (such as npm) to osv.dev's public storage, never your packages.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Spacer()
+            if model.isUpdatingVulnerabilityData {
+                ProgressView().controlSize(.small)
+            } else {
+                Button(needed ? "Download vulnerability data" : "Update vulnerability data") { model.updateVulnerabilityData() }
+                    .disabled(model.isScanning)
+            }
+        }
+        .padding(.top, 4)
     }
 }
