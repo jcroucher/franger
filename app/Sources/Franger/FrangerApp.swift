@@ -3,26 +3,28 @@ import SwiftUI
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
-        // Lets `swift run Franger` behave like a normal app as well as the bundled build.
-        NSApp.setActivationPolicy(.regular)
+        // A menu bar app: no Dock icon. Info.plist says so for the bundled build (LSUIElement); this covers `swift run`.
+        NSApp.setActivationPolicy(.accessory)
         NSApp.activate()
     }
 
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    /// Closing the window leaves Franger in the menu bar.
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 }
 
 @main
 struct FrangerApp: App {
+    static let mainWindowID = "main"
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
     @State private var model = AppModel()
 
     var body: some Scene {
-        WindowGroup("Franger") {
+        Window("Franger", id: Self.mainWindowID) {
             RootView()
                 .environment(model)
                 .frame(minWidth: 1080, minHeight: 700)
                 .preferredColorScheme(.dark)
-                .task { model.scan() }
+                .task { if model.result == nil { model.scan() } }
         }
         .windowStyle(.hiddenTitleBar)
         .windowBackgroundDragBehavior(.enabled)
@@ -31,6 +33,13 @@ struct FrangerApp: App {
                 Button("Rescan") { model.scan() }.keyboardShortcut("r")
             }
         }
+
+        MenuBarExtra {
+            MenuBarPanel().environment(model)
+        } label: {
+            MenuBarIcon().environment(model)
+        }
+        .menuBarExtraStyle(.window)
     }
 }
 
@@ -185,6 +194,7 @@ struct ScanStatusFooter: View {
             Spacer()
             Button { model.scan() } label: { Image(systemName: "arrow.clockwise") }
                 .buttonStyle(.plain)
+                .keyboardShortcut("r")
                 .disabled(model.isScanning)
                 .help("Scan again (⌘R)")
         }
