@@ -235,11 +235,11 @@ func describe(_ a: SensitiveAccess) -> String {
                "pid \(p.pid)"].joined(separator: ", ")
     let from = a.responsiblePath.map { ", launched from \(($0 as NSString).lastPathComponent)" } ?? ""
     let dest = a.destination.map { " → \(PathDisplay.familiar($0))" } ?? ""
-    return "\(time(a.time))  \(a.kind.rawValue)\(a.write ? "(w)" : "")  [\(a.category.rawValue)] \(a.displayPath)\(dest)  ← \(who)\(from)"
+    return IncidentResponse.visible("\(time(a.time))  \(a.kind.rawValue)\(a.write ? "(w)" : "")  [\(a.category.rawValue)] \(a.displayPath)\(dest)  ← \(who)\(from)")
 }
 
 func describe(_ i: Incident) -> String {
-    "\(time(i.lastSeen))  !! \(i.severity.label.uppercased()): \(i.title) — \(i.detail)"
+    IncidentResponse.visible("\(time(i.lastSeen))  !! \(i.severity.label.uppercased()): \(i.title) — \(i.detail)")
 }
 
 func time(_ d: Date) -> String { d.formatted(date: .omitted, time: .standard) }
@@ -278,10 +278,10 @@ func monitorStatus() throws -> Int32 {
     print("\nIncidents: \(incidents.isEmpty ? "none" : "")")
     for i in incidents {
         let p = i.process
-        print("  [\(i.severity.label)] \(i.title) ×\(i.count) (last \(i.lastSeen.formatted()))")
-        print("      \(i.detail)")
-        print("      \(p.executablePath) · \(p.signingID ?? "no signing ID") · \(p.teamID.map { "team \($0)" } ?? (p.platformBinary ? "Apple" : "unsigned/ad-hoc")) · pid \(p.pid)"
-              + (i.responsiblePath.map { " · launched from \($0)" } ?? "") + "\n      accessor (pass to exclude as is): \(shellQuoted(i.accessorKey))")
+        print("  [\(i.severity.label)] \(IncidentResponse.visible(i.title)) ×\(i.count) (last \(i.lastSeen.formatted()))")
+        print("      \(IncidentResponse.visible(i.detail))")
+        print("      " + IncidentResponse.visible("\(p.executablePath) · \(p.signingID ?? "no signing ID") · \(p.teamID.map { "team \($0)" } ?? (p.platformBinary ? "Apple" : "unsigned/ad-hoc")) · pid \(p.pid)"
+              + (i.responsiblePath.map { " · launched from \($0)" } ?? "")) + "\n      accessor (pass to exclude as is): \(shellQuoted(i.accessorKey))")
     }
     return 0
 }

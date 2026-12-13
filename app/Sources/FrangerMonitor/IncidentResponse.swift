@@ -11,9 +11,9 @@ public struct ResponsePlan: Sendable {
     public struct Step: Sendable, Identifiable, Hashable {
         public let id: String
         public let title: String
-        public let detail: String
-        public let items: [String]    // paths, hosts and packages: from the Mac, shown verbatim
-        public let commands: [String] // for the user to run; Franger runs none of them
+        public var detail: String
+        public var items: [String]    // paths, hosts and packages, with hidden characters shown escaped
+        public var commands: [String] // for the user to run; Franger runs none of them
         public let links: [Link]
     }
 
@@ -223,32 +223,69 @@ public enum IncidentResponse {
         let who = origin.map { o in o.package.map { "\($0) (via \(o.runtime))" } ?? "code running in \(o.runtime)" }
             ?? (incident.process.signingID ?? incident.process.displayName)
         let high = group.filter { $0.severity == .high }.count
+        // Names come from the attacker. Control and invisible characters (escape sequences, newlines, bidi overrides)
+        // are shown escaped, and a command that would contain one is left out rather than put on the clipboard.
+        let cleanSteps = steps.map { s -> ResponsePlan.Step in
+            var s = s
+            let unsafe = s.commands.filter { $0 != visible($0) }
+            s.items = s.items.map(visible)
+            s.commands = s.commands.filter { $0 == visible($0) }
+            if !unsafe.isEmpty {
+                s.detail += " A name here contains hidden or control characters (shown as \\u{…}), so no command is given for it: deal with it in Finder, and treat the hidden characters as a sign of an attack."
+            }
+            return s
+        }
         return ResponsePlan(
-            headline: "Respond to \(who)",
+            headline: "Respond to \(visible(who))",
             summary: "\(group.count) alert\(group.count == 1 ? "" : "s")" + (high > 0 ? ", \(high) high" : "")
                 + (end.timeIntervalSince(start) < 60 ? " on \(start.formatted(date: .abbreviated, time: .shortened))."
                     : " between \(start.formatted(date: .abbreviated, time: .shortened)) and \(end.formatted(date: .omitted, time: .shortened)).") ,
-            start: start, end: end, origin: origin, incidents: group, steps: steps,
+            start: start, end: end, origin: origin, incidents: group, steps: cleanSteps,
             limits: "Built from what the monitor saw. It can't see memory, network traffic, Keychain requests made without launching a tool, or anything before monitoring started, so treat this as the minimum.")
+    }
+
+    /// Shows control, format and separator characters as \u{…}, so a file or program name can't move the cursor,
+    /// rewrite the terminal, reverse text or start a new line where it's printed.
+    public static func visible(_ s: String) -> String {
+        var out = ""
+        for u in s.unicodeScalars {
+            switch u.properties.generalCategory {
+            case .control, .format, .lineSeparator, .paragraphSeparator, .surrogate, .privateUse, .unassigned:
+                out += "\\u{\(String(u.value, radix: 16))}"
+            default:
+                out.unicodeScalars.append(u)
+            }
+        }
+        return out
     }
 
     /// Redacted export: paths, programs and times only.
     public static func markdown(_ p: ResponsePlan, home: String = NSHomeDirectory()) -> String {
+        // Values go in code spans fenced with more backticks than they contain, padded, so none can close the span.
+        func code(_ s: String) -> String {
+            let v = visible(s)
+            var longest = 0, run = 0
+            for ch in v { run = ch == "`" ? run + 1 : 0; longest = max(longest, run) }
+            let fence = String(repeating: "`", count: longest + 1)
+            return fence + " " + v + " " + fence
+        }
         var md = "# \(p.headline)\n\n\(p.summary)\n\n"
         if let o = p.origin {
-            md += "Origin: \(o.package ?? "unknown package") via \(o.runtime)" + (o.project.map { ", project \(PathDisplay.familiar($0, home: home))" } ?? "") + "\n\n"
+            md += "Origin: \(code(o.package ?? "unknown package")) via \(o.runtime)" + (o.project.map { ", project \(code(PathDisplay.familiar($0, home: home)))" } ?? "") + "\n\n"
         }
         md += "## What to do\n\n"
         for (n, s) in p.steps.enumerated() {
             md += "\(n + 1). [ ] **\(s.title)**. \(s.detail)\n"
-            for i in s.items { md += "   - `\(i)`\n" }
-            for c in s.commands { md += "   - Run: `\(c)`\n" }
+            for i in s.items { md += "   - \(code(i))\n" }
+            for c in s.commands { md += "   - Run: \(code(c))\n" }
             for l in s.links { md += "   - \(l.title): \(l.url)\n" }
         }
         md += "\n## Timeline\n\n| Time | Severity | Alert | Program | Paths |\n|---|---|---|---|---|\n"
         let f = ISO8601DateFormatter()
         // File and program names are chosen by whoever made them: keep them from breaking the table.
-        func cell(_ s: String) -> String { s.replacingOccurrences(of: "|", with: "/").components(separatedBy: .newlines).joined(separator: " ") }
+        func cell(_ s: String) -> String {
+            visible(s).replacingOccurrences(of: "|", with: "/").replacingOccurrences(of: "<", with: "&lt;").replacingOccurrences(of: "`", with: "'")
+        }
         for i in p.incidents {
             let paths = i.paths.prefix(4).map { cell(PathDisplay.familiar($0, home: home)) }.joined(separator: "<br>")
             md += "| \(f.string(from: i.firstSeen)) | \(i.severity.label) | \(cell(i.title)) | \(cell(i.process.displayName)) (pid \(i.process.pid)) | \(paths) |\n"

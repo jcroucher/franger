@@ -86,6 +86,20 @@ struct IncidentResponseTests {
         #expect(step?.commands.isEmpty == true && step?.title == "Remove the package that ran this")
     }
 
+    @Test func hostileNamesCantInjectIntoOutput() {
+        let evil = "\(h)/Library/LaunchAgents/a\u{1b}]0;pwned\u{7}\nb`x`\u{202e}.plist"
+        let i = Incident(id: 1, kind: .newPersistence, severity: .high, title: "New: \u{1b}[2Jx", detail: "", firstSeen: t0, lastSeen: t0, count: 1,
+                         accessorKey: "k", categories: [.startupItem], paths: [evil], process: proc("/tmp/a\u{1b}[31m", 5, 1))
+        let plan = IncidentResponse.plan(for: i, all: [i], home: h, now: t0)
+        let step = plan.steps.first { $0.id == "persistence" }
+        #expect(step?.commands.isEmpty == true)
+        #expect(step?.items.first?.contains("\\u{1b}") == true && step?.items.first?.contains("\u{1b}") == false)
+        let md = IncidentResponse.markdown(plan, home: h)
+        #expect(!md.unicodeScalars.contains { $0.value == 0x1b || $0.value == 0x7 || $0.value == 0x202e })
+        #expect(md.contains("``` ") || md.contains("`` ")) // the backticked name is fenced by a longer run
+        #expect(md.components(separatedBy: "\n").filter { $0.hasPrefix("| ") }.count == 2) // header + one row: no row split
+    }
+
     @Test func exportIsRedactedMarkdown() throws {
         let incidents = try attack()
         let plan = IncidentResponse.plan(for: incidents[0], all: incidents, home: h)
