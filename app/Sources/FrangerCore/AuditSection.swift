@@ -58,7 +58,10 @@ public struct AuditSection: Identifiable, Sendable {
     }
 
     /// Whether this scan checked what a finding rule is about.
-    public func checked(rule: String) -> Bool { wasChecked && !uncheckedRules.contains(rule) }
+    /// A rule can be unchecked for one file only ("rule|path"), so one unreadable file can't hide findings about others.
+    public func checked(rule: String, path: String? = nil) -> Bool {
+        wasChecked && !uncheckedRules.contains(rule) && !(path.map { uncheckedRules.contains(rule + "|" + $0) } ?? false)
+    }
 
     /// Whether this scan checked the part of the area an entry ID belongs to.
     public func checked(entry id: String) -> Bool { wasChecked && !uncheckedEntryPrefixes.contains { id.hasPrefix($0) } }

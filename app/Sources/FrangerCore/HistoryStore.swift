@@ -378,7 +378,7 @@ extension ScanResult {
 
     /// Whether this scan checked what a stored finding is about, so its absence means it is resolved.
     func covers(rule: String, category: String, path: String?) -> Bool {
-        if let area = auditSections.first(where: { rule.hasPrefix($0.key + ".") }) { return area.checked(rule: rule) }
+        if let area = auditSections.first(where: { rule.hasPrefix($0.key + ".") }) { return area.checked(rule: rule, path: path) }
         // A credential file that couldn't be read this time proves nothing about the finding it had before.
         if rule.hasPrefix("credentials."), let path, credentials.contains(where: { $0.path == path && $0.state == .unknown }) { return false }
         if rule.hasPrefix("audit.") {  // a check that could not be read this time proves nothing

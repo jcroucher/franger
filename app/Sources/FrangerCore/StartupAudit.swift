@@ -3,6 +3,8 @@ import Foundation
 /// Persistence beyond launchd (PLAN §5.4): shell startup files, cron, SSH authorized_keys, sudoers.d,
 /// configuration profiles and MDM enrollment, and login/background items. Read-only, no root.
 public enum StartupAudit {
+    static let maxShellBytes = 4 << 20
+
     public static let shellFiles = [".zshenv", ".zprofile", ".zshrc", ".zlogin", ".zlogout", ".bash_profile", ".bashrc",
                                     ".bash_login", ".profile", ".config/fish/config.fish"]
 
@@ -47,19 +49,29 @@ public enum StartupAudit {
         // Shell startup files: run in every new terminal, so a favourite place to persist.
         for rel in shellFiles {
             let path = home + "/" + rel
-            guard let info = CredentialInventory.lstatInfo(path) else { continue } // absent
-            guard info.isRegular, info.size < 4 << 20, let data = FileManager.default.contents(atPath: path) else {
-                uncheckedRules.insert("startup.shell-file")
-                uncheckedPrefixes.append(path)
-                entries.append(AuditEntry(id: path, title: "~/" + rel, detail: "Couldn't be read (a link, too large or unreadable).",
-                                          tag: "Shell startup", flags: ["not checked"]))
+            guard CredentialInventory.lstatInfo(path) != nil else { continue } // absent
+            // Read through symlinks (dotfile managers link these) and scan at most the first 4 MB. Being unreadable is
+            // itself recorded as the entry's state, so History reports the change; only this file's finding is unproven.
+            let read = CredentialInventory.readFollowingLinks(path, limit: maxShellBytes)
+            guard let data = read.data else {
+                uncheckedRules.insert("startup.shell-file|" + path)
+                entries.append(AuditEntry(id: path, title: "~/" + rel, detail: "Couldn't be read: \(read.problem ?? "unknown reason").",
+                                          tag: "Shell startup", flags: ["not checked: " + (read.problem ?? "unreadable")]))
                 continue
             }
             let lines = flaggedLines(String(decoding: data, as: UTF8.self))
-            let reasons = Array(Set(lines.flatMap(\.1))).sorted()
+            var reasons = Array(Set(lines.flatMap(\.1))).sorted()
+            if read.truncated {
+                reasons.append("larger than \(maxShellBytes >> 20) MB, only the start was checked")
+                findings.append(Finding(rule: "startup.shell-file-size", title: "Unusually large shell startup file", severity: .medium,
+                                        confidence: .possible, category: .persistence, asset: "~/" + rel,
+                                        evidence: "Larger than \(maxShellBytes >> 20) MB; only the first \(maxShellBytes >> 20) MB were checked.",
+                                        why: "Startup files are normally a few kilobytes. A huge one can hide commands past the part that gets checked.",
+                                        recommendation: "Open the file and find out what made it so large.", path: path))
+            }
             let where_ = lines.prefix(6).map { String($0.0) }.joined(separator: ", ")
             entries.append(AuditEntry(id: path, title: "~/" + rel,
-                                      detail: lines.isEmpty ? "Runs whenever a shell starts. Nothing unusual found."
+                                      detail: lines.isEmpty && !read.truncated ? "Runs whenever a shell starts. Nothing unusual found."
                                           : "Runs whenever a shell starts. Flagged: line\(lines.count == 1 ? "" : "s") \(where_)\(lines.count > 6 ? ", …" : "").",
                                       tag: "Shell startup", flags: reasons))
             if !lines.isEmpty {

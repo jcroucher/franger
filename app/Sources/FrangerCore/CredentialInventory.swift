@@ -357,10 +357,10 @@ public enum CredentialInventory {
             CredentialItem(path: path, displayPath: tilde(path, home: home), tool: kind == .shellConfig ? "Shell startup" : "Shell history",
                            kind: kind, state: state, detail: detail, permissions: info.mode, severity: severity, fix: fix)
         }
-        guard info.isRegular, !info.isSymlink else { return item(.unknown, "Not a regular file; not read.") }
-        guard info.size <= maxHistoryBytes, let data = FileManager.default.contents(atPath: path) else {
-            return item(.unknown, info.size > maxHistoryBytes ? "Larger than \(maxHistoryBytes >> 20) MB; not read." : "Couldn't read the file.")
-        }
+        // Shell startup files are often symlinks into a dotfiles repo: follow them. History files aren't.
+        if info.isSymlink && kind == .shellHistory { return item(.unknown, "Is a symbolic link; not followed.") }
+        let read = readFollowingLinks(path, limit: maxHistoryBytes)
+        guard let data = read.data else { return item(.unknown, "Couldn't be read: \(read.problem ?? "unknown reason").") }
         let hits = tokenHits(in: String(decoding: data, as: UTF8.self))
         guard !hits.lines.isEmpty else { return item(.clean, "No tokens or passwords recognised.") }
         let kinds = hits.counts.sorted { $0.value > $1.value }.map { "\($0.key) ×\($0.value)" }.joined(separator: ", ")
@@ -492,6 +492,17 @@ public enum CredentialInventory {
         guard lstat(path, &st) == 0 else { return nil }
         let type = st.st_mode & S_IFMT
         return FileInfo(mode: Int(st.st_mode & 0o7777), size: Int(st.st_size), isRegular: type == S_IFREG, isSymlink: type == S_IFLNK)
+    }
+
+    /// Reads a regular file, following symlinks, up to `limit` bytes. Refuses FIFOs and devices, which could block.
+    static func readFollowingLinks(_ path: String, limit: Int) -> (data: Data?, truncated: Bool, problem: String?) {
+        var st = stat()
+        guard stat(path, &st) == 0 else { return (nil, false, "it's a broken link or can't be accessed") }
+        guard st.st_mode & S_IFMT == S_IFREG else { return (nil, false, "it isn't a regular file") }
+        guard let handle = FileHandle(forReadingAtPath: path) else { return (nil, false, "permission denied") }
+        defer { try? handle.close() }
+        guard let data = try? handle.read(upToCount: limit) else { return (nil, false, "reading failed") }
+        return (data, Int(st.st_size) > limit, nil)
     }
 
     static func tilde(_ path: String, home: String) -> String {
