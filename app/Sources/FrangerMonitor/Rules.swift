@@ -175,10 +175,16 @@ public struct TrustPolicy: Sendable {
 
     public init() {}
 
+    public func isFrangerExecutable(_ path: String) -> Bool {
+        frangerExecutableDirs.contains { path.hasPrefix($0.hasSuffix("/") ? $0 : $0 + "/") }
+    }
+
+    /// What a tool Franger starts may read on Franger's behalf: the project secret files its secret scan
+    /// (gitleaks) reads. Anything else that tool opens is judged like any other program.
+    public static let readOnFrangersBehalf: Set<AssetCategory> = [.dotenv, .envKeys, .protectedEnv]
+
     public func classify(_ p: ProcessIdentity, category: AssetCategory) -> Trust {
-        if frangerExecutableDirs.contains(where: { p.executablePath.hasPrefix($0.hasSuffix("/") ? $0 : $0 + "/") }) {
-            return .franger
-        }
+        if isFrangerExecutable(p.executablePath) { return .franger }
         if p.platformBinary, let s = p.signingID, let n = platformIndexers[s] { return .platformIndexer(n) }
         if let t = p.teamID, !p.platformBinary, let n = securitySoftware[t] { return .securitySoftware(n) }
         if category == .frangerData { return .none } // no app other than Franger owns Franger's key store

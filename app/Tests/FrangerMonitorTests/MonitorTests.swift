@@ -245,6 +245,49 @@ struct IncidentTests {
         #expect(incidents.first?.process.pid == 60)
     }
 
+    /// Franger's credential inventory reads several stores in a row, which is the multi-credential pattern. From
+    /// Franger's own folder it raises nothing; the secret scan's gitleaks may read project env files on its behalf, but
+    /// nothing else, and the same gitleaks started by anything else is judged as usual.
+    @Test func frangersOwnScanRaisesNothing() throws {
+        var trust = TrustPolicy()
+        trust.frangerExecutableDirs = ["/Applications/Franger.app/Contents/MacOS"]
+        var config = Fixture.quick
+        config.learningPeriod = 0
+        let engine = try MonitorEngine(rules: Fixture.rules, trust: trust, store: nil, config: config)
+        let app = Fixture.Proc(path: "/Applications/Franger.app/Contents/MacOS/Franger", signingID: "dev.franger.app", platform: false,
+                               flags: 0x2, pid: 61, ppid: 1, responsible: 61)
+        let ctl = Fixture.Proc(path: "/Applications/Franger.app/Contents/MacOS/frangerctl", signingID: "frangerctl", platform: false,
+                               flags: 0x2, pid: 62, ppid: 61, responsible: 61)
+        let gitleaks = Fixture.Proc(path: "/opt/homebrew/bin/gitleaks", signingID: "gitleaks", platform: false, flags: 0x2,
+                                    pid: 63, ppid: 61, responsible: 61)
+        _ = try Fixture.run([
+            Fixture.open("\(h)/.ssh/id_ed25519", proc: app, seq: 1, global: 1),
+            Fixture.open("\(h)/.aws/credentials", proc: app, seq: 2, global: 2),
+            Fixture.open("\(h)/.npmrc", proc: app, seq: 3, global: 3),
+            Fixture.open("\(h)/Library/Keychains/login.keychain-db", proc: app, seq: 4, global: 4),
+            Fixture.open("\(h)/.ssh/id_rsa", proc: ctl, seq: 5, global: 5),
+            Fixture.open("\(h)/.config/gh/hosts.yml", proc: ctl, seq: 6, global: 6),
+            Fixture.open("/fixture/proj/.env.keys", proc: gitleaks, seq: 7, global: 7),
+            Fixture.open("/fixture/proj/.env", proc: gitleaks, seq: 8, global: 8),
+            Fixture.open("/fixture/app/.env", proc: gitleaks, seq: 9, global: 9),
+        ], engine: engine)
+        let out = engine.drain()
+        #expect(out.accesses.count == 9 && out.accesses.allSatisfy { $0.trust == .franger })
+        #expect(out.incidents.isEmpty)
+
+        // The same gitleaks reading an SSH key is not covered, and gitleaks run from a shell is judged as usual.
+        let shell = Fixture.Proc(path: "/opt/homebrew/bin/gitleaks", signingID: "gitleaks", platform: false, flags: 0x2,
+                                 pid: 64, ppid: 70, responsible: 70)
+        _ = try Fixture.run([
+            Fixture.open("\(h)/.ssh/id_ed25519", proc: gitleaks, seq: 10, global: 10),
+            Fixture.open("/fixture/other/.env.keys", proc: shell, seq: 11, global: 11),
+        ], engine: engine)
+        let later = engine.drain()
+        #expect(later.accesses.allSatisfy { $0.trust == .none })
+        #expect(later.incidents.contains { $0.kind == .unattributed && $0.process.pid == 63 && $0.categories == [.sshKey] })
+        #expect(later.incidents.contains { $0.kind == .unattributed && $0.process.pid == 64 && $0.categories == [.envKeys] })
+    }
+
     @Test func expectedAccessorsRaiseNothing() throws {
         let spotlight = Fixture.Proc(path: "/System/Library/Frameworks/CoreServices.framework/mds", signingID: "com.apple.mds", pid: 70, responsible: 70)
         let (_, engine) = try Fixture.run([

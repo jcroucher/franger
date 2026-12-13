@@ -116,7 +116,8 @@ public final class MonitorEngine {
         // Startup items: only changes matter (launchd and Finder read them all the time).
         if top.category == .startupItem && !(e.write || e.kind.isCopyOrMove || e.kind == .create) { return }
 
-        let t = trust.classify(e.process, category: top.category)
+        var t = trust.classify(e.process, category: top.category)
+        if t == .none, TrustPolicy.readOnFrangersBehalf.contains(top.category), startedByFranger(e.process) { t = .franger }
         let access = SensitiveAccess(time: e.time, kind: e.kind, path: subject, destination: subject == primary.path ? destination : nil,
                                      rules: matched.map(\.id), category: top.category, write: e.write, process: e.process,
                                      responsiblePath: responsiblePath(e.process), trust: t)
@@ -138,6 +139,13 @@ public final class MonitorEngine {
             lastRead[e.process.pid] = access
             if lastRead.count > config.maxGroups { lastRead = lastRead.filter { e.time.timeIntervalSince($0.value.time) < config.copyWindow } }
         }
+    }
+
+    /// The process's direct parent is one of Franger's own binaries (the app running its secret scan).
+    func startedByFranger(_ p: ProcessIdentity) -> Bool {
+        guard let parent = p.ppid, parent > 1,
+              let exe = lineage.nodes[parent]?.exe ?? (config.liveProcessLookup ? Lineage.path(of: parent) : nil) else { return false }
+        return trust.isFrangerExecutable(exe)
     }
 
     /// `cp` (and most copy code) reads the source and creates the target with no clone or copyfile event. A create
