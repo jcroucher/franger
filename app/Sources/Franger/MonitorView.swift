@@ -92,6 +92,7 @@ struct LiveMonitorView: View {
     @Environment(AppModel.self) private var model
     @State private var unexpectedOnly = true
     @State private var copied = false
+    @State private var respondTo: Incident?
 
     var snap: MonitorSnapshot { model.monitor.snapshot }
 
@@ -109,6 +110,13 @@ struct LiveMonitorView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             .padding(28)
+        }
+        // Developer screenshots (DevSnapshots) open the latest high alert's plan.
+        .onReceive(NotificationCenter.default.publisher(for: .init("FrangerShowResponse"))) { _ in
+            respondTo = snap.incidents.first { $0.severity == .high } ?? snap.incidents.first
+        }
+        .sheet(item: $respondTo) { incident in
+            ResponseSheet(plan: IncidentResponse.plan(for: incident, all: snap.incidents)).frame(width: 640, height: 720)
         }
     }
 
@@ -208,7 +216,7 @@ struct LiveMonitorView: View {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(snap.incidents.prefix(25).enumerated()), id: \.element.id) { i, inc in
                         if i > 0 { Divider().padding(.vertical, 10) }
-                        IncidentRow(incident: inc)
+                        IncidentRow(incident: inc) { respondTo = inc }
                     }
                 }
             }
@@ -265,6 +273,7 @@ func signer(_ p: ProcessIdentity) -> String {
 
 struct IncidentRow: View {
     let incident: Incident
+    var respond: (() -> Void)?
     @State private var expanded = false
 
     var body: some View {
@@ -282,6 +291,10 @@ struct IncidentRow: View {
                 Text(incident.lastSeen.formatted(.relative(presentation: .named))).font(.caption).foregroundStyle(.secondary)
             }
             Text(incident.detail).font(.callout)
+            if incident.severity >= .medium, let respond {
+                Button(action: respond) { Label("What to do", systemImage: "list.bullet.clipboard") }
+                    .buttonStyle(PillButtonStyle(colors: Section.secrets.colors, compact: true))
+            }
             DisclosureGroup(isExpanded: $expanded) {
                 Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 4) {
                     row("Program", p.executablePath)
@@ -289,6 +302,10 @@ struct IncidentRow: View {
                     row("Signed by", signer(p) + (p.platformBinary || p.teamID != nil ? " — a signature says who built it, not that it's safe" : ""))
                     row("Process", "pid \(p.pid)" + (p.ppid.map { ", parent pid \($0)" } ?? ""))
                     if let r = incident.responsiblePath { row("Launched from", r) }
+                    if let o = incident.origin {
+                        row("Came from", [o.package, o.project.map { "in " + PathDisplay.familiar($0) }, "via \(o.runtime)"]
+                            .compactMap { $0 }.joined(separator: " "))
+                    }
                     row("Files", incident.paths.map { PathDisplay.familiar($0) }.joined(separator: "\n"))
                     row("First seen", incident.firstSeen.formatted(date: .abbreviated, time: .standard))
                     row("Exclude with", "frangerctl monitor exclude \(shellQuoted(incident.accessorKey)) --days 30")

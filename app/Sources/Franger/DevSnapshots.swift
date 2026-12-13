@@ -42,6 +42,17 @@ enum DevSnapshots {
                 try? await Task.sleep(for: .milliseconds(400))
             }
         }
+        if !model.monitor.snapshot.incidents.isEmpty {
+            model.section = .monitor
+            try? await Task.sleep(for: .milliseconds(600))
+            NotificationCenter.default.post(name: .init("FrangerShowResponse"), object: nil)
+            try? await Task.sleep(for: .milliseconds(1200))
+            if let sheet = NSApp.windows.first(where: { $0.isSheet && $0.isVisible }) {
+                capture(sheet, to: URL(fileURLWithPath: dir).appendingPathComponent("5c-respond.png"))
+                NSApp.mainWindow?.endSheet(sheet)
+                try? await Task.sleep(for: .milliseconds(400))
+            }
+        }
         if let first = model.findings.first {
             model.section = .secrets
             model.selectedFinding = first

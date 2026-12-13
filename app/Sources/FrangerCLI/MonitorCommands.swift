@@ -19,6 +19,7 @@ import FrangerSecrets
 let monitorUsage = """
       frangerctl monitor --stdin | --native-stdin | replay FILE [--watch DIR]... [--sim-home DIR] [--learning-hours N] [--duration SECS] [--quiet]
       frangerctl monitor status | command [--native] | exclude ACCESSOR [--category C] [--days N] [--note TEXT]
+      frangerctl monitor respond [INCIDENT_ID] [--export FILE]   incident mode: what to do after an alert
     """
 
 func runMonitorCommand(_ args: [String]) -> Int32? {
@@ -33,6 +34,7 @@ func runMonitorCommand(_ args: [String]) -> Int32? {
             guard let file = a.first else { throw CLIError("replay needs a file") }
             try monitorRun(input: file, options: Array(a.dropFirst()))
         case "status": return try monitorStatus()
+        case "respond": return try monitorRespond(Array(a.dropFirst()))
         case "exclude": return try monitorExclude(Array(a.dropFirst()))
         case "command":
             print(a.dropFirst().first == "--native" ? nativePipeline() : Coverage.command(frangerctl: frangerctlInvocation()))
@@ -307,5 +309,45 @@ func monitorExclude(_ args: [String]) throws -> Int32 {
     let store = try MonitorStore()
     try store.addExclusion(accessor: accessor, category: category, days: days, note: note)
     print("Excluded \(accessor) (\(category?.label ?? "all assets")) for \(days.formatted()) days. Accesses are still recorded; only alerts are quiet.")
+    return 0
+}
+
+/// Incident mode (PLAN §5.6): the action list for one incident and everything related to it.
+func monitorRespond(_ args: [String]) throws -> Int32 {
+    guard let store = MonitorStore(readOnlyDirectory: MonitorStore.defaultDirectory) else {
+        print("The monitor has never run, so there are no incidents.")
+        return 0
+    }
+    let all = try store.incidents(limit: 1000)
+    var export: String?
+    var id: Int64?
+    var i = 0
+    while i < args.count {
+        if args[i] == "--export", i + 1 < args.count { export = args[i + 1]; i += 2; continue }
+        guard let n = Int64(args[i]) else { throw CLIError("unknown argument \(args[i])") }
+        id = n
+        i += 1
+    }
+    // Default: the most recent high-severity incident, else the most recent one.
+    guard let incident = id.map({ n in all.first { $0.id == n } }) ?? all.first(where: { $0.severity == .high }) ?? all.first else {
+        print(id == nil ? "No incidents recorded." : "No incident with that ID.")
+        return id == nil ? 0 : 1
+    }
+    let plan = IncidentResponse.plan(for: incident, all: all)
+    if let export {
+        let path = (export as NSString).expandingTildeInPath
+        guard !FileManager.default.fileExists(atPath: path) else { throw CLIError("\(path) already exists; choose another name") }
+        try IncidentResponse.markdown(plan).write(toFile: path, atomically: true, encoding: .utf8)
+        print("Wrote \(path)")
+        return 0
+    }
+    print(plan.headline + "\n" + plan.summary)
+    for (n, s) in plan.steps.enumerated() {
+        print("\n\(n + 1). \(s.title)\n   \(s.detail)")
+        for item in s.items { print("     · \(item)") }
+        for c in s.commands { print("     $ \(c)") }
+        for l in s.links { print("     → \(l.title): \(l.url)") }
+    }
+    print("\n" + plan.limits)
     return 0
 }

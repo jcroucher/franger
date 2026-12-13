@@ -159,7 +159,7 @@ The user can approve other tools "Always" or "Just this time".
 
 ### 5.6 Respond
 
-**Incident mode** *(M4.5)*. After an alert, what the monitor recorded becomes an action list:
+**Incident mode** *(built, M4.5)*. After an alert, what the monitor recorded becomes an action list ("What to do" on an alert in the Live Monitor; `frangerctl monitor respond`). Alerts are grouped by the install run they came from (the top script-runtime process), and the package and project come from the install script's working folder. Suggested commands only ever contain validated package names and quoted paths, and `kill` is offered only while process IDs are fresh. The list covers:
 
 - tokens to rotate, with direct links (npm, GitHub, AWS and others);
 - browser sessions to sign out if a cookie store was touched (stolen cookies bypass passwords and 2FA);
