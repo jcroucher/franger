@@ -34,9 +34,15 @@ public struct AuditSection: Identifiable, Sendable {
     public let entries: [AuditEntry]
     public let findings: [Finding]
     public let coverage: Coverage
+    /// Parts of a checked area that couldn't be checked this time: finding rules, and prefixes of entry IDs.
+    /// History must not treat their absence as "resolved" or "removed".
+    public let uncheckedRules: Set<String>
+    public let uncheckedEntryPrefixes: [String]
 
     public init(key: String, title: String, symbol: String, summary: String, entries: [AuditEntry],
-                findings: [Finding], coverage: Coverage) {
+                findings: [Finding], coverage: Coverage, uncheckedRules: Set<String> = [], uncheckedEntryPrefixes: [String] = []) {
+        self.uncheckedRules = uncheckedRules
+        self.uncheckedEntryPrefixes = uncheckedEntryPrefixes
         self.key = key
         self.title = title
         self.symbol = symbol
@@ -50,4 +56,10 @@ public struct AuditSection: Identifiable, Sendable {
         if case .unavailable = coverage { return false }
         return true
     }
+
+    /// Whether this scan checked what a finding rule is about.
+    public func checked(rule: String) -> Bool { wasChecked && !uncheckedRules.contains(rule) }
+
+    /// Whether this scan checked the part of the area an entry ID belongs to.
+    public func checked(entry id: String) -> Bool { wasChecked && !uncheckedEntryPrefixes.contains { id.hasPrefix($0) } }
 }

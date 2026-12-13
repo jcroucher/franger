@@ -127,14 +127,16 @@ public enum BrowserExtensions {
         return addons.compactMap { a in
             guard a["type"] as? String == "extension", let id = a["id"] as? String else { return nil }
             let location = a["location"] as? String ?? ""
-            if location.hasPrefix("app-system") || location.hasPrefix("app-builtin") { return nil }
+            // Only Firefox's own add-ons. app-system-user/-share/-local are folders anyone can drop add-ons into.
+            if ["app-builtin", "app-system-defaults", "app-system-addons"].contains(location) { return nil }
+            let outsideProfile = location != "app-profile" && location != "app-system-defaults"
             let user = a["userPermissions"] as? [String: Any] ?? [:]
             let perms = ((user["permissions"] as? [String]) ?? []) + ((user["origins"] as? [String]) ?? [])
             let name = (a["defaultLocale"] as? [String: Any])?["name"] as? String ?? id
             let installed = (a["installDate"] as? Double).map { Date(timeIntervalSince1970: $0 / 1000) }
             return Extension(browser: "Firefox", profile: profile.components(separatedBy: ".").last ?? profile, id: id, name: name,
                              version: a["version"] as? String ?? "?", permissions: Array(Set(perms)).sorted(), installed: installed,
-                             sideloaded: (a["signedState"] as? Int).map { $0 <= 0 } ?? false || location == "temporary",
+                             sideloaded: (a["signedState"] as? Int).map { $0 <= 0 } ?? false || outsideProfile,
                              enabled: a["active"] as? Bool ?? true)
         }
     }

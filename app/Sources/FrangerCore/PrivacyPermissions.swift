@@ -1,5 +1,6 @@
 import Foundation
 import CoreServices
+import Security
 import SQLite3
 
 /// Privacy permission grants from macOS's TCC databases (PLAN §5.4). Reading them needs Full Disk Access;
@@ -89,7 +90,10 @@ public enum PrivacyPermissions {
             let names = Array(Set(list.compactMap { services[$0.service] })).sorted()
             var flags: [String] = []
             let isTerminal = terminals.contains(client)
-            let isApple = client.hasPrefix("com.apple.") && !isTerminal
+            // The bundle ID is just a name: only a verified Apple signature makes a grant "Apple's own".
+            let claimsApple = client.hasPrefix("com.apple.") && !isTerminal && list.first?.isPath != true
+            let isApple = claimsApple && isGenuineApple(client)
+            if claimsApple && !isApple && NSWorkspaceLookup.appURL(client) != nil { flags.append("named like an Apple app, but not signed by Apple") }
             if list.first?.isPath == true {
                 if isUserWritable(client, home: home) { flags.append("granted to a program in a folder you can write to") }
                 if !FileManager.default.fileExists(atPath: client) { flags.append("program no longer exists") }
@@ -99,7 +103,8 @@ public enum PrivacyPermissions {
             let newest = list.compactMap(\.modified).max()
             entries.append(AuditEntry(id: "tcc." + client, title: displayName(client),
                                       detail: names.joined(separator: ", ") + (newest.map { " · granted " + $0.formatted(date: .abbreviated, time: .omitted) } ?? ""),
-                                      tag: isTerminal ? "Terminal" : list.first?.isPath == true ? "Program" : "App", flags: flags))
+                                      tag: isTerminal ? "Terminal" : list.first?.isPath == true ? "Program" : claimsApple ? "Apple? (unverified)" : "App",
+                                      flags: flags))
 
             if isTerminal && names.contains("Full Disk Access") {
                 findings.append(Finding(rule: "tcc.terminal-full-disk", title: "A terminal has Full Disk Access",
@@ -122,7 +127,24 @@ public enum PrivacyPermissions {
         return AuditSection(key: "tcc", title: "Privacy permissions", symbol: "hand.raised", summary: summary,
                             entries: entries, findings: findings,
                             coverage: systemReadable ? .complete
-                                : .partial("Only your own permissions could be read; system-wide grants need Full Disk Access."))
+                                : .partial("Only your own permissions could be read; system-wide grants need Full Disk Access."),
+                            // Full Disk Access grants live in the system database: without it, nothing here is proven gone.
+                            uncheckedRules: systemReadable ? [] : ["tcc.terminal-full-disk", "tcc.writable-program"],
+                            uncheckedEntryPrefixes: systemReadable ? [] : ["tcc."])
+    }
+
+    /// Whether the app with this bundle ID is signed by Apple: a platform binary, or an Apple app from the Mac App Store
+    /// (Xcode), checked against a code-signing requirement that also pins the identifier.
+    static func isGenuineApple(_ bundleID: String) -> Bool {
+        guard bundleID.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "." || $0 == "-" || $0 == "_" }),
+              let url = NSWorkspaceLookup.appURL(bundleID) else { return false }
+        var code: SecStaticCode?
+        guard SecStaticCodeCreateWithPath(url as CFURL, [], &code) == errSecSuccess, let code else { return false }
+        var requirement: SecRequirement?
+        let text = "identifier \"\(bundleID)\" and (anchor apple or (anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.9]))"
+        guard SecRequirementCreateWithString(text as CFString, [], &requirement) == errSecSuccess, let requirement else { return false }
+        // The signature and identity, not every resource file: that would take seconds for large apps like Xcode.
+        return SecStaticCodeCheckValidity(code, SecCSFlags(rawValue: kSecCSDoNotValidateResources), requirement) == errSecSuccess
     }
 
     static func isUserWritable(_ path: String, home: String) -> Bool {

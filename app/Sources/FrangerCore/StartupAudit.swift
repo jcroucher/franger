@@ -41,13 +41,20 @@ public enum StartupAudit {
 
     public static func run(home: String = CredentialInventory.defaultHome, remoteLoginOn: Bool? = nil) -> AuditSection {
         var entries: [AuditEntry] = [], findings: [Finding] = []
+        var uncheckedRules: Set<String> = [], uncheckedPrefixes: [String] = []
         let limits = "Pattern checks only: a clean file can still do something harmful, and a flagged line may be legitimate."
 
         // Shell startup files: run in every new terminal, so a favourite place to persist.
         for rel in shellFiles {
             let path = home + "/" + rel
-            guard let info = CredentialInventory.lstatInfo(path), info.isRegular, info.size < 4 << 20,
-                  let data = FileManager.default.contents(atPath: path) else { continue }
+            guard let info = CredentialInventory.lstatInfo(path) else { continue } // absent
+            guard info.isRegular, info.size < 4 << 20, let data = FileManager.default.contents(atPath: path) else {
+                uncheckedRules.insert("startup.shell-file")
+                uncheckedPrefixes.append(path)
+                entries.append(AuditEntry(id: path, title: "~/" + rel, detail: "Couldn't be read (a link, too large or unreadable).",
+                                          tag: "Shell startup", flags: ["not checked"]))
+                continue
+            }
             let lines = flaggedLines(String(decoding: data, as: UTF8.self))
             let reasons = Array(Set(lines.flatMap(\.1))).sorted()
             let where_ = lines.prefix(6).map { String($0.0) }.joined(separator: ", ")
@@ -92,10 +99,18 @@ public enum StartupAudit {
             }
         } else if !cron.stderr.contains("no crontab") {
             cronChecked = false
+            uncheckedRules.insert("startup.cron")
+            uncheckedPrefixes.append("cron.")
         }
 
         // SSH authorized_keys: anyone holding one of these keys can log in when Remote Login is on.
         let authorized = home + "/.ssh/authorized_keys"
+        // The finding needs both the keys and Remote Login's state; without either, its absence proves nothing.
+        if remoteLoginOn == nil { uncheckedRules.insert("startup.authorized-keys") }
+        if CredentialInventory.lstatInfo(authorized) != nil, FileManager.default.contents(atPath: authorized) == nil {
+            uncheckedRules.insert("startup.authorized-keys")
+            uncheckedPrefixes.append("authkey.")
+        }
         if let data = FileManager.default.contents(atPath: authorized) {
             let keys = String(decoding: data, as: UTF8.self).split(separator: "\n")
                 .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty && !$0.hasPrefix("#") }
@@ -130,11 +145,13 @@ public enum StartupAudit {
         // Configuration profiles and MDM: profiles can add root certificates, proxies and VPNs.
         let enrollment = Subprocess.run("/usr/bin/profiles", ["status", "-type", "enrollment"], timeout: 5)
         let mdm = enrollment.stdout.contains("MDM enrollment: Yes")
+        if enrollment.status != 0 { uncheckedRules.insert("startup.profile"); uncheckedPrefixes.append("mdm") }
         if enrollment.status == 0 {
             entries.append(AuditEntry(id: "mdm", title: mdm ? "Managed by MDM" : "Not managed by MDM",
                                       detail: enrollment.stdout.split(separator: "\n").joined(separator: " · "), tag: "Management"))
         }
         let profiles = Subprocess.run("/usr/bin/profiles", ["list"], timeout: 5)
+        if profiles.status != 0 || profiles.timedOut { uncheckedRules.insert("startup.profile"); uncheckedPrefixes.append("profile.") }
         let profileLines = profiles.stdout.split(separator: "\n").filter { $0.contains("profileIdentifier:") }
         for line in profileLines {
             let id = line.components(separatedBy: "profileIdentifier:").last?.trimmingCharacters(in: .whitespaces) ?? "profile"
@@ -156,6 +173,7 @@ public enum StartupAudit {
         let summary = count("Shell startup", "shell startup file") + ", " + count("Cron", "cron job") + ", " + count("SSH login key", "SSH login key") + "."
         return AuditSection(key: "startup", title: "Startup files and other persistence", symbol: "arrow.triangle.2.circlepath",
                             summary: summary, entries: entries, findings: findings,
-                            coverage: .partial(gaps.joined(separator: "; ") + "."))
+                            coverage: .partial(gaps.joined(separator: "; ") + "."),
+                            uncheckedRules: uncheckedRules, uncheckedEntryPrefixes: uncheckedPrefixes)
     }
 }

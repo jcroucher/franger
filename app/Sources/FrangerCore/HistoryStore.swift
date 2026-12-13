@@ -342,7 +342,7 @@ extension ScanResult {
         // New startup items, permission grants and extensions are what an infostealer leaves behind.
         let addedSeverity: [String: Severity] = ["startup": .medium, "tcc": .medium, "browser": .low]
         for section in auditSections where section.wasChecked {
-            for e in section.entries {
+            for e in section.entries where section.checked(entry: e.id) {
                 out.append(SnapshotItem(kind: section.key, key: e.id, label: "\(e.title) (\(e.tag.lowercased()))",
                                         state: e.flags.isEmpty ? "present" : e.flags.joined(separator: "; "), changedAt: nil,
                                         severityIfAdded: addedSeverity[section.key] ?? .low, severityIfChanged: .low))
@@ -370,7 +370,7 @@ extension ScanResult {
         switch kind {
         case "project": isInScannedRoot(key)
         case "credential": !credentials.contains { $0.path == key && $0.state == .unknown }
-        case let k where auditSections.contains(where: { $0.key == k }): auditSections.first { $0.key == k }!.wasChecked
+        case let k where auditSections.contains(where: { $0.key == k }): auditSections.first { $0.key == k }!.checked(entry: key)
         case "audit": !auditChecks.contains { $0.key == key && $0.status == .unknown }
         default: true
         }
@@ -378,7 +378,9 @@ extension ScanResult {
 
     /// Whether this scan checked what a stored finding is about, so its absence means it is resolved.
     func covers(rule: String, category: String, path: String?) -> Bool {
-        if let area = auditSections.first(where: { rule.hasPrefix($0.key + ".") }) { return area.wasChecked }
+        if let area = auditSections.first(where: { rule.hasPrefix($0.key + ".") }) { return area.checked(rule: rule) }
+        // A credential file that couldn't be read this time proves nothing about the finding it had before.
+        if rule.hasPrefix("credentials."), let path, credentials.contains(where: { $0.path == path && $0.state == .unknown }) { return false }
         if rule.hasPrefix("audit.") {  // a check that could not be read this time proves nothing
             let key = String(rule.dropFirst("audit.".count))
             return !auditChecks.contains { $0.key == key && $0.status == .unknown }

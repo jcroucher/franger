@@ -78,15 +78,21 @@ import Testing
             ("kTCCServiceSystemPolicyAllFiles", "com.googlecode.iterm2", 0, 2),
             ("kTCCServiceAccessibility", home + "/bin/helper", 1, 2),
             ("kTCCServiceScreenCapture", "com.example.denied", 0, 0),
-            ("kTCCServiceAccessibility", "com.apple.dt.Xcode", 0, 2),
+            ("kTCCServiceAccessibility", "com.apple.finder", 0, 2),           // genuine Apple app: hidden
+            ("kTCCServiceSystemPolicyAllFiles", "com.apple.not-a-real-app", 0, 2), // only claims to be Apple: listed
             ("kTCCServiceCamera", "com.example.camera", 0, 2),
         ])
         let section = PrivacyPermissions.run(home: home, systemDatabase: home + "/missing.db")
         #expect(section.coverage == .partial("Only your own permissions could be read; system-wide grants need Full Disk Access."))
         #expect(Set(section.findings.map(\.rule)) == ["tcc.terminal-full-disk", "tcc.writable-program"])
         #expect(section.findings.first { $0.rule == "tcc.writable-program" }?.severity == .high)
-        // Denied grants, Apple's own and services not reviewed are left out.
-        #expect(section.entries.count == 2)
+        // Denied grants, verified Apple apps and services not reviewed are left out; a com.apple.* name alone isn't enough.
+        #expect(Set(section.entries.map(\.id)) == ["tcc.com.googlecode.iterm2", "tcc." + home + "/bin/helper", "tcc.com.apple.not-a-real-app"])
+        #expect(section.entries.first { $0.id == "tcc.com.apple.not-a-real-app" }?.tag == "Apple? (unverified)")
+        #expect(PrivacyPermissions.isGenuineApple("com.apple.finder"))
+        #expect(!PrivacyPermissions.isGenuineApple("com.apple.not-a-real-app"))
+        // The system database wasn't readable, so these findings and entries can't be proven gone.
+        #expect(!section.checked(rule: "tcc.terminal-full-disk") && !section.checked(entry: "tcc.com.googlecode.iterm2"))
     }
 
     @Test func tccUnreadableIsNotClean() throws {
@@ -100,6 +106,35 @@ import Testing
         r.auditSections = [section]
         #expect(!r.covers(rule: "tcc.terminal-full-disk", category: "System", path: nil))
         #expect(!r.coversSnapshot(kind: "tcc", key: "tcc.com.googlecode.iterm2"))
+    }
+
+    @Test func startupPartsThatCouldNotBeCheckedProveNothing() throws {
+        let home = try tempHome()
+        defer { try? FileManager.default.removeItem(atPath: home) }
+        try FileManager.default.createSymbolicLink(atPath: home + "/.zshrc", withDestinationPath: "/etc/hosts")
+        let section = StartupAudit.run(home: home, remoteLoginOn: nil)
+        #expect(!section.checked(rule: "startup.shell-file"))
+        #expect(!section.checked(rule: "startup.authorized-keys")) // Remote Login state unknown
+        #expect(section.entries.first { $0.title == "~/.zshrc" }?.flags == ["not checked"])
+        var r = ScanResult()
+        r.auditSections = [section]
+        #expect(!r.covers(rule: "startup.shell-file", category: "Persistence", path: home + "/.zshrc"))
+        #expect(!r.coversSnapshot(kind: "startup", key: home + "/.zshrc"))
+    }
+
+    @Test func firefoxSideloadedLocations() throws {
+        let home = try tempHome()
+        defer { try? FileManager.default.removeItem(atPath: home) }
+        func addon(_ id: String, _ location: String) -> String {
+            #"{"id":"\#(id)","type":"extension","location":"\#(location)","active":true,"signedState":2,"defaultLocale":{"name":"\#(id)"},"version":"1"}"#
+        }
+        let list = [addon("profile", "app-profile"), addon("builtin", "app-builtin"), addon("defaults", "app-system-defaults"),
+                    addon("share", "app-system-share"), addon("user", "app-system-user"), addon("local", "app-system-local"),
+                    addon("temp", "app-temporary")].joined(separator: ",")
+        try write(#"{"addons":[\#(list)]}"#, home + "/Library/Application Support/Firefox/Profiles/x.default/extensions.json")
+        let exts = BrowserExtensions.inventory(home: home).extensions
+        #expect(Set(exts.map(\.id)) == ["profile", "share", "user", "local", "temp"])
+        #expect(Set(exts.filter(\.sideloaded).map(\.id)) == ["share", "user", "local", "temp"])
     }
 
     // MARK: Browsers
