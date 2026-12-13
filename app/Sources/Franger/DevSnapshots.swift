@@ -15,6 +15,7 @@ enum DevSnapshots {
             ("2-projects", .projects, { model.selectedProjectID = projectID }),
             ("2b-projects-file", .projects, { NotificationCenter.default.post(name: .init("FrangerSelectFirstEnvFile"), object: nil) }),
             ("3-secrets", .secrets, {}),
+            ("3b-credentials", .credentials, {}),
             ("4-audit", .audit, {}),
             ("5-monitor", .monitor, {}),
             ("5b-history", .history, {}),

@@ -22,6 +22,7 @@ public enum Confidence: String, Sendable, Codable {
 
 public enum FindingCategory: String, Sendable, Codable, CaseIterable {
     case secrets = "Secrets"
+    case credentials = "Credentials"
     case system = "System"
     case persistence = "Persistence"
     case network = "Network"

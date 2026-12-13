@@ -8,6 +8,7 @@ enum Section: String, CaseIterable, Identifiable, Hashable {
     case overview = "Overview"
     case projects = "Projects"
     case secrets = "Secrets"
+    case credentials = "Credentials"
     case monitor = "Live Monitor"
     case audit = "System Audit"
     case history = "History"
@@ -25,6 +26,7 @@ enum Section: String, CaseIterable, Identifiable, Hashable {
         case .overview: "shield.lefthalf.filled"
         case .projects: "folder"
         case .secrets: "key"
+        case .credentials: "person.badge.key"
         case .monitor: "waveform.path.ecg"
         case .audit: "checklist"
         case .history: "clock.arrow.circlepath"
@@ -35,7 +37,7 @@ enum Section: String, CaseIterable, Identifiable, Hashable {
     }
 
     static let groups: [(String, [Section])] = [
-        ("Protect", [.overview, .projects, .secrets]),
+        ("Protect", [.overview, .projects, .secrets, .credentials]),
         ("Watch", [.monitor, .audit, .history]),
         ("Trust", [.components, .policies]),
         ("", [.settings]),

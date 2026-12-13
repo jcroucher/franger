@@ -7,6 +7,7 @@ public struct ScanResult: Sendable {
     public var auditChecks: [AuditCheck] = []
     public var listeners: [ListeningService] = []
     public var launchItems: [LaunchItem] = []
+    public var credentials: [CredentialItem] = []
     public var projects: [Project] = []
     public var findings: [Finding] = []
     public var secretScanner: SecretScan.Tool?
@@ -14,7 +15,7 @@ public struct ScanResult: Sendable {
     public init() {}
 }
 
-/// Runs the read-only M1 scan: system audit, network listeners, persistence, projects and env files.
+/// Runs the read-only scan: system audit, network listeners, persistence, credentials, projects and env files.
 public enum Scanner {
     public static func run(roots: [String]) -> ScanResult {
         var r = ScanResult()
@@ -22,6 +23,7 @@ public enum Scanner {
         r.auditChecks = SystemAudit.run()
         r.listeners = Network.listeners()
         r.launchItems = Persistence.launchItems()
+        r.credentials = CredentialInventory.scan(home: CredentialInventory.defaultHome)
         r.projects = ProjectDiscovery.discover(roots: roots)
         r.secretScanner = SecretScan.locate()
         if let tool = r.secretScanner {
@@ -32,6 +34,7 @@ public enum Scanner {
         r.findings = (SystemAudit.findings(from: r.auditChecks)
             + Network.findings(from: r.listeners, firewallOn: firewallOn)
             + Persistence.findings(from: r.launchItems)
+            + CredentialInventory.findings(from: r.credentials)
             + ProjectDiscovery.findings(from: r.projects)
             + SecretScan.findings(from: r.projects, toolAvailable: r.secretScanner != nil))
             .sorted { ($0.severity, $1.title) > ($1.severity, $0.title) }

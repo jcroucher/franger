@@ -64,6 +64,7 @@ struct RootView: View {
         case .projects: ProjectsView()
         case .secrets: FindingsView(title: "Secrets", categories: [.secrets],
                                     subtitle: "Plaintext secrets and key files found in your projects.")
+        case .credentials: CredentialsView()
         case .monitor: LiveMonitorView()
         case .audit: SystemAuditView()
         case .history: HistoryView()
@@ -76,7 +77,8 @@ struct RootView: View {
     func badge(for s: Section) -> Int {
         switch s {
         case .secrets: model.findings.filter { $0.category == .secrets && $0.severity >= .medium }.count
-        case .audit: model.findings.filter { $0.category != .secrets && $0.severity >= .medium }.count
+        case .credentials: model.findings.filter { $0.category == .credentials && $0.severity >= .medium }.count
+        case .audit: model.findings.filter { ![.secrets, .credentials].contains($0.category) && $0.severity >= .medium }.count
         case .monitor: model.monitor.snapshot.badgeCount
         default: 0
         }

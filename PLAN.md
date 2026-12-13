@@ -65,7 +65,7 @@ A dashboard showing what needs attention, protected projects and files, monitori
 
 **Secrets in project files** *(built, M1)*. Gitleaks, bundled and hash-checked, runs with a pinned config, redaction, no symlink following, its own limits, and a clean environment. Results are discarded if any value comes back unredacted. Known gap: the upstream build always honours a project's `.gitleaksignore`, so Franger flags that file. **Git history** is scanned later, once it can be done without running `git` in an untrusted repository.
 
-**Credential inventory** *(M4.5)*. The home folder, not just projects:
+**Credential inventory** *(built, M4.5)*. The home folder, not just projects (`CredentialInventory`, the Credentials page, `frangerctl credentials`):
 
 - plaintext token files: `~/.npmrc`, `~/.aws/credentials`, `~/.kube/config`, `~/.docker/config.json`, `~/.git-credentials`, `~/.config/gh`, `~/.netrc`, AI and dev-tool configs;
 - shell history containing tokens;

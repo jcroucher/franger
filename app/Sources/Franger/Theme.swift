@@ -18,6 +18,7 @@ extension Section {
         case .overview: [Color(red: 0.25, green: 0.85, blue: 0.80), Color(red: 0.24, green: 0.42, blue: 0.98)]
         case .projects: [Color(red: 0.35, green: 0.70, blue: 1.00), Color(red: 0.30, green: 0.33, blue: 0.95)]
         case .secrets: [Color(red: 1.00, green: 0.62, blue: 0.30), Color(red: 0.96, green: 0.27, blue: 0.48)]
+        case .credentials: [Color(red: 1.00, green: 0.78, blue: 0.40), Color(red: 0.90, green: 0.38, blue: 0.30)]
         case .monitor: [Color(red: 0.40, green: 0.92, blue: 0.55), Color(red: 0.10, green: 0.62, blue: 0.62)]
         case .audit: [Color(red: 0.36, green: 0.86, blue: 1.00), Color(red: 0.20, green: 0.50, blue: 0.90)]
         case .history: [Color(red: 0.75, green: 0.55, blue: 1.00), Color(red: 0.45, green: 0.30, blue: 0.95)]
@@ -171,6 +172,7 @@ extension Section {
         case .overview: "overview"
         case .projects: "projects"
         case .secrets: "secrets"
+        case .credentials: "credentials"
         case .monitor: "monitor"
         case .audit: "audit"
         case .history: "history"
