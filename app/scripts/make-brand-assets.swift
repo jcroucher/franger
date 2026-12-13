@@ -91,6 +91,9 @@ func trimmed(_ name: String, maxSide: CGFloat, alpha: UInt8 = 40, pad: CGFloat =
     return render(size) { $0.draw(crop, in: CGRect(origin: .zero, size: size)) }
 }
 
+// Menu bar icons (MenuBarIcon*Template.png and @2x) are drawn by hand from Resources/Brand/MenuBarIcon*Template.svg
+// and copied as they are.
+
 // Mark and lockup: white on transparent, for the sidebar and menu bar.
 save(trimmed("franger-mark-white.webp", maxSide: 256), out + "FrangerMark.png")
 save(trimmed("franger-lockup-white.webp", maxSide: 480), out + "FrangerLockup.png")
@@ -105,14 +108,9 @@ for file in (try? FileManager.default.contentsOfDirectory(atPath: brand))?.sorte
     save(trimmed(file, maxSide: 360, alpha: 8, pad: 0), out + "Screen-\(key).heic") // shown 150 pt tall: 2x is enough
 }
 
-// App icon: the artwork is a squircle on a dark background with no transparency. Find the squircle (anything
-// clearly brighter than the background), mask it with a rounded rectangle, and place it on Apple's grid
-// (an 824 px shape centred in a 1024 px canvas, with a soft shadow).
-let art = load("franger-app-icon.webp")
-var sq = bounds(art) { r, g, b, _ in max(r, max(g, b)) > 90 }
-let side = max(sq.width, sq.height)
-sq = CGRect(x: sq.midX - side / 2, y: sq.midY - side / 2, width: side, height: side).insetBy(dx: side * 0.03, dy: side * 0.03)
-let square = art.cropping(to: sq.integral)!
+// App icon: the artwork is a full-bleed square (no transparency, no corners). Mask it with a rounded rectangle and
+// place it on Apple's grid (an 824 px shape centred in a 1024 px canvas, with a soft shadow).
+let square = load("franger-app-icon.webp")
 let icon = render(CGSize(width: 1024, height: 1024)) { ctx in
     let shape = CGRect(x: 100, y: 100, width: 824, height: 824)
     let path = CGPath(roundedRect: shape, cornerWidth: 200, cornerHeight: 200, transform: nil)

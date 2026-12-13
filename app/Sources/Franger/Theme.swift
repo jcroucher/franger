@@ -159,6 +159,18 @@ enum Brand {
     static let lockup = image("FrangerLockup")
     static let heroScanning = image("HeroScanning")
     static let heroProtected = image("HeroProtected")
+    /// Menu bar icons: black on transparent, so macOS tints them for light, dark and highlighted menu bars.
+    static let menuBar = template("MenuBarIconTemplate")
+    static let menuBarAlert = template("MenuBarIconAlertTemplate")
+
+    /// A template image from a PNG with an @2x copy beside it (Bundle.image(forResource:) joins the two).
+    private static func template(_ name: String) -> NSImage? {
+        guard let dir = Bundle.module.resourceURL?.appendingPathComponent("Resources"),
+              let image = Bundle(url: dir)?.image(forResource: name) ?? Bundle.module.image(forResource: name) else { return nil }
+        image.isTemplate = true
+        image.size = NSSize(width: 18, height: 18)
+        return image
+    }
 
     /// Per-screen illustration, if one has been added (Resources/Brand/screen-<key>.webp → Screen-<key>.heic).
     static func screen(_ section: Section) -> NSImage? { screens[section] ?? nil }

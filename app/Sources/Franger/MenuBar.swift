@@ -9,10 +9,15 @@ struct MenuBarIcon: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        Image(systemName: model.needsAttention ? "exclamationmark.shield.fill" : "shield.lefthalf.filled")
+        icon
             .accessibilityLabel(model.needsAttention ? "Franger: needs attention" : "Franger")
             // The window may never open (Franger can start in the menu bar), so the first scan starts here.
             .task { if model.result == nil { model.scan() } }
+    }
+
+    private var icon: Image {
+        if let art = model.needsAttention ? Brand.menuBarAlert : Brand.menuBar { return Image(nsImage: art) }
+        return Image(systemName: model.needsAttention ? "exclamationmark.shield.fill" : "shield.lefthalf.filled")
     }
 }
 
