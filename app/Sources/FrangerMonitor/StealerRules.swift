@@ -113,14 +113,17 @@ public enum StealerRules {
         // One pass. Segments are split at pipes and >( (both feed output into the next command). Every "(" opens a frame
         // that knows whether a shell will run what it produces: `bash <(…)`, `source <(…)`, or any frame inside one.
         struct Segment { var words: [String] = []; var hasSubstitution = false }
-        struct Frame { var shell: Bool; var base64 = false; var decodeFlag = false }
-        var segments = [Segment()], stack: [Frame] = [], word = "", lastWord = ""
+        // `runsShell`: the current simple command names a shell (or source / .) anywhere, so `bash < <(curl …)`,
+        // `sh 0< <(…)` and `FOO=1 bash <(…)` all count. It resets at | ; & and newlines, and is kept across ( … ).
+        struct Frame { var shell: Bool; var outerRunsShell: Bool; var base64 = false; var decodeFlag = false }
+        var segments = [Segment()], stack: [Frame] = [], word = "", runsShell = false
         func fetches(_ w: String) -> Bool { base(w) == "curl" || base(w) == "wget" }
         func isDecodeFlag(_ w: String) -> Bool { w == "-d" || w == "-D" || w == "--decode" }
         func finishWord() -> Bool {
             guard !word.isEmpty else { return false }
-            defer { lastWord = word; word = "" }
+            defer { word = "" }
             segments[segments.count - 1].words.append(word)
+            if isShell(word) || word == "source" || word == "." { runsShell = true }
             guard var top = stack.last, top.shell else { return false }
             if fetches(word) { return true }
             if word == "base64" { top.base64 = true }
@@ -135,28 +138,27 @@ public enum StealerRules {
             if finishWord() { return true }
             let next: Unicode.Scalar? = i + 1 < c.count ? c[i + 1] : nil
             let enclosingShell = stack.last?.shell ?? false
+            func open(shell: Bool) { stack.append(Frame(shell: shell, outerRunsShell: runsShell)); runsShell = false; i += 1 }
             switch ch {
             case "|":
-                segments.append(Segment())
+                segments.append(Segment()); runsShell = false
+            case ";", "&", "\n", "\r":
+                runsShell = false
             case "<" where next == "(":
-                stack.append(Frame(shell: enclosingShell || isShell(lastWord) || lastWord == "source" || lastWord == "."))
-                i += 1
+                open(shell: enclosingShell || runsShell)
             case ">" where next == "(":
                 segments.append(Segment())
-                stack.append(Frame(shell: enclosingShell))
-                i += 1
+                open(shell: enclosingShell)
             case "$" where next == "(":
                 segments[segments.count - 1].hasSubstitution = true
-                stack.append(Frame(shell: enclosingShell))
-                i += 1
+                open(shell: enclosingShell)
             case "(":
-                stack.append(Frame(shell: enclosingShell))
+                stack.append(Frame(shell: enclosingShell, outerRunsShell: runsShell)); runsShell = false
             case ")":
-                if !stack.isEmpty { stack.removeLast() }
+                if let f = stack.popLast() { runsShell = f.outerRunsShell }
             default:
                 break
             }
-            lastWord = ch == " " || ch == "\t" ? lastWord : ""
             i += 1
         }
         if finishWord() { return true }
