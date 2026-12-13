@@ -242,6 +242,13 @@ func describe(_ i: Incident) -> String {
     IncidentResponse.visible("\(time(i.lastSeen))  !! \(i.severity.label.uppercased()): \(i.title) — \(i.detail)")
 }
 
+/// The accessor to pass to `monitor exclude`. A name with hidden characters isn't offered for pasting.
+func accessorLine(_ key: String) -> String {
+    let shown = IncidentResponse.visible(key)
+    return shown == key ? "accessor (pass to exclude as is): \(shellQuoted(key))"
+        : "accessor: \(shown) (contains hidden characters: not offered for pasting; exclude by incident ID in the app)"
+}
+
 func time(_ d: Date) -> String { d.formatted(date: .omitted, time: .standard) }
 
 func summary(_ h: MonitorHealth, engine: MonitorEngine?) -> String {
@@ -272,7 +279,7 @@ func monitorStatus() throws -> Int32 {
     let excl = try store.exclusions()
     if !excl.isEmpty {
         print("Exclusions:")
-        for e in excl { print("  \(e.accessor) \(e.category?.rawValue ?? "all") until \(e.expiresAt.formatted()) — \(e.note)") }
+        for e in excl { print("  " + IncidentResponse.visible("\(e.accessor) \(e.category?.rawValue ?? "all") until \(e.expiresAt.formatted()) — \(e.note)")) }
     }
     let incidents = try store.incidents(limit: 20)
     print("\nIncidents: \(incidents.isEmpty ? "none" : "")")
@@ -281,7 +288,7 @@ func monitorStatus() throws -> Int32 {
         print("  [\(i.severity.label)] \(IncidentResponse.visible(i.title)) ×\(i.count) (last \(i.lastSeen.formatted()))")
         print("      \(IncidentResponse.visible(i.detail))")
         print("      " + IncidentResponse.visible("\(p.executablePath) · \(p.signingID ?? "no signing ID") · \(p.teamID.map { "team \($0)" } ?? (p.platformBinary ? "Apple" : "unsigned/ad-hoc")) · pid \(p.pid)"
-              + (i.responsiblePath.map { " · launched from \($0)" } ?? "")) + "\n      accessor (pass to exclude as is): \(shellQuoted(i.accessorKey))")
+              + (i.responsiblePath.map { " · launched from \($0)" } ?? "")) + "\n      " + accessorLine(i.accessorKey))
     }
     return 0
 }

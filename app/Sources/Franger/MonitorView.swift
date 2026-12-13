@@ -308,7 +308,9 @@ struct IncidentRow: View {
                     }
                     row("Files", incident.paths.map { PathDisplay.familiar($0) }.joined(separator: "\n"))
                     row("First seen", incident.firstSeen.formatted(date: .abbreviated, time: .standard))
-                    row("Exclude with", "frangerctl monitor exclude \(shellQuoted(incident.accessorKey)) --days 30")
+                    row("Exclude with", IncidentResponse.visible(incident.accessorKey) == incident.accessorKey
+                        ? "frangerctl monitor exclude \(shellQuoted(incident.accessorKey)) --days 30"
+                        : "Not offered: this program's name contains hidden characters (\(IncidentResponse.visible(incident.accessorKey))), itself a warning sign.")
                 }
                 .font(.callout)
                 .padding(.top, 4)
