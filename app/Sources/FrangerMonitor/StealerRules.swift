@@ -142,6 +142,8 @@ public enum StealerRules {
             switch ch {
             case "|":
                 segments.append(Segment()); runsShell = false
+            case "&" where (i > 0 && (c[i - 1] == ">" || c[i - 1] == "<")) || next == ">":
+                break // 2>&1, <&0, &>file: redirections, not separators
             case ";", "&", "\n", "\r":
                 runsShell = false
             case "<" where next == "(":

