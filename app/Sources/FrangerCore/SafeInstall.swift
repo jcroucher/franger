@@ -81,7 +81,7 @@ public enum SafeInstall {
     /// without a leading dot). Creating, renaming onto or symlinking these paths is a write to them, so it's denied;
     /// folders that could be renamed into place are protected whole (.config, .git, .husky above).
     static let protectedPatternsInProject = [
-        #"\.?lefthook(-local)?\.[^/]+"#, #"\.?simple-git-hooks(\.[^/]+)?"#,
+        #"\.?lefthook(-local)?(\.[^/]+)?"#, #"\.?simple-git-hooks(\.[^/]+)?"#,
         #"\.?pre-commit-config\.[^/]+"#, #"\.?pre-commit-hooks\.[^/]+"#, #"\.?pnpmfile\.[^/]+"#, #"\.?husky(rc)?(\.[^/]+)?"#,
         #"\.?lint-?staged(rc)?(\.[^/]+)?"#, #"\.?commitlint(rc)?(\.[^/]+)?"#,
     ]
