@@ -99,50 +99,78 @@ public enum StealerRules {
     /// A linear scan over the pipeline's segments, no backtracking regex: this runs inside the event callback,
     /// and a 1 MB argument must not be able to stall it (PLAN §5.5).
     static func pipesIntoShell(_ raw: String) -> Bool {
-        // The shell joins `c"u"rl` and `c\url` into `curl`: drop quotes and backslashes the same way first.
-        let cmd = String(raw.unicodeScalars.filter { $0 != "\"" && $0 != "'" && $0 != "\\" }.map(Character.init))
-        // Words are runs of name characters, so ${IFS}, backticks, braces, redirections and the like all separate them.
-        func words(_ s: Substring) -> [Substring] {
-            s.split(whereSeparator: { !($0.isLetter || $0.isNumber || $0 == "." || $0 == "_" || $0 == "/" || $0 == "-") })
+        // Work on Unicode scalars, as the shell works on bytes: Swift's Characters merge combining marks into the
+        // character before them, so "(" plus a combining mark would no longer equal "(" even though the shell sees one.
+        // Quotes and backslashes are dropped first, because the shell joins `c"u"rl` and `c\url` into `curl`.
+        let c = Array(raw.unicodeScalars.filter { $0 != "\"" && $0 != "'" && $0 != "\\" })
+        func isName(_ s: Unicode.Scalar) -> Bool {
+            !s.isASCII || ("a"..."z").contains(s) || ("A"..."Z").contains(s) || ("0"..."9").contains(s) || s == "." || s == "_" || s == "/" || s == "-"
         }
-        func base(_ w: Substring) -> Substring { w.split(separator: "/").last ?? w }
-        func isShell(_ w: Substring) -> Bool { shells.contains(String(base(w))) }
-        func fetches(_ ws: [Substring]) -> Bool { ws.contains { base($0) == "curl" || base($0) == "wget" } }
-        func decodes(_ ws: [Substring]) -> Bool { ws.contains("base64") && ws.contains { $0 == "-d" || $0 == "-D" || $0 == "--decode" } }
-        func startsWithShell(_ ws: [Substring]) -> Bool {
-            var rest = ws[...]
-            while let first = rest.first, ["sudo", "env", "exec", "command", "nohup"].contains(first) { rest = rest.dropFirst() }
-            return rest.first.map(isShell) ?? false
-        }
+        func base(_ w: String) -> Substring { w.split(separator: "/").last ?? Substring(w) }
+        func isShell(_ w: String) -> Bool { shells.contains(String(base(w))) }
+        let prefixes: Set<String> = ["sudo", "env", "exec", "command", "nohup"]
 
-        // Pipes, and >( … ) process substitution, which also feeds output into a command.
-        let segments = cmd.replacingOccurrences(of: ">(", with: "|").split(separator: "|", omittingEmptySubsequences: false)
-        for i in 0..<max(segments.count - 1, 0) {
-            let before = words(segments[i]), after = words(segments[i + 1])
-            if (fetches(before) || decodes(before)) && startsWithShell(after) { return true }
-            // sh -c "$(echo … | base64 -d)": the decode is inside a command substitution run by a shell.
-            if decodes(after) && before.contains(where: isShell) && before.contains("-c") && segments[i].contains("$(") { return true }
+        // One pass. Segments are split at pipes and >( (both feed output into the next command). Every "(" opens a frame
+        // that knows whether a shell will run what it produces: `bash <(…)`, `source <(…)`, or any frame inside one.
+        struct Segment { var words: [String] = []; var hasSubstitution = false }
+        struct Frame { var shell: Bool; var base64 = false; var decodeFlag = false }
+        var segments = [Segment()], stack: [Frame] = [], word = "", lastWord = ""
+        func fetches(_ w: String) -> Bool { base(w) == "curl" || base(w) == "wget" }
+        func isDecodeFlag(_ w: String) -> Bool { w == "-d" || w == "-D" || w == "--decode" }
+        func finishWord() -> Bool {
+            guard !word.isEmpty else { return false }
+            defer { lastWord = word; word = "" }
+            segments[segments.count - 1].words.append(word)
+            guard var top = stack.last, top.shell else { return false }
+            if fetches(word) { return true }
+            if word == "base64" { top.base64 = true }
+            if isDecodeFlag(word) { top.decodeFlag = true }
+            stack[stack.count - 1] = top
+            return top.base64 && top.decodeFlag
         }
-        // sh <(curl …), bash <(wget …): a shell reading a download through process substitution. One forward pass:
-        // each character is visited at most twice (once as the opener's context, once inside a substitution).
-        let chars = Array(cmd)
-        func isNameChar(_ c: Character) -> Bool { c.isLetter || c.isNumber || c == "." || c == "_" || c == "/" || c == "-" }
-        var i = 0, word = "", lastWord = ""
-        while i < chars.count {
-            let c = chars[i]
-            if isNameChar(c) { word.append(c); i += 1; continue }
-            if !word.isEmpty { lastWord = word; word = "" }
-            guard c == "<", i + 1 < chars.count, chars[i + 1] == "(" else { i += 1; continue }
-            let start = i + 2
-            var end = start
-            while end < chars.count, chars[end] != ")", !(chars[end] == "<" && end + 1 < chars.count && chars[end + 1] == "(") { end += 1 }
-            let opener = Substring(lastWord)
-            if isShell(opener) || opener == "source" || opener == "." {
-                let inside = words(Substring(String(chars[start..<end])))
-                if fetches(inside) || decodes(inside) { return true }
+        var i = 0
+        while i < c.count {
+            let ch = c[i]
+            if isName(ch) { word.unicodeScalars.append(ch); i += 1; continue }
+            if finishWord() { return true }
+            let next: Unicode.Scalar? = i + 1 < c.count ? c[i + 1] : nil
+            let enclosingShell = stack.last?.shell ?? false
+            switch ch {
+            case "|":
+                segments.append(Segment())
+            case "<" where next == "(":
+                stack.append(Frame(shell: enclosingShell || isShell(lastWord) || lastWord == "source" || lastWord == "."))
+                i += 1
+            case ">" where next == "(":
+                segments.append(Segment())
+                stack.append(Frame(shell: enclosingShell))
+                i += 1
+            case "$" where next == "(":
+                segments[segments.count - 1].hasSubstitution = true
+                stack.append(Frame(shell: enclosingShell))
+                i += 1
+            case "(":
+                stack.append(Frame(shell: enclosingShell))
+            case ")":
+                if !stack.isEmpty { stack.removeLast() }
+            default:
+                break
             }
-            lastWord = ""
-            i = end
+            lastWord = ch == " " || ch == "\t" ? lastWord : ""
+            i += 1
+        }
+        if finishWord() { return true }
+
+        // Downloaded or decoded data piped straight into a shell.
+        for n in 0..<max(segments.count - 1, 0) {
+            let before = segments[n], after = segments[n + 1]
+            let fetched = before.words.contains(where: fetches)
+            let decoded = before.words.contains("base64") && before.words.contains(where: isDecodeFlag)
+            let runner = after.words.first { !prefixes.contains($0) }
+            if (fetched || decoded), let runner, isShell(runner) { return true }
+            // sh -c "$(echo … | base64 -d)": the decode is inside a command substitution run by a shell.
+            if after.words.contains("base64"), after.words.contains(where: isDecodeFlag),
+               before.hasSubstitution, before.words.contains(where: isShell), before.words.contains("-c") { return true }
         }
         return false
     }

