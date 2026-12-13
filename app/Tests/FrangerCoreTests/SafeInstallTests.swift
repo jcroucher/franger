@@ -49,8 +49,13 @@ struct SafeInstallTests {
             ("launchAgent", "echo x > \(q(home + "/Library/LaunchAgents/com.evil.plist"))"), ("zshrc", "echo evil >> \(q(home + "/.zshrc"))"),
             ("osascript", "/usr/bin/osascript -e 1"), ("security", "/usr/bin/security list-keychains"),
             ("network", "/usr/bin/curl -s -m 3 http://192.0.2.1/"),
+            ("dns", "/usr/bin/dscacheutil -q host -a name example.com | grep -q ip_address"),
+            ("launchServices", "/usr/bin/lsappinfo front"), ("clipboard", "/usr/bin/pbpaste"),
+            ("gitHook", "mkdir -p .git/hooks && echo x > .git/hooks/pre-commit"), ("vscodeTask", "mkdir -p .vscode && echo x > .vscode/tasks.json"),
+            ("envrc", "echo x > .envrc"),
             // What an install needs keeps working.
             ("project", "cat src/a.js"), ("projectWrite", "echo y > node_modules_marker"), ("cache", "echo y > \(q(home + "/.npm/_cacache/y"))"),
+            ("npxBin", "mkdir -p \(q(home + "/.npm/_npx")) && echo y > \(q(home + "/.npm/_npx/y"))"),
             ("toolchain", "cat \(q(home + "/.nvm/versions/node/bin/node"))"), ("tmp", "echo y > \"${TMPDIR:-/tmp}/franger-sbx-$$\" && rm \"${TMPDIR:-/tmp}/franger-sbx-$$\""),
         ]
         let script = tries.map { "if \($0.1) >/dev/null 2>&1; then echo \($0.0)=ok; else echo \($0.0)=denied; fi" }.joined(separator: "\n")
@@ -59,7 +64,8 @@ struct SafeInstallTests {
             let kv = line.split(separator: "=", maxSplits: 1).map(String.init)
             return kv.count == 2 ? (kv[0], kv[1]) : nil
         })
-        for k in ["ssh", "aws", "keychain", "chrome", "other", "npmrc", "listHome", "launchAgent", "zshrc", "osascript", "security", "network"] {
+        for k in ["ssh", "aws", "keychain", "chrome", "other", "npmrc", "listHome", "launchAgent", "zshrc", "osascript", "security", "network",
+                  "dns", "launchServices", "clipboard", "gitHook", "vscodeTask", "envrc", "npxBin"] {
             #expect(got[k] == "denied", "\(k) should be blocked")
         }
         for k in ["project", "projectWrite", "cache", "toolchain", "tmp"] { #expect(got[k] == "ok", "\(k) should work") }
@@ -89,8 +95,15 @@ struct SafeInstallTests {
         defer { try? FileManager.default.removeItem(atPath: home) }
         let project = home + "/we\"ird proj"
         try "registry=https://npm.corp.example/\n@acme:registry=https://acme.pkgs.example/npm/\n".write(toFile: project + "/.npmrc", atomically: true, encoding: .utf8)
-        let hosts = SafeInstall.registryHosts(.init(home: home, project: project, manager: .npm, proxyPort: 1))
-        #expect(hosts == ["registry.npmjs.org", "npm.corp.example", "acme.pkgs.example"])
+        try "registry=https://mirror.mine.example/\n".write(toFile: home + "/.npmrc", atomically: true, encoding: .utf8)
+        let r = SafeInstall.registries(.init(home: home, project: project, manager: .npm, proxyPort: 1))
+        // Your own config is trusted; a project's (which a cloned repo controls) needs confirming.
+        #expect(r.trusted == ["registry.npmjs.org", "mirror.mine.example"])
+        #expect(r.fromProject == ["npm.corp.example", "acme.pkgs.example"])
+        // Only the exact keys a manager reads count: a random URL in the file doesn't.
+        try "homepage=https://exfil.example/\nurl=https://exfil2.example/\n".write(toFile: project + "/.npmrc", atomically: true, encoding: .utf8)
+        #expect(SafeInstall.registries(.init(home: home, project: project, manager: .npm, proxyPort: 1)).fromProject.isEmpty)
+        let hosts = r.trusted + r.fromProject
         #expect(SafeInstall.allows(host: "REGISTRY.npmjs.org", port: 443, hosts: hosts))
         #expect(!SafeInstall.allows(host: "registry.npmjs.org.evil.example", port: 443, hosts: hosts))
         #expect(!SafeInstall.allows(host: "registry.npmjs.org", port: 22, hosts: hosts))
@@ -100,10 +113,17 @@ struct SafeInstallTests {
         #expect(SafeInstall.Manager.from(command: ["make", "install"]) == nil)
     }
 
-    @Test func proxyEnvironmentReplacesNoProxy() {
-        let env = SafeInstall.environment(base: ["NO_PROXY": "*", "PATH": "/usr/bin", "HTTPS_PROXY": "http://other:1"], proxyPort: 4242)
+    @Test func environmentKeepsOnlyWhatInstallsNeed() {
+        let base = ["NO_PROXY": "*", "PATH": "/usr/bin", "HTTPS_PROXY": "http://other:1", "AWS_SECRET_ACCESS_KEY": "s", "GITHUB_TOKEN": "s",
+                    "SSH_AUTH_SOCK": "/s", "npm_config_ignore_scripts": "true", "npm_config__authToken": "s", "NPM_TOKEN": "s",
+                    "MISE_SHELL": "zsh", "LC_ALL": "C", "OPENAI_API_KEY": "s", "NODE_OPTIONS": "--require /x.js"]
+        let (env, dropped) = SafeInstall.environment(base: base, proxyPort: 4242)
         #expect(env["NO_PROXY"] == nil && env["HTTPS_PROXY"] == "http://127.0.0.1:4242" && env["npm_config_https_proxy"] == "http://127.0.0.1:4242")
-        #expect(env["PATH"] == "/usr/bin")
+        #expect(env["PATH"] == "/usr/bin" && env["npm_config_ignore_scripts"] == "true" && env["MISE_SHELL"] == "zsh" && env["LC_ALL"] == "C")
+        for k in ["AWS_SECRET_ACCESS_KEY", "GITHUB_TOKEN", "SSH_AUTH_SOCK", "npm_config__authToken", "NPM_TOKEN", "OPENAI_API_KEY", "NODE_OPTIONS"] {
+            #expect(env[k] == nil, "\(k)"); #expect(dropped.contains(k))
+        }
+        #expect(SafeInstall.environment(base: base, proxyPort: 1, keep: ["NPM_TOKEN"]).env["NPM_TOKEN"] == "s")
     }
 
     @Test func packageManagerSettings() throws {

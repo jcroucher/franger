@@ -4,7 +4,7 @@ import FrangerMonitor
 import Network
 
 let installUsage = """
-  frangerctl install [--project DIR] [--allow-host HOST]... [--allow-write DIR]... [--allow-user-config] [--print-profile] -- COMMAND...
+  frangerctl install [--project DIR] [--allow-host HOST]... [--allow-write DIR]... [--allow-user-config] [--keep-env NAME]... [--print-profile] -- COMMAND...
       run a package install (npm, pnpm, yarn, bun, pip, uv, bundle) in a sandbox: no reads of credentials or other
       projects, writes only to the project and caches, network only to the package registries
   frangerctl install --check [--project DIR]   package-manager settings for a project (install scripts, release cooldown)
@@ -14,7 +14,7 @@ let installUsage = """
 func runInstallCommand(_ argv: [String]) -> Int32 {
     var args = argv[...]
     var project = FileManager.default.currentDirectoryPath
-    var extraHosts: [String] = [], extraWrites: [String] = []
+    var extraHosts: [String] = [], extraWrites: [String] = [], keepEnv: [String] = []
     var allowUserConfig = false, printProfile = false, check = false
     var command: [String] = []
     while let a = args.first {
@@ -24,6 +24,7 @@ func runInstallCommand(_ argv: [String]) -> Int32 {
         case "--project": if let v = args.first { project = v; args = args.dropFirst() }
         case "--allow-host": if let v = args.first { extraHosts.append(v.lowercased()); args = args.dropFirst() }
         case "--allow-write": if let v = args.first { extraWrites.append(v); args = args.dropFirst() }
+        case "--keep-env": if let v = args.first { keepEnv.append(v); args = args.dropFirst() }
         case "--allow-user-config": allowUserConfig = true
         case "--print-profile": printProfile = true
         case "--check": check = true
@@ -55,28 +56,49 @@ func runInstallCommand(_ argv: [String]) -> Int32 {
     var options = SafeInstall.Options(home: home, project: project, manager: manager, proxyPort: proxy.port)
     options.allowUserConfig = allowUserConfig
     options.extraWrites = writes
-    proxy.hosts = SafeInstall.registryHosts(options) + extraHosts
+    // Registries the project's own config names could be anything a cloned repo wants: confirm them first.
+    let registries = SafeInstall.registries(options)
+    var hosts = registries.trusted + extraHosts
+    let unconfirmed = registries.fromProject.filter { !extraHosts.contains($0) }
+    if !unconfirmed.isEmpty, !printProfile {
+        let names = unconfirmed.map(IncidentResponse.visible).joined(separator: ", ")
+        print("This project's config names other registries: \(names)")
+        if isatty(STDIN_FILENO) != 0 {
+            print("Allow the install to reach them? [y/N] ", terminator: "")
+            fflush(stdout)
+            if readLine()?.trimmingCharacters(in: .whitespaces).lowercased() == "y" { hosts += unconfirmed }
+            else { print("Not allowed. Installs from them will fail.") }
+        } else {
+            print("Not allowed. If you trust them, add --allow-host for each.")
+        }
+    }
+    proxy.hosts = hosts
     let profile = SafeInstall.profile(options)
+    let (env, dropped) = SafeInstall.environment(base: ProcessInfo.processInfo.environment, proxyPort: proxy.port, keep: keepEnv)
     if printProfile { print(profile); return 0 }
 
     print("Safe install: \(command.joined(separator: " "))")
     print("  project      \(PathDisplay.familiar(project, home: home))")
     print("  network      only via Franger's proxy to " + proxy.hosts.joined(separator: ", "))
     print("  hidden       your home folder except caches and toolchains: SSH, cloud and Git credentials, browsers, Keychain, other projects")
-    print("  blocked      password prompts (osascript), the security tool, launchctl, ssh; writes outside the project and caches")
+    print("  blocked      password prompts and dialogs, Keychain, clipboard, opening apps, launchctl, ssh; writes outside the project")
     for c in SafeInstall.userConfig(options) where c.hasToken {
         print(allowUserConfig
               ? "  ! \(PathDisplay.familiar(c.path, home: home)) holds a token and is readable (--allow-user-config): install scripts can read it too."
               : "  · \(PathDisplay.familiar(c.path, home: home)) holds a token, so it's hidden. If a private package fails to install, re-run with --allow-user-config.")
     }
     for f in SafeInstall.settingsFindings(project: project, home: home, env: ProcessInfo.processInfo.environment) { print("  tip: \(f.title). \(f.recommendation)") }
+    if !dropped.isEmpty {
+        let shown = dropped.prefix(12).map(IncidentResponse.visible).joined(separator: ", ")
+        print("  env          \(dropped.count) variable(s) left out: \(shown)\(dropped.count > 12 ? ", …" : ""). Pass one with --keep-env NAME.")
+    }
     print("")
 
     let process = Process()
     process.executableURL = URL(fileURLWithPath: "/usr/bin/sandbox-exec")
     process.arguments = ["-p", profile] + command
     process.currentDirectoryURL = URL(fileURLWithPath: project)
-    process.environment = SafeInstall.environment(base: ProcessInfo.processInfo.environment, proxyPort: proxy.port)
+    process.environment = env
     // Ctrl-C reaches the install through the terminal's process group; don't let it end Franger first.
     signal(SIGINT, SIG_IGN)
     fflush(stdout)

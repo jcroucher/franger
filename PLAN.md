@@ -106,9 +106,18 @@ Each finding offers a fix:
 
 A malicious install script runs and finds nothing. Franger also checks package-manager settings: npm `ignore-scripts`, and a release-age cooldown (pnpm `minimumReleaseAge`, Yarn `npmMinimalAgeGate`). Compatibility with native-module builds (node-gyp) must be measured.
 
-How it's built: a `sandbox-exec` profile. Home, /Volumes and /Users/Shared are unreadable except the project, caches and toolchains, and writes are limited to the project, caches and temporary folders. `osascript`, `security`, `launchctl` and `ssh` can't be launched, and the Keychain services are unreachable. Network is limited to one local port: a CONNECT proxy in `frangerctl` that admits only the registry hosts (defaults plus those configured in .npmrc, .yarnrc.yml, pip.conf and so on). There is no DNS, so lookups can't leak data. A per-user config holding a token (~/.npmrc) is hidden unless `--allow-user-config`. Checked with a simulated stealer (14 behaviours, all blocked). Gaps:
+How it's built: a `sandbox-exec` profile.
+- **Reads:** home, /Volumes and /Users/Shared are unreadable except the project, the manager's own cache and toolchains. Known credential files inside those (uv credentials, a Hugging Face token) stay hidden, and so does any per-user or mise config that holds a token, unless `--allow-user-config`.
+- **Writes:** only the project and the manager's cache, never folders holding programs that run later. Inside the project, `.git`, `.github`, `.husky`, editor and agent folders (`.vscode`, `.idea`, `.cursor`, `.claude`), `.envrc`, mise files, package-manager config and `.env` stay read-only, because they run code later outside the sandbox.
+- **Escapes:** Launch Services, Apple Events, the window server (so no fake password dialogs), the clipboard, the Keychain services and DNS are unreachable. `osascript`, `security`, `launchctl`, `open`, `ssh` and the like can't run; copies elsewhere are killed by macOS launch constraints (checked).
+- **Environment:** only basics, toolchain and package-manager settings pass through. Anything that looks like a credential (tokens, cloud keys, `SSH_AUTH_SOCK`, `NODE_OPTIONS`) is left out unless `--keep-env NAME`.
+- **Network:** one local port, a CONNECT proxy in `frangerctl` admitting the registry hosts. Those are the defaults plus the ones in your own config; hosts named by the project's config need confirming (or `--allow-host`), since a cloned repo controls them.
+
+Checked with a simulated stealer (14 behaviours, all blocked) and escape probes. Gaps:
 - Exfiltration through an allowed registry is possible, e.g. publishing with a readable token.
 - Denied reads aren't reported (the unified log doesn't show them to the user).
+- Programs that talk to launchd's XPC directly (not via launchctl) haven't been tested.
+- Git hooks via husky's `prepare` script can't be installed inside the sandbox (run it yourself).
 - Tools that run their own proxy (Socket's `sfw`) can't reach the network inside it.
 - Installs that write outside the project, such as a global gem dir, need `--allow-write`.
 - pip, bundler and node-gyp builds haven't been measured yet.
