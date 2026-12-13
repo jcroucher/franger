@@ -4,6 +4,7 @@ import Foundation
 /// configuration profiles and MDM enrollment, and login/background items. Read-only, no root.
 public enum StartupAudit {
     static let maxShellBytes = 4 << 20
+    static let maxLineBytes = 16 << 10
 
     public static let shellFiles = [".zshenv", ".zprofile", ".zshrc", ".zlogin", ".zlogout", ".bash_profile", ".bashrc",
                                     ".bash_login", ".profile", ".config/fish/config.fish"]
@@ -27,10 +28,17 @@ public enum StartupAudit {
 
     /// Reasons a line stands out, with comments ignored.
     public static func flags(forLine raw: String) -> [String] {
-        let line = raw.trimmingCharacters(in: .whitespaces)
+        var line = raw.trimmingCharacters(in: .whitespaces)
         guard !line.isEmpty, !line.hasPrefix("#") else { return [] }
+        // Patterns run on at most the first 16 KB: regexes can backtrack badly on huge lines, and a startup file
+        // with a line that long is unusual in itself.
+        var extra: [String] = []
+        if line.utf8.count > maxLineBytes {
+            line = String(decoding: line.utf8.prefix(maxLineBytes), as: UTF8.self)
+            extra = ["unusually long line (only the start was checked)"]
+        }
         let range = NSRange(line.startIndex..., in: line)
-        return patterns.filter { $0.regex.firstMatch(in: line, range: range) != nil }.map(\.reason)
+        return patterns.filter { $0.regex.firstMatch(in: line, range: range) != nil }.map(\.reason) + extra
     }
 
     /// Flagged lines in a script: (line number, reasons). Never returns the line text, which may hold secrets.

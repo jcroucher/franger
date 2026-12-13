@@ -333,8 +333,10 @@ public enum CredentialInventory {
         var number = 0
         for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
             number += 1
-            guard line.count >= 10 else { continue }
-            let s = String(line), range = NSRange(s.startIndex..., in: s)
+            guard line.utf8.count >= 10 else { continue }
+            // At most 16 KB of a line: bounded regex work however long a history entry is.
+            let s = line.utf8.count > StartupAudit.maxLineBytes ? String(decoding: line.utf8.prefix(StartupAudit.maxLineBytes), as: UTF8.self) : String(line)
+            let range = NSRange(s.startIndex..., in: s)
             var hit = false
             for p in tokenPatterns {
                 let n = p.regex.numberOfMatches(in: s, range: range)

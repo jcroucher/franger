@@ -86,21 +86,35 @@ public enum StealerRules {
         if !names.isDisjoint(with: ["sh", "bash", "zsh", "dash", "ksh", "fish"]) {
             // -c, or combined flags that include it (-lc, -ec, -xc); the command is the next argument.
             if let i = lower.firstIndex(where: { $0.hasPrefix("-") && !$0.hasPrefix("--") && $0.contains("c") }), i + 1 < lower.count {
-                let cmd = lower[i + 1]
-                let range = NSRange(cmd.startIndex..., in: cmd)
-                if fetchIntoShell.firstMatch(in: cmd, range: range) != nil || decodeIntoShell.firstMatch(in: cmd, range: range) != nil {
-                    return .shellFromRuntime
-                }
+                if pipesIntoShell(lower[i + 1]) { return .shellFromRuntime }
             }
         }
         return nil
     }
 
-    // curl/wget piped into any shell, by name or path (| sh, |/bin/bash, | sudo zsh); and base64-decoded code run by a shell.
-    nonisolated(unsafe) static let fetchIntoShell = try! NSRegularExpression(
-        pattern: #"\b(curl|wget)\b[^|]*\|\s*(sudo\s+)?(\S*/)?(ba|z|da|k|fi)?sh\b"#)
-    nonisolated(unsafe) static let decodeIntoShell = try! NSRegularExpression(
-        pattern: #"base64\s+(-d|-D|--decode)\b[^|]*\|\s*(sudo\s+)?(\S*/)?(ba|z|da|k|fi)?sh\b|\b(ba|z|da)?sh\s+-c\s+["']?\$\(\s*(echo|printf)[^)]*\|\s*base64\s+(-d|-D|--decode)"#)
+    static let shells: Set<String> = ["sh", "bash", "zsh", "dash", "ksh", "fish"]
+
+    /// Whether a shell command pipes downloaded or base64-decoded data straight into a shell:
+    /// `curl … | sh`, `wget … |/bin/bash`, `… | base64 -d | sudo zsh`, `sh -c "$(echo … | base64 -d)"`.
+    /// A linear scan over the pipeline's segments, no backtracking regex: this runs inside the event callback,
+    /// and a 1 MB argument must not be able to stall it (PLAN §5.5).
+    static func pipesIntoShell(_ cmd: String) -> Bool {
+        let segments = cmd.split(separator: "|", omittingEmptySubsequences: false)
+        guard segments.count > 1 else { return false }
+        func words(_ s: Substring) -> [Substring] { s.split(whereSeparator: { $0 == " " || $0 == "\t" || $0 == "\n" || $0 == ";" || $0 == "(" || $0 == ")" || $0 == "\"" || $0 == "'" }) }
+        func isShell(_ w: Substring) -> Bool { shells.contains(String(w.split(separator: "/").last ?? w)) }
+        func fetches(_ ws: [Substring]) -> Bool { ws.contains { w in let n = w.split(separator: "/").last ?? w; return n == "curl" || n == "wget" } }
+        func decodes(_ ws: [Substring]) -> Bool { ws.contains("base64") && ws.contains { $0 == "-d" || $0 == "-D" || $0 == "--decode" } }
+        for i in 0..<(segments.count - 1) {
+            let before = words(segments[i])
+            var next = words(segments[i + 1])[...]
+            if next.first == "sudo" { next = next.dropFirst() }
+            if (fetches(before) || decodes(before)), let first = next.first, isShell(first) { return true }
+            // sh -c "$(echo … | base64 -d)": the decode is inside a command substitution run by a shell.
+            if decodes(words(segments[i + 1])), before.contains(where: isShell), before.contains("-c"), segments[i].contains("$(") { return true }
+        }
+        return false
+    }
 
     /// Script runtimes: code from packages runs inside these. A process that descends from one is in
     /// "untrusted lineage", where the rules are stricter (PLAN §5.5).

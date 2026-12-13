@@ -41,6 +41,13 @@ struct StealerTests {
         // A renamed copy of an Apple tool keeps its signing ID.
         #expect(c("/tmp/x1", "com.apple.security", ["x1", "dump-keychain"]) == .keychainDump)
         #expect(c("/tmp/x2", "com.apple.xattr", ["x2", "-c", "/tmp/app"]) == .quarantineRemoval)
+        // Shell pipelines are scanned linearly: a near-ARG_MAX command with no pipe returns at once.
+        let start = Date()
+        #expect(c("/bin/sh", nil, ["sh", "-c", String(repeating: "curl curl curl ", count: 60_000)]) == nil)
+        #expect(c("/bin/sh", nil, ["sh", "-c", String(repeating: "curl x|", count: 60_000)]) == nil)
+        #expect(Date().timeIntervalSince(start) < 2)
+        #expect(c("/bin/sh", nil, ["sh", "-c", "sh -c \"$(echo aGkK | base64 -d)\""]) == .shellFromRuntime)
+        #expect(c("/bin/sh", nil, ["sh", "-c", "curl -s https://x.invalid -o out.tgz && tar xzf out.tgz | cat"]) == nil)
         // Many arguments don't hide the telling one.
         #expect(c("/usr/bin/osascript", nil, ["osascript"] + Array(repeating: "-s", count: 400) + ["-e", "display dialog x with hidden answer"]) == .passwordPrompt)
     }
