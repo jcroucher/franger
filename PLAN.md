@@ -99,12 +99,20 @@ Each finding offers a fix:
 - **Lifecycle:** pre-flight checks (not open in any app, local APFS, not a system path; warn for iCloud-synced or Git-tracked files); lock when the last approved process exits, on screen lock, on sleep or after idle; restore by copying back and removing the symlink or mount.
 - **Limits:** old plaintext may remain in free space (FileVault is required, and the System Audit checks it) and in Time Machine snapshots and backups (warn; offer to delete local snapshots with admin approval). An approved app can do what it likes with the data, and can pass an open file on. A few apps won't follow symlinks; folder mode works for them.
 
-**Safe installs** *(M4.5)*. `frangerctl install -- npm install` (also pnpm, yarn, pip, bundler) runs the install in a sandbox:
+**Safe installs** *(built, M4.5)*. `frangerctl install -- npm install` (also pnpm, yarn, bun, pip, uv, bundler) runs the install in a sandbox:
 
 - no reads of `~/.ssh`, `~/.aws`, browser profiles, Keychain files or other projects;
 - network access only to the configured registries.
 
 A malicious install script runs and finds nothing. Franger also checks package-manager settings: npm `ignore-scripts`, and a release-age cooldown (pnpm `minimumReleaseAge`, Yarn `npmMinimalAgeGate`). Compatibility with native-module builds (node-gyp) must be measured.
+
+How it's built: a `sandbox-exec` profile. Home, /Volumes and /Users/Shared are unreadable except the project, caches and toolchains, and writes are limited to the project, caches and temporary folders. `osascript`, `security`, `launchctl` and `ssh` can't be launched, and the Keychain services are unreachable. Network is limited to one local port: a CONNECT proxy in `frangerctl` that admits only the registry hosts (defaults plus those configured in .npmrc, .yarnrc.yml, pip.conf and so on). There is no DNS, so lookups can't leak data. A per-user config holding a token (~/.npmrc) is hidden unless `--allow-user-config`. Checked with a simulated stealer (14 behaviours, all blocked). Gaps:
+- Exfiltration through an allowed registry is possible, e.g. publishing with a readable token.
+- Denied reads aren't reported (the unified log doesn't show them to the user).
+- Tools that run their own proxy (Socket's `sfw`) can't reach the network inside it.
+- Installs that write outside the project, such as a global gem dir, need `--allow-write`.
+- pip, bundler and node-gyp builds haven't been measured yet.
+- `frangerctl install --check` reports the settings, including npm_config_… environment variables. They aren't in the app's scan yet, because the app can't see the shell's environment.
 
 ### 5.4 Audit
 
