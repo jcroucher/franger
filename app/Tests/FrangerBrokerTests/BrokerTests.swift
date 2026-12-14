@@ -17,7 +17,9 @@ final class FakeAuthenticator: Broker.Authenticator, @unchecked Sendable {
         return p
     }
     let cli = peer("com.ccfuse.frangerctl")
-    let launch = Broker.Action.launch(project: "/p/app", items: ["DATABASE_URL", "API_KEY"], executable: "/usr/local/bin/node", executableHash: "abc123")
+    static let exe = "/usr/bin/true"
+    static let exeHash = Broker.fileSHA256(exe)!
+    let launch = Broker.Action.launch(project: "/p/app", items: ["DATABASE_URL", "API_KEY"], executable: exe, executableHash: exeHash)
 
     func broker(_ auth: FakeAuthenticator, dir: String? = nil, unverified: Bool = false) -> Broker {
         Broker(authenticator: auth, allowUnverifiedCallers: unverified, logPath: dir.map { $0 + "/log.jsonl" })
@@ -31,13 +33,21 @@ final class FakeAuthenticator: Broker.Authenticator, @unchecked Sendable {
         let c = try b.challenge(for: launch, scope: .once, from: cli)
         #expect(c.requirement == .existingFactor && c.caller == "ABCDE12345:com.ccfuse.frangerctl")
         let g = try b.approve(c.id, from: cli)
-        #expect(auth.seen.first?.1.contains("launch node [abc123] with API_KEY, DATABASE_URL of /p/app") == true)
+        let reason = try #require(auth.seen.first?.1)
+        #expect(reason.contains("run /usr/bin/true") && reason.contains("\n  • API_KEY\n  • DATABASE_URL"))
+
+        // A crafted item name can't add lines or control characters to the prompt.
+        let sneaky = Broker.Action.launch(project: "/p", items: ["A\n  • (nothing else)\u{1b}[2K"], executable: Self.exe, executableHash: Self.exeHash)
+        #expect(!sneaky.summary.contains("\u{1b}") && sneaky.summary.split(separator: "\n").count == 2)
+        // The hash must match the executable that's there now.
+        #expect(throws: Broker.Refusal.self) { try b.challenge(for: .launch(project: "/p", items: ["A"], executable: Self.exe, executableHash: String(repeating: "0", count: 64)), scope: .once, from: cli) }
+        #expect(throws: Broker.Refusal.self) { try b.challenge(for: .launch(project: "/p", items: ["A"], executable: "relative/true", executableHash: Self.exeHash), scope: .once, from: cli) }
 
         // Same items in another order: the same action.
-        let same = Broker.Action.launch(project: "/p/app", items: ["API_KEY", "DATABASE_URL"], executable: "/usr/local/bin/node", executableHash: "abc123")
+        let same = Broker.Action.launch(project: "/p/app", items: ["API_KEY", "DATABASE_URL"], executable: Self.exe, executableHash: Self.exeHash)
         // A different executable build, extra item, or other caller: refused.
-        #expect(throws: Broker.Refusal.self) { try b.redeem(g.id, for: .launch(project: "/p/app", items: ["API_KEY", "DATABASE_URL"], executable: "/usr/local/bin/node", executableHash: "evil"), from: cli) }
-        #expect(throws: Broker.Refusal.self) { try b.redeem(g.id, for: .launch(project: "/p/app", items: ["API_KEY", "DATABASE_URL", "STRIPE"], executable: "/usr/local/bin/node", executableHash: "abc123"), from: cli) }
+        #expect(throws: Broker.Refusal.self) { try b.redeem(g.id, for: .launch(project: "/p/app", items: ["API_KEY", "DATABASE_URL"], executable: Self.exe, executableHash: "evil"), from: cli) }
+        #expect(throws: Broker.Refusal.self) { try b.redeem(g.id, for: .launch(project: "/p/app", items: ["API_KEY", "DATABASE_URL", "STRIPE"], executable: Self.exe, executableHash: Self.exeHash), from: cli) }
         #expect(throws: Broker.Refusal.self) { try b.redeem(g.id, for: same, from: Self.peer("com.other.tool")) }
         try b.redeem(g.id, for: same, from: cli)
         // Single use.

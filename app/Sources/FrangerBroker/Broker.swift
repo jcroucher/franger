@@ -44,15 +44,21 @@ public final class Broker: @unchecked Sendable {
             return Data(SHA256.hash(data: (try? enc.encode(canonical)) ?? Data()))
         }
 
-        /// For the evidence log: names only, never values.
+        /// For the prompt and the evidence log: names only, never values. Every name is cleaned of control characters
+        /// and newlines and limited in length, the full executable path is shown, and items are listed one per line,
+        /// so a crafted name can't hide or fake another part of the prompt.
         public var summary: String {
+            func c(_ s: String, _ n: Int = 120) -> String { SSHInventory.display(s, limit: n) }
             switch self {
-            case .launch(let p, let items, let e, let h): "launch \((e as NSString).lastPathComponent) [\(h.prefix(12))] with \(items.sorted().joined(separator: ", ")) of \(p)"
-            case .reveal(let p, let i): "reveal \(i) of \(p)"
-            case .export(let p): "export \(p)"
-            case .changePolicy(let w): "change policy: \(w)"
-            case .disableMonitoring: "turn off monitoring"
-            case .unlockVault(let n): "unlock vault \(n)"
+            case .launch(let p, let items, let e, let h):
+                return "run \(c(e, 300)) (SHA-256 \(c(h, 16))…) in \(c(p, 300)) with these secrets:\n"
+                    + Array(Set(items)).sorted().prefix(50).map { "  • " + c($0, 80) }.joined(separator: "\n")
+                    + (Set(items).count > 50 ? "\n  • and \(Set(items).count - 50) more" : "")
+            case .reveal(let p, let i): return "reveal \(c(i, 80)) of \(c(p, 300))"
+            case .export(let p): return "export \(c(p, 300))"
+            case .changePolicy(let w): return "change policy: \(c(w))"
+            case .disableMonitoring: return "turn off monitoring"
+            case .unlockVault(let n): return "unlock vault \(c(n, 80))"
             }
         }
     }
@@ -165,6 +171,13 @@ public final class Broker: @unchecked Sendable {
             log(caller, action, "refused", "The caller's code signature couldn't be verified.")
             throw Refusal("Franger can't verify the program asking, so it won't approve anything for it.")
         }
+        // The executable named must be the file that's there now: its SHA-256 must match, and it must not be a link.
+        if case .launch(_, _, let exe, let hash) = action {
+            guard Self.fileSHA256(exe) == hash.lowercased() else {
+                log(caller, action, "refused", "The executable doesn't match its hash.")
+                throw Refusal("The program to run doesn't match what was asked for.")
+            }
+        }
         let rule = rules(action)
         guard rule.allows(scope) else {
             log(caller, action, "refused", "Scope not allowed for this action.")
@@ -220,6 +233,21 @@ public final class Broker: @unchecked Sendable {
         case .success(let g): log(caller, action, "used", g.scope == .once ? "single use" : "session")
         case .failure(let r): log(caller, action, "refused", r.description); throw r
         }
+    }
+
+    /// SHA-256 of a regular file (not followed through a link), or nil.
+    public static func fileSHA256(_ path: String) -> String? {
+        var st = stat()
+        guard path.hasPrefix("/"), lstat(path, &st) == 0, st.st_mode & S_IFMT == S_IFREG,
+              let h = FileHandle(forReadingAtPath: path) else { return nil }
+        defer { try? h.close() }
+        var hasher = SHA256()
+        while true {
+            let chunk = h.readData(ofLength: 1 << 20)
+            if chunk.isEmpty { break }
+            hasher.update(data: chunk)
+        }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
     /// Drops every session grant and pending challenge (screen lock, sleep, policy change, lockdown).
