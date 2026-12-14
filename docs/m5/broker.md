@@ -48,5 +48,14 @@ session holds that logic in one place:
   check the others' Developer ID team. This needs Developer ID signing.
 - **Moving the secrets launcher onto grants.** The launcher asks the broker for a launch grant and redeems it
   just before `posix_spawn`. Secrets are released only to that spawn.
+  - The broker checks the executable's hash when it issues the challenge and again at redeem. macOS has no
+    `fexecve`, so a small window remains between redeem and spawn. The launcher should close it by:
+    - hashing through an `O_NOFOLLOW` descriptor and checking the descriptor's dev and inode against the path
+      right before spawning;
+    - for signed programs, also binding to the code signature (cdhash), which the kernel enforces at exec.
+- **Request validation.** Requests that can't be shown in full are refused, not shortened:
+  - paths must be canonical (equal to their realpath) and at most 1024 bytes;
+  - names must be plain identifiers;
+  - at most 200 secrets.
 - **Moving approvals for revealing and turning off monitoring** onto the broker.
 - **An independent review** of the broker and its XPC boundary before release (PLAN M5 exit criteria).

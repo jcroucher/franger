@@ -44,16 +44,15 @@ public final class Broker: @unchecked Sendable {
             return Data(SHA256.hash(data: (try? enc.encode(canonical)) ?? Data()))
         }
 
-        /// For the prompt and the evidence log: names only, never values. Every name is cleaned of control characters
-        /// and newlines and limited in length, the full executable path is shown, and items are listed one per line,
-        /// so a crafted name can't hide or fake another part of the prompt.
+        /// For the prompt and the evidence log: names only, never values. `Broker.validate` has already refused
+        /// anything that isn't a canonical path or a plain name, so everything is shown in full: nothing is cut short.
+        /// (`display` is a second line of defence against control characters.)
         public var summary: String {
-            func c(_ s: String, _ n: Int = 120) -> String { SSHInventory.display(s, limit: n) }
+            func c(_ s: String, _ n: Int = 1100) -> String { SSHInventory.display(s, limit: n) }
             switch self {
             case .launch(let p, let items, let e, let h):
-                return "run \(c(e, 300)) (SHA-256 \(c(h, 16))…) in \(c(p, 300)) with these secrets:\n"
-                    + Array(Set(items)).sorted().prefix(50).map { "  • " + c($0, 80) }.joined(separator: "\n")
-                    + (Set(items).count > 50 ? "\n  • and \(Set(items).count - 50) more" : "")
+                return "run \(c(e)) (SHA-256 \(c(h, 16))…) in \(c(p)) with these secrets:\n"
+                    + Array(Set(items)).sorted().map { "  • " + c($0) }.joined(separator: "\n")
             case .reveal(let p, let i): return "reveal \(c(i, 80)) of \(c(p, 300))"
             case .export(let p): return "export \(c(p, 300))"
             case .changePolicy(let w): return "change policy: \(c(w))"
@@ -171,6 +170,10 @@ public final class Broker: @unchecked Sendable {
             log(caller, action, "refused", "The caller's code signature couldn't be verified.")
             throw Refusal("Franger can't verify the program asking, so it won't approve anything for it.")
         }
+        if let problem = Self.validate(action) {
+            log(caller, action, "refused", problem)
+            throw Refusal(problem)
+        }
         // The executable named must be the file that's there now: its SHA-256 must match, and it must not be a link.
         if case .launch(_, _, let exe, let hash) = action {
             guard Self.fileSHA256(exe) == hash.lowercased() else {
@@ -226,6 +229,12 @@ public final class Broker: @unchecked Sendable {
             guard g.expires > now() else { grants[grantID] = nil; return .failure(Refusal("The approval expired.")) }
             guard g.caller == key else { return .failure(Refusal("This approval belongs to another program.")) }
             guard g.action.digest == action.digest else { return .failure(Refusal("This approval is for a different action.")) }
+            // The executable may have been replaced since approval: check it again now. (The launcher hashes the
+            // file again through the descriptor it runs from; see docs/m5/broker.md.)
+            if case .launch(_, _, let exe, let hash) = action, Self.fileSHA256(exe) != hash.lowercased() {
+                grants[grantID] = nil
+                return .failure(Refusal("The program changed since it was approved."))
+            }
             if g.scope == .once { grants[grantID] = nil }
             return .success(g)
         }
@@ -233,6 +242,40 @@ public final class Broker: @unchecked Sendable {
         case .success(let g): log(caller, action, "used", g.scope == .once ? "single use" : "session")
         case .failure(let r): log(caller, action, "refused", r.description); throw r
         }
+    }
+
+    /// Refuses (rather than shortens) anything that couldn't be shown in full and unambiguously: paths must be
+    /// absolute and canonical (equal to their realpath, so no links, ".", ".." or "//"), at most 1024 bytes;
+    /// secret and vault names must be plain identifiers; at most 200 secrets. Nil when fine.
+    public static func validate(_ a: Action) -> String? {
+        func canonical(_ p: String) -> Bool {
+            guard p.hasPrefix("/"), p.utf8.count <= 1024, !p.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7f || $0 == "\u{2028}" || $0 == "\u{2029}" }),
+                  let r = realpath(p, nil) else { return false }
+            defer { free(r) }
+            return String(cString: r) == p
+        }
+        func name(_ n: String) -> Bool {
+            guard let first = n.unicodeScalars.first, n.unicodeScalars.count <= 128, CharacterSet.letters.contains(first) || first == "_" else { return false }
+            let ok = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-")
+            return n.unicodeScalars.allSatisfy(ok.contains)
+        }
+        switch a {
+        case .launch(let p, let items, let e, let h):
+            guard canonical(p), canonical(e) else { return "Paths must be full, without links or \".\" parts." }
+            guard !items.isEmpty, Set(items).count <= 200, items.allSatisfy(name) else { return "Secret names must be plain names (letters, digits, _ . -), at most 200." }
+            guard h.count == 64, h.allSatisfy(\.isHexDigit) else { return "The program's hash is malformed." }
+        case .reveal(let p, let i):
+            guard canonical(p), name(i) else { return "The project path or secret name isn't acceptable." }
+        case .export(let p):
+            guard canonical(p) else { return "The project path isn't acceptable." }
+        case .changePolicy(let w):
+            guard w.count <= 200, !w.unicodeScalars.contains(where: { $0.value < 0x20 }) else { return "The policy description isn't acceptable." }
+        case .unlockVault(let n):
+            guard name(n) else { return "The vault name isn't acceptable." }
+        case .disableMonitoring:
+            break
+        }
+        return nil
     }
 
     /// SHA-256 of a regular file (not followed through a link), or nil.

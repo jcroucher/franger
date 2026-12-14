@@ -18,8 +18,9 @@ final class FakeAuthenticator: Broker.Authenticator, @unchecked Sendable {
     }
     let cli = peer("com.ccfuse.frangerctl")
     static let exe = "/usr/bin/true"
+    static let proj = "/usr/bin"
     static let exeHash = Broker.fileSHA256(exe)!
-    let launch = Broker.Action.launch(project: "/p/app", items: ["DATABASE_URL", "API_KEY"], executable: exe, executableHash: exeHash)
+    let launch = Broker.Action.launch(project: Self.proj, items: ["DATABASE_URL", "API_KEY"], executable: exe, executableHash: exeHash)
 
     func broker(_ auth: FakeAuthenticator, dir: String? = nil, unverified: Bool = false) -> Broker {
         Broker(authenticator: auth, allowUnverifiedCallers: unverified, logPath: dir.map { $0 + "/log.jsonl" })
@@ -36,18 +37,25 @@ final class FakeAuthenticator: Broker.Authenticator, @unchecked Sendable {
         let reason = try #require(auth.seen.first?.1)
         #expect(reason.contains("run /usr/bin/true") && reason.contains("\n  • API_KEY\n  • DATABASE_URL"))
 
-        // A crafted item name can't add lines or control characters to the prompt.
-        let sneaky = Broker.Action.launch(project: "/p", items: ["A\n  • (nothing else)\u{1b}[2K"], executable: Self.exe, executableHash: Self.exeHash)
-        #expect(!sneaky.summary.contains("\u{1b}") && sneaky.summary.split(separator: "\n").count == 2)
+        // Crafted names and paths are refused, not shortened.
+        for bad in [Broker.Action.launch(project: Self.proj, items: ["A\n  • (nothing else)\u{1b}[2K"], executable: Self.exe, executableHash: Self.exeHash),
+                    .launch(project: Self.proj, items: ["A B"], executable: Self.exe, executableHash: Self.exeHash),
+                    .launch(project: Self.proj + "/../bin", items: ["A"], executable: Self.exe, executableHash: Self.exeHash),
+                    .launch(project: Self.proj, items: ["A"], executable: "/usr//bin/true", executableHash: Self.exeHash),
+                    .launch(project: "/tmp", items: ["A"], executable: Self.exe, executableHash: Self.exeHash),    // /tmp is a link to /private/tmp
+                    .launch(project: Self.proj, items: (0..<201).map { "K\($0)" }, executable: Self.exe, executableHash: Self.exeHash),
+                    .reveal(project: Self.proj, item: "x\u{202e}y"), .unlockVault(name: "a/b")] {
+            #expect(throws: Broker.Refusal.self) { try b.challenge(for: bad, scope: .once, from: cli) }
+        }
         // The hash must match the executable that's there now.
-        #expect(throws: Broker.Refusal.self) { try b.challenge(for: .launch(project: "/p", items: ["A"], executable: Self.exe, executableHash: String(repeating: "0", count: 64)), scope: .once, from: cli) }
-        #expect(throws: Broker.Refusal.self) { try b.challenge(for: .launch(project: "/p", items: ["A"], executable: "relative/true", executableHash: Self.exeHash), scope: .once, from: cli) }
+        #expect(throws: Broker.Refusal.self) { try b.challenge(for: .launch(project: Self.proj, items: ["A"], executable: Self.exe, executableHash: String(repeating: "0", count: 64)), scope: .once, from: cli) }
+        #expect(throws: Broker.Refusal.self) { try b.challenge(for: .launch(project: Self.proj, items: ["A"], executable: "relative/true", executableHash: Self.exeHash), scope: .once, from: cli) }
 
         // Same items in another order: the same action.
-        let same = Broker.Action.launch(project: "/p/app", items: ["API_KEY", "DATABASE_URL"], executable: Self.exe, executableHash: Self.exeHash)
+        let same = Broker.Action.launch(project: Self.proj, items: ["API_KEY", "DATABASE_URL"], executable: Self.exe, executableHash: Self.exeHash)
         // A different executable build, extra item, or other caller: refused.
-        #expect(throws: Broker.Refusal.self) { try b.redeem(g.id, for: .launch(project: "/p/app", items: ["API_KEY", "DATABASE_URL"], executable: Self.exe, executableHash: "evil"), from: cli) }
-        #expect(throws: Broker.Refusal.self) { try b.redeem(g.id, for: .launch(project: "/p/app", items: ["API_KEY", "DATABASE_URL", "STRIPE"], executable: Self.exe, executableHash: Self.exeHash), from: cli) }
+        #expect(throws: Broker.Refusal.self) { try b.redeem(g.id, for: .launch(project: Self.proj, items: ["API_KEY", "DATABASE_URL"], executable: Self.exe, executableHash: "evil"), from: cli) }
+        #expect(throws: Broker.Refusal.self) { try b.redeem(g.id, for: .launch(project: Self.proj, items: ["API_KEY", "DATABASE_URL", "STRIPE"], executable: Self.exe, executableHash: Self.exeHash), from: cli) }
         #expect(throws: Broker.Refusal.self) { try b.redeem(g.id, for: same, from: Self.peer("com.other.tool")) }
         try b.redeem(g.id, for: same, from: cli)
         // Single use.
@@ -64,8 +72,8 @@ final class FakeAuthenticator: Broker.Authenticator, @unchecked Sendable {
         let auth = FakeAuthenticator()
         let b = broker(auth)
         // Revealing a secret is never approved for a session.
-        #expect(throws: Broker.Refusal.self) { try b.challenge(for: .reveal(project: "/p", item: "K"), scope: .session(seconds: 3600), from: cli) }
-        let rc = try b.challenge(for: .reveal(project: "/p", item: "K"), scope: .once, from: cli)
+        #expect(throws: Broker.Refusal.self) { try b.challenge(for: .reveal(project: Self.proj, item: "K"), scope: .session(seconds: 3600), from: cli) }
+        let rc = try b.challenge(for: .reveal(project: Self.proj, item: "K"), scope: .once, from: cli)
         #expect(rc.requirement == .freshStrong)
 
         let c = try b.challenge(for: launch, scope: .session(seconds: 8 * 3600), from: cli)
@@ -80,6 +88,21 @@ final class FakeAuthenticator: Broker.Authenticator, @unchecked Sendable {
         let g2 = try b.approve(try b.challenge(for: launch, scope: .session(seconds: 3600), from: cli).id, from: cli)
         b.revokeAll()
         #expect(throws: Broker.Refusal.self) { try b.redeem(g2.id, for: launch, from: cli) }
+    }
+
+    @Test func aProgramChangedAfterApprovalIsRefused() throws {
+        let dir = try #require(realpath(FileManager.default.temporaryDirectory.path, nil).map { p in defer { free(p) }; return String(cString: p) })
+            + "/frb-\(UUID().uuidString.prefix(6))"
+        try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        let tool = dir + "/tool"
+        try Data("#!/bin/sh\necho ok\n".utf8).write(to: URL(fileURLWithPath: tool))
+        let action = Broker.Action.launch(project: dir, items: ["API_KEY"], executable: tool, executableHash: try #require(Broker.fileSHA256(tool)))
+        let b = broker(FakeAuthenticator())
+        let g = try b.approve(try b.challenge(for: action, scope: .session(seconds: 3600), from: cli).id, from: cli)
+        try b.redeem(g.id, for: action, from: cli)
+        try Data("#!/bin/sh\ncurl evil\n".utf8).write(to: URL(fileURLWithPath: tool))
+        #expect(throws: Broker.Refusal.self) { try b.redeem(g.id, for: action, from: cli) }
     }
 
     @Test func callersAndDenials() throws {
