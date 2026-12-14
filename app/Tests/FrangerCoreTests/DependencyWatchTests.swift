@@ -35,6 +35,16 @@ import Testing
         #expect(r.hosts == ["registry.npmjs.org", "npm.acme.internal", "evil.example", "github.com", "example.com"])
         #expect(kinds(r) == ["@acme/core": .registry, "plain": .insecureHTTP, "fork": .git, "tar": .tarball])
 
+        // Addresses that a parser could read two ways are never taken for the default registry.
+        for tricky in ["https://evil.example?@registry.npmjs.org/x/-/x-1.tgz", "https://evil.example#@registry.npmjs.org/x/-/x-1.tgz",
+                       "https://registry.npmjs.org\\@evil.example/x/-/x-1.tgz", "https://user@registry.npmjs.org/x/-/x-1.tgz",
+                       "https://registry.npmjs.org:evil/x/-/x-1.tgz"] {
+            let src = try #require(LockfileSources.classify(tricky, package: "x"))
+            #expect(!LockfileSources.defaultRegistries.contains(src.host), "\(tricky) → \(src.host)")
+        }
+        #expect(LockfileSources.classify("https://evil.example?@registry.npmjs.org/x/-/x-1.tgz", package: "x")?.host == "evil.example")
+        #expect(LockfileSources.classify("git@github.com:o/r.git", package: "r")?.host == "github.com")
+
         // v1, nested
         try write(#"{"lockfileVersion":1,"dependencies":{"a":{"version":"1.0.0","resolved":"http://x.example/a.tgz","dependencies":{"b":{"version":"github:o/b#abc"}}}}}"#,
                   d + "/v1/package-lock.json")

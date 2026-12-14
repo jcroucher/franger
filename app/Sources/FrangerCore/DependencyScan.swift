@@ -629,7 +629,7 @@ extension DependencyScan {
                 evidence: changes.newHosts.prefix(5).joined(separator: ", ") + " appeared in \(l.relativePath) since the last check",
                 why: "A new registry or download host in a lockfile is how dependency-confusion attacks and tampered pull requests show up: "
                     + "a package name you use is served from somewhere else.",
-                recommendation: "If you didn't add this source, look at the lockfile's recent changes (`git log -p \(l.relativePath)`) and don't install until you know why it's there.",
+                recommendation: "If you didn't add this source, look at the lockfile's recent changes (`git log -p -- \(SSHInventory.shellQuoted(l.relativePath))`) and don't install until you know why it's there.",
                 path: l.path))
         }
         let direct = (byKind[.git] ?? []) + (byKind[.tarball] ?? [])

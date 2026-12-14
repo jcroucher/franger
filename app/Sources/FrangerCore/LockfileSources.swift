@@ -72,25 +72,46 @@ public enum LockfileSources {
         let location = raw.trimmingCharacters(in: CharacterSet(charactersIn: "\"' "))
         let pkg = DependencyScan.display(package, limit: 214)
         let lower = location.lowercased()
-        func host(_ s: String) -> String {
-            // git+ssh://git@github.com/x, git@github.com:x/y, https://host/…
-            var t = s
-            if let r = t.range(of: "://") { t = String(t[r.upperBound...]) }
-            if let at = t.firstIndex(of: "@"), at < (t.firstIndex(of: "/") ?? t.endIndex) { t = String(t[t.index(after: at)...]) }
-            let h = t.prefix { $0 != "/" && $0 != ":" && $0 != "?" && $0 != "#" }
-            return DependencyScan.display(h.lowercased(), limit: 100)
+        /// The host a client would actually connect to, or nil when the URL is ambiguous. The authority ends at the
+        /// first "/", "?", "#" or "\\" (as WHATWG parsers end it), so "https://evil?@registry.npmjs.org/" is evil,
+        /// not the registry. Userinfo, backslashes and anything but plain host characters make it ambiguous.
+        func host(_ s: String, allowUser: Bool = false) -> String? {
+            var t = Substring(s)
+            if let r = t.range(of: "://") { t = t[r.upperBound...] }
+            else if let colon = t.firstIndex(of: ":"), let at = t.firstIndex(of: "@"), at < colon {
+                // scp-style git: git@github.com:org/repo.git
+                t = t[t.index(after: at)..<colon]
+                return t.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "." || $0 == "-") }) && !t.isEmpty ? t.lowercased() : nil
+            }
+            var authority = t.prefix { $0 != "/" && $0 != "?" && $0 != "#" && $0 != "\\" }
+            if s.contains("\\") { return nil }
+            if let at = authority.lastIndex(of: "@") {
+                // git+ssh://git@host/… is normal for git, which is always reported anyway; never for a registry.
+                guard allowUser else { return nil }
+                authority = authority[authority.index(after: at)...]
+            }
+            var h = authority
+            if let colon = h.lastIndex(of: ":") {
+                guard h[h.index(after: colon)...].allSatisfy(\.isNumber) else { return nil }
+                h = h[..<colon]
+            }
+            guard !h.isEmpty, h.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "." || $0 == "-") }) else { return nil }
+            return h.lowercased()
         }
+        /// Shown as the host when it can't be read unambiguously: never matches a default registry.
+        let ambiguous = "unclear address"
         for local in ["file:", "link:", "workspace:", "portal:", "patch:"] where lower.hasPrefix(local) { return nil }
         if lower.hasPrefix("exec:") { return Source(kind: .exec, host: "", package: pkg) }
-        if lower.hasPrefix("http://") { return Source(kind: .insecureHTTP, host: host(location), package: pkg) }
+        if lower.hasPrefix("http://") { return Source(kind: .insecureHTTP, host: host(location) ?? ambiguous, package: pkg) }
         if lower.hasPrefix("git") || lower.hasPrefix("ssh://") || lower.hasPrefix("github:") || lower.hasPrefix("gitlab:") || lower.hasPrefix("bitbucket:")
             || (lower.split(separator: "#").first ?? "").hasSuffix(".git") || lower.contains("codeload.github.com") {
-            let h = lower.hasPrefix("github:") ? "github.com" : lower.hasPrefix("gitlab:") ? "gitlab.com" : lower.hasPrefix("bitbucket:") ? "bitbucket.org" : host(location)
+            let h = lower.hasPrefix("github:") ? "github.com" : lower.hasPrefix("gitlab:") ? "gitlab.com" : lower.hasPrefix("bitbucket:") ? "bitbucket.org" : host(location, allowUser: true) ?? ambiguous
             return Source(kind: .git, host: h, package: pkg)
         }
         if lower.hasPrefix("https://") {
-            let h = host(location)
-            // Registry tarballs live under /-/ (npm) or /gems/ (RubyGems); a GEM section's remote is a registry.
+            // An ambiguous address is always reported, as a direct download from an unclear place.
+            guard let h = host(location) else { return Source(kind: .tarball, host: ambiguous, package: pkg) }
+            // Registry tarballs live under /-/ (npm); a GEM section's remote is a registry.
             let isRegistry = location.contains("/-/") || defaultRegistries.contains(h) || package.isEmpty
             return Source(kind: isRegistry ? .registry : .tarball, host: h, package: pkg)
         }
