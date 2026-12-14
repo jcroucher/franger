@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Ad-hoc (development) builds only: frangerctl's bundled libraries are ad-hoc signed separately, so library
+     validation must be off for them to load. The hardened runtime stays on, so DYLD_* variables are still ignored.
+     The Developer ID build signs everything with one team and leaves library validation on (no entitlement). -->
+<plist version="1.0">
+<dict>
+  <key>com.apple.security.cs.disable-library-validation</key><true/>
+</dict>
+</plist>

@@ -116,11 +116,15 @@ if [[ -f $MACOS/frangerctl ]]; then
     cp $DEPS/src/openssl-$(ver openssl)/LICENSE.txt $LIC/openssl-LICENSE.txt
     v_fido=$(ver libfido2); v_cbor=$(ver libcbor); v_ssl=$(ver openssl)
   else
+    if [[ -n ${FRANGER_REQUIRE_SOURCE_LIBS:-} ]]; then
+      print -u2 "vendor: this build is meant to ship, but the YubiKey libraries haven't been built from source (scripts/build-deps.sh)"
+      exit 1
+    fi
     print "vendor: no source build of the YubiKey libraries; using Homebrew's (development only; run scripts/build-deps.sh for a release)"
     for f in libfido2 libcbor openssl@4; do
       [[ -d /opt/homebrew/opt/$f ]] || { print -u2 "vendor: $f isn't installed (brew install libfido2)"; exit 1; }
     done
-    origin="Homebrew build, relinked into the app"
+    origin="Homebrew build, relinked into the app (development build: not for release)"
     install -m 644 "$(realpath /opt/homebrew/opt/libfido2/lib/libfido2.1.dylib)" $FW/libfido2.1.dylib
     install -m 644 "$(realpath /opt/homebrew/opt/libcbor/lib/libcbor.0.15.dylib)" $FW/libcbor.0.15.dylib
     install -m 644 "$(realpath /opt/homebrew/opt/openssl@4/lib/libcrypto.4.dylib)" $FW/libcrypto.4.dylib

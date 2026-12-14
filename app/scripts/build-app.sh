@@ -1,6 +1,8 @@
 #!/bin/zsh
 # Builds Franger.app from the SwiftPM package (no Xcode project needed).
-#   scripts/build-app.sh [debug|release] [--developer-mode]   → app/build/Franger.app
+#   scripts/build-app.sh [debug|release] [--developer-mode] [--ship]   → app/build/Franger.app
+# --ship: a build meant for others: the YubiKey libraries must come from pinned sources (scripts/build-deps.sh),
+# never Homebrew.
 # Ad-hoc signed for local use. Developer ID signing + notarisation come with M5.
 #
 # --developer-mode signs franger-es (the native Endpoint Security client) with the entitlement claim, for Macs with
@@ -14,6 +16,7 @@ for a in "$@"; do
   case $a in
     debug|release) CONFIG=$a ;;
     --developer-mode) DEVELOPER_MODE=1 ;;
+    --ship) export FRANGER_REQUIRE_SOURCE_LIBS=1 ;;
     *) print -u2 "unknown option $a"; exit 2 ;;
   esac
 done
@@ -61,9 +64,11 @@ PLIST
 # Third-party components (Gitleaks, libfido2 and its libraries), so the user has nothing to install.
 scripts/vendor.sh $APP
 
-# No hardened runtime on the ad-hoc frangerctl: library validation would refuse its bundled libraries, which are
-# ad-hoc signed separately. The Developer ID build (M5) signs everything with one team and turns it back on.
-codesign --force --sign - --timestamp=none $APP/Contents/MacOS/frangerctl
+# frangerctl decrypts secrets, so it runs with the hardened runtime: DYLD_INSERT_LIBRARIES and similar are ignored.
+# Ad-hoc builds need library validation off for their separately signed libraries (see the entitlements file);
+# the Developer ID build signs everything with one team and leaves it on.
+codesign --force --sign - --options runtime --timestamp=none \
+  --entitlements Resources/frangerctl-developer.entitlements $APP/Contents/MacOS/frangerctl
 if (( DEVELOPER_MODE )); then
   if csrutil status 2>/dev/null | grep -q "status: enabled"; then
     print -u2 "note: SIP is on here, so macOS will kill this franger-es at launch. Run the app on a Mac (or VM) with SIP off."

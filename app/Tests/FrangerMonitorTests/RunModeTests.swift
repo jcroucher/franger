@@ -104,4 +104,32 @@ import Testing
         #expect(NativeClientInstall.installCommand(from: "/Users/me/x/franger-es")
                 == "sudo /usr/bin/install -o root -g wheel -m 755 /Users/me/x/franger-es \(NativeClientInstall.path)")
     }
+
+    @Test func installPinsTheCodeHashSeenWhenShown() throws {
+        // A tiny single-architecture program, built and ad-hoc signed in a temp folder, stands in for franger-es.
+        // Nothing is installed: the script is only syntax-checked, and its codesign check is run as the user.
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("frri-\(UUID().uuidString.prefix(6))").path
+        try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        func run(_ exe: String, _ args: [String], stdin: String? = nil) throws -> Int32 {
+            let p = Process(); p.executableURL = URL(fileURLWithPath: exe); p.arguments = args
+            p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
+            let pipe = Pipe(); if stdin != nil { p.standardInput = pipe }
+            try p.run()
+            if let stdin { pipe.fileHandleForWriting.write(Data(stdin.utf8)); try pipe.fileHandleForWriting.close() }
+            p.waitUntilExit(); return p.terminationStatus
+        }
+        let bin = dir + "/franger-es", other = dir + "/other"
+        for (out, code) in [(bin, 0), (other, 1)] {
+            #expect(try run("/usr/bin/cc", ["-x", "c", "-o", out, "-"], stdin: "int main(void){return \(code);}") == 0)
+            #expect(try run("/usr/bin/codesign", ["-s", "-", "-f", out]) == 0)
+        }
+        let hash = try #require(NativeClientInstall.codeHash(bin))
+        let script = try #require(NativeClientInstall.installScript(from: bin))
+        #expect(script.contains(hash) && script.contains("/usr/bin/codesign -v -R=") && script.hasSuffix("/bin/mv -f \"$t\" \(NativeClientInstall.path)"))
+        #expect(NativeClientInstall.installCommand(from: bin).hasPrefix("sudo /bin/sh -c '"))
+        #expect(try run("/bin/sh", ["-n", "-c", script]) == 0)                                   // valid shell
+        #expect(try run("/usr/bin/codesign", ["-v", "-R=" + NativeClientInstall.pinnedRequirement(hash), bin]) == 0)
+        #expect(try run("/usr/bin/codesign", ["-v", "-R=" + NativeClientInstall.pinnedRequirement(hash), other]) != 0)
+    }
 }

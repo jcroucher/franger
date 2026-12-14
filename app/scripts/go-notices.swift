@@ -92,6 +92,9 @@ func h1(zip: String) -> String? {
     guard s == 0 else { return nil }
     let names = String(decoding: list, as: UTF8.self).split(separator: "\n").map(String.init).filter { !$0.hasSuffix("/") }.sorted()
     guard names.allSatisfy({ !$0.hasPrefix("/") && !$0.split(separator: "/").contains("..") }) else { return nil }
+    // Module zips never contain links: refuse any (before unpacking an archive that isn't verified yet).
+    let (_, long) = run("/usr/bin/unzip", ["-Z", zip])
+    guard !String(decoding: long, as: UTF8.self).split(separator: "\n").contains(where: { $0.hasPrefix("l") }) else { return nil }
     let dir = cache + "/.unpack-" + UUID().uuidString
     defer { try? FileManager.default.removeItem(atPath: dir) }
     guard run("/usr/bin/unzip", ["-qq", "-o", zip, "-d", dir]).0 == 0 else { return nil }

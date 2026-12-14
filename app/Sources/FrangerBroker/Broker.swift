@@ -57,11 +57,12 @@ public final class Broker: @unchecked Sendable {
             case .launch(let p, let items, let e, let h, let a, let w, let env):
                 let secrets = Array(Set(items)).sorted()
                 let others = Array(Set(env)).sorted()
-                return "run \(c(e)) (SHA-256 \(c(h, 16))…)"
-                    + (a.isEmpty ? " with no arguments" : " with \(a.count) argument\(a.count == 1 ? "" : "s"): " + a.map { "\"" + c($0) + "\"" }.joined(separator: " "))
-                    + "\nin folder \(c(w)), for project \(c(p))\nwith these \(secrets.count) secret\(secrets.count == 1 ? "" : "s"):\n"
+                // Most security-relevant first: which secrets and settings, to which program; arguments last.
+                return "give \(secrets.count) secret\(secrets.count == 1 ? "" : "s") of project \(c(p)):\n"
                     + secrets.map { "  • " + c($0) }.joined(separator: "\n")
-                    + (others.isEmpty ? "" : "\nand these settings passed through: " + others.map { c($0) }.joined(separator: ", "))
+                    + (others.isEmpty ? "" : "\nand pass through: " + others.map { c($0) }.joined(separator: ", "))
+                    + "\nto \(c(e)) (SHA-256 \(c(h, 16))…), run in \(c(w))"
+                    + (a.isEmpty ? ", with no arguments" : ",\nwith \(a.count) argument\(a.count == 1 ? "" : "s"): " + a.map { "\"" + c($0) + "\"" }.joined(separator: " "))
             case .reveal(let p, let i): return "reveal \(c(i, 80)) of \(c(p, 300))"
             case .export(let p): return "export \(c(p, 300))"
             case .changePolicy(let w): return "change policy: \(c(w))"
@@ -228,7 +229,7 @@ public final class Broker: @unchecked Sendable {
         case .once: "Once."
         case .session(let s): "For this session, up to \(s / 3600 > 0 ? "\(s / 3600) hour\(s / 3600 == 1 ? "" : "s")" : "\(s / 60) minutes")."
         }
-        let reason = "Franger: \(c.action.summary)\n\(scopeText)\nAsked by: \(caller.displayName)."
+        let reason = "Franger: \(scopeText) \(c.action.summary)\nAsked by: \(caller.displayName)."
         guard authenticator.authenticate(c, reason: reason) else {
             log(caller, c.action, "denied", "")
             throw Refusal("Not approved.")
@@ -303,7 +304,9 @@ public final class Broker: @unchecked Sendable {
         switch a {
         case .launch(let p, let items, let e, let h, let a, let w, let env):
             guard canonical(p), canonical(e), canonical(w) else { return "Paths must be full, without links or \".\" parts." }
-            guard a.count <= 64, a.allSatisfy({ $0.utf8.count <= 1024 && plain($0) }) else { return "The program's arguments can't be shown plainly (at most 64, each plain text)." }
+            guard a.count <= 64, a.reduce(0, { $0 + $1.utf8.count }) <= 2048, a.allSatisfy(plain) else {
+                return "The program's arguments can't be shown plainly (at most 64, 2 KB in all, plain text)."
+            }
             guard env.count <= 64, env.allSatisfy(name) else { return "Passed-through setting names must be plain names." }
             guard !items.isEmpty, Set(items).count <= 200, items.allSatisfy(name) else { return "Secret names must be plain names (letters, digits, _ . -), at most 200." }
             guard h.count == 64, h.allSatisfy(\.isHexDigit) else { return "The program's hash is malformed." }
@@ -318,6 +321,8 @@ public final class Broker: @unchecked Sendable {
         case .disableMonitoring:
             break
         }
+        // The whole request must fit an approval dialog.
+        guard a.summary.count <= 4096 else { return "The request is too long to show in full." }
         return nil
     }
 

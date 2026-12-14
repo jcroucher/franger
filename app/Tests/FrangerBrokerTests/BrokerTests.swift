@@ -36,7 +36,7 @@ final class FakeAuthenticator: Broker.Authenticator, @unchecked Sendable {
         #expect(c.requirement == .existingFactor && c.caller == "ABCDE12345:com.ccfuse.frangerctl")
         let g = try b.approve(c.id, from: cli)
         let reason = try #require(auth.seen.first?.1)
-        #expect(reason.contains("run /usr/bin/true") && reason.contains("with these 2 secrets:\n  • API_KEY\n  • DATABASE_URL") && reason.contains("Once."))
+        #expect(reason.hasPrefix("Franger: Once. give 2 secrets of project /usr/bin:\n  • API_KEY\n  • DATABASE_URL\nto /usr/bin/true"))
 
         // Crafted names and paths are refused, not shortened.
         for bad in [Broker.Action.launch(project: Self.proj, items: ["A\n  • (nothing else)\u{1b}[2K"], executable: Self.exe, executableHash: Self.exeHash),
@@ -49,7 +49,8 @@ final class FakeAuthenticator: Broker.Authenticator, @unchecked Sendable {
                     .launch(project: Self.proj, items: ["A"], executable: Self.exe, executableHash: Self.exeHash, arguments: ["ok\u{200b}"]),
                     .launch(project: Self.proj, items: ["A"], executable: Self.exe, executableHash: Self.exeHash, arguments: ["a\u{00a0}b"]),
                     .launch(project: Self.proj, items: ["A"], executable: Self.exe, executableHash: Self.exeHash, environmentNames: ["NODE OPTIONS"]),
-                    .changePolicy(what: "x\u{2066}y")] {
+                    .changePolicy(what: "x\u{2066}y"),
+                    .launch(project: Self.proj, items: ["A"], executable: Self.exe, executableHash: Self.exeHash, arguments: Array(repeating: String(repeating: "a", count: 300), count: 8))] {
             #expect(throws: Broker.Refusal.self) { try b.challenge(for: bad, scope: .once, from: cli) }
         }
         // The hash must match the executable that's there now.
