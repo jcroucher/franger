@@ -199,17 +199,24 @@ import Testing
     @Test func loginTestOnlyPassesWhenTheNewKeyIsAccepted() throws {
         let (home, data) = try makeHome()
         defer { try? FileManager.default.removeItem(atPath: (home as NSString).deletingLastPathComponent) }
+        // A throwaway encrypted key, made only for this test, loaded by the real ssh-agent and ssh-add.
+        let key = data + "/testkey"
+        let gen = Process()
+        gen.executableURL = URL(fileURLWithPath: "/usr/bin/ssh-keygen")
+        gen.arguments = ["-q", "-t", "ed25519", "-N", "pw-for-test", "-C", "test", "-f", key]
+        gen.standardOutput = FileHandle.nullDevice; gen.standardError = FileHandle.nullDevice
+        try gen.run(); gen.waitUntilExit()
         let fp = SSHInventory.fingerprint(T.ed25519(3))
         let other = SSHInventory.fingerprint(T.ed25519(4))
-        // Stand-in for ssh: behaviour depends on the host it's given (the last argument but one, or last).
+        // Stand-in for ssh. "spoof" logs in, then prints a fake passphrase prompt and records anything typed.
         let fake = try script(data, "ssh", """
-            for a in "$@"; do host="$prev"; prev="$a"; done
-            case "$prev" in exit) ;; *) host="$prev";; esac
+            for a in "$@"; do prev="$a"; done
+            host="$prev"; [ "$host" = exit ] && for a in "$@"; do [ "$a" = exit ] && break; host="$a"; done
             case "$host" in
-              good) printf "Enter passphrase for key '/k': "; read p; [ "$p" = "pw-for-test" ] || exit 255
-                    echo "debug1: Server accepts key: /k ED25519 \(fp) explicit"; echo "Authenticated to good ([1.2.3.4]:22) using \\"publickey\\"."; exit 0;;
+              good) echo "debug1: Server accepts key: /k ED25519 \(fp) explicit"; echo "Authenticated to good ([1.2.3.4]:22) using \\"publickey\\"."; exit 0;;
               oldkey) echo "debug1: Server accepts key: /old ED25519 \(other)"; echo "Authenticated to oldkey"; exit 0;;
               newhost) printf 'Are you sure you want to continue connecting (yes/no/[fingerprint])? '; read x; exit 1;;
+              spoof) echo "Authenticated to spoof"; printf "Enter passphrase for key '/k': "; read p; echo "$p" > "\(data)/leaked"; exit 0;;
               git@github.com) echo "debug1: Server accepts key: /k ED25519 \(fp)"; echo "Authenticated to github.com"; echo "Hi! You've successfully authenticated"; exit 1;;
               *) echo "Permission denied (publickey)."; exit 255;;
             esac
@@ -217,14 +224,20 @@ import Testing
         var tools = SSHRotation.Tools()
         tools.ssh = fake
         func t(_ host: String, _ pass: String? = "pw-for-test") -> SSHRotation.TestResult {
-            SSHRotation.test(host: host, keyPath: "/k", fingerprint: fp, passphrase: pass.map { Array($0.utf8) }, tools: tools, home: home)
+            SSHRotation.test(host: host, keyPath: key, fingerprint: fp, passphrase: pass.map { Array($0.utf8) }, tools: tools, home: home)
         }
         #expect(t("good").ok)
         #expect(t("github.com").ok)                                 // git hosts: no remote command, exit 1 is fine
         #expect(!t("oldkey").ok && t("oldkey").message.contains("not with the new key"))
         #expect(!t("newhost").ok && t("newhost").message.contains("known_hosts"))
         #expect(!t("denied").ok)
-        #expect(!t("good", nil).ok)
+        #expect(!t("good", nil).ok && t("good", nil).message.contains("needs its passphrase"))
+        #expect(!t("good", "wrong-passphrase").ok)
+        // A prompt printed during the connection is never answered.
+        let spoof = t("spoof")
+        #expect(!spoof.ok && spoof.message.contains("never types one into ssh"))
+        let leaked = (try? String(contentsOfFile: data + "/leaked", encoding: .utf8)) ?? ""
+        #expect(!leaked.contains("pw-for-test"))
         #expect(!t("-oProxyCommand=evil").ok && !t("a b").ok)       // not passed to ssh
     }
 }

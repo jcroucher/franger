@@ -211,25 +211,54 @@ public enum SSHRotation {
         }
         let git = hostKind(host)
         let target = [.github, .gitlab, .bitbucket].contains(git) && !host.contains("@") ? "git@" + host : host
-        var args = ["-v", "-T", "-i", keyPath, "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-o", "BatchMode=no",
+        // The passphrase never goes near ssh or the server: the key is loaded into a private, throwaway agent by
+        // ssh-add (which talks only to that agent), and ssh uses the agent. Any passphrase prompt during the
+        // connection (a server banner or a hostile server can print one) aborts the test; nothing is typed into ssh.
+        let fm = FileManager.default
+        let dir = (realPath(NSTemporaryDirectory()) ?? "/private/tmp") + "/franger-test-\(UUID().uuidString.prefix(8))"
+        guard (try? fm.createDirectory(atPath: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])) != nil else {
+            return .init(ok: false, message: "Couldn't prepare the test.")
+        }
+        let socket = dir + "/agent"
+        let agent = Process()
+        agent.executableURL = URL(fileURLWithPath: tools.sshAgent)
+        agent.arguments = ["-D", "-a", socket]
+        agent.environment = SSHRemediation.minimalEnvironment(home: home)
+        agent.standardOutput = FileHandle.nullDevice; agent.standardError = FileHandle.nullDevice
+        defer {
+            if agent.isRunning { agent.terminate(); agent.waitUntilExit() }
+            unlink(socket); rmdir(dir)
+        }
+        guard (try? agent.run()) != nil else { return .init(ok: false, message: "Couldn't start a private SSH agent for the test.") }
+        for _ in 0..<50 where !fm.fileExists(atPath: socket) { usleep(20_000) }
+        var env = SSHRemediation.minimalEnvironment(home: home)
+        env["SSH_AUTH_SOCK"] = socket
+        var typed = false
+        let add = PTYProcess.run(tools.sshAdd, ["--", keyPath], environment: env, timeout: 30) { out in
+            if out.contains("Bad passphrase") { return .abort("Wrong passphrase.") }
+            if out.contains("Enter passphrase for") {
+                guard let passphrase, !typed else { return .abort(passphrase == nil ? "The new key needs its passphrase." : "Wrong passphrase.") }
+                typed = true
+                return .send(passphrase + [10])
+            }
+            return .wait
+        }
+        if let why = add.abortReason { return .init(ok: false, message: why) }
+        guard add.exitStatus == 0 else { return .init(ok: false, message: "Couldn't load the new key for the test.") }
+
+        var args = ["-v", "-T", "-n", "-i", keyPath, "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=" + socket, "-o", "BatchMode=no",
                     "-o", "PreferredAuthentications=publickey", "-o", "PasswordAuthentication=no", "-o", "KbdInteractiveAuthentication=no",
                     "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=15", "-o", "ControlMaster=no", "-o", "ControlPath=none",
-                    "-o", "ForwardAgent=no", "--", target]
+                    "-o", "ForwardAgent=no", "-o", "AddKeysToAgent=no", "--", target]
         if git == .server { args.append("exit") }
-        var env = SSHRemediation.minimalEnvironment(home: home)
         env["USER"] = NSUserName()
-        var accepted = false, authenticated = false, sent = false
+        var accepted = false, authenticated = false
         let result = PTYProcess.run(tools.ssh, args, environment: env, timeout: 40) { out in
             if out.contains("Server accepts key:") && out.contains(fingerprint) { accepted = true }
             if out.contains("Authenticated to") { authenticated = true }
             if out.contains("continue connecting (yes/no") { return .abort("This host isn't in known_hosts yet. Connect to it once yourself and check its key, then test again.") }
             if out.contains("password:") || out.contains("Password:") { return .abort("The server asked for a password, so the key wasn't accepted.") }
-            if out.contains("Enter passphrase for key") {
-                guard out.hasSuffix(": ") || out.hasSuffix(":") else { return .wait }
-                guard let passphrase, !sent else { return .abort(passphrase == nil ? "The new key needs its passphrase." : "Wrong passphrase.") }
-                sent = true
-                return .send(passphrase + [10])
-            }
+            if out.lowercased().contains("passphrase") { return .abort("Something asked for a passphrase during the connection. Franger never types one into ssh, so the test stopped.") }
             if out.contains("Confirm user presence") || out.contains("touch your authenticator") { return .wait }
             // Keep only recent output for matching (debug output is long).
             return out.count > 16 << 10 ? .send([]) : .wait
@@ -240,8 +269,16 @@ public enum SSHRotation {
         return .init(ok: false, message: authenticated ? "Logged in, but not with the new key." : "The server didn't accept the new key. Has it been added there?")
     }
 
+    static func realPath(_ p: String) -> String? {
+        guard let r = Darwin.realpath(p, nil) else { return nil }
+        defer { free(r) }
+        return String(cString: r).hasSuffix("/") ? String(String(cString: r).dropLast()) : String(cString: r)
+    }
+
     public struct Tools: Sendable {
         public var ssh = "/usr/bin/ssh"
+        public var sshAgent = "/usr/bin/ssh-agent"
+        public var sshAdd = "/usr/bin/ssh-add"
         public init() {}
     }
 
