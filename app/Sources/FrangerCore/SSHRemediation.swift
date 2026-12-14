@@ -372,8 +372,16 @@ public enum SSHRemediation {
         guard readChecked(path, snapshot: plan.snapshot).map({ var d = $0; defer { wipe(&d) }; return true }) == true else {
             return failed("The key file changed since Franger looked at it. Nothing was done; scan again.")
         }
+        // ssh-add sends the decrypted key to this socket, so it must be the user's own agent, in a folder nobody else
+        // can change (so it can't be swapped after the check), and it must answer. Otherwise: refuse.
+        guard let socket = trustedSocket(socket) else {
+            return failed("\(agentName)'s socket isn't in a folder only you control, so Franger won't send a key to it.")
+        }
+        guard case .success(let ids) = SSHInventory.listIdentities(socket: socket) else {
+            return failed("\(agentName) didn't answer, so Franger won't send a key to it.")
+        }
         var checks: [String] = []
-        if case .success(let ids) = SSHInventory.listIdentities(socket: socket), ids.contains(where: { $0.blob == blob }) {
+        if ids.contains(where: { $0.blob == blob }) {
             if case .failure(let e) = SSHInventory.removeIdentity(socket: socket, blob: blob) { return failed("\(agentName): \(e.description)") }
             checks.append("Removed from \(agentName).")
         }
@@ -403,6 +411,17 @@ public enum SSHRemediation {
         checks.append("\(agentName) lists the key again.")
         checks.append("Time limit requested: \(lifetime / 60) minutes. The agent doesn't report it, so Franger can't confirm it.")
         return Outcome(status: .verified, message: "Loaded with a time limit.", checks: checks, followUps: [])
+    }
+
+    /// The socket's real path, if it is a socket owned by this user whose folder is also this user's and not
+    /// writable by anyone else. Nil otherwise.
+    static func trustedSocket(_ path: String) -> String? {
+        let real = SSHInventory.realPath(path)
+        var st = stat(), dir = stat()
+        guard lstat(real, &st) == 0, st.st_mode & S_IFMT == S_IFSOCK, st.st_uid == getuid(),
+              lstat((real as NSString).deletingLastPathComponent, &dir) == 0, dir.st_mode & S_IFMT == S_IFDIR,
+              dir.st_uid == getuid(), dir.st_mode & 0o022 == 0 else { return nil }
+        return real
     }
 
     // MARK: Settings

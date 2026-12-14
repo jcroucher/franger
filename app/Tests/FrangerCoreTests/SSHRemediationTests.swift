@@ -262,6 +262,12 @@ import Testing
 
         var reload = try #require(try plans(e, rule: "ssh.agent-constraints-unknown", agent: agent.socket).first { $0.needsLifetime })
         #expect(reload.needsPassphrase)
+        // A socket in a folder others can write to could be swapped after the check: refused, key stays loaded.
+        chmod(e.data, 0o777)
+        let unsafe = run(e, reload, passphrase: Self.pass, lifetime: 900, agent: agent.socket)
+        #expect(unsafe.status == .failed && unsafe.message.contains("won't send a key"))
+        #expect(scan(e, agent: agent.socket).keys.first?.isLoaded == true)
+        chmod(e.data, 0o755)
         var out = run(e, reload, passphrase: Array("not the passphrase".utf8), lifetime: 900, agent: agent.socket)
         #expect(out.status == .partial && out.message.contains("Wrong passphrase") && out.message.contains("no longer loaded"))
         #expect(scan(e, agent: agent.socket).keys.first?.isLoaded == false)
