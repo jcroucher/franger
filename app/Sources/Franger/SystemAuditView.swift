@@ -218,8 +218,17 @@ struct VulnerabilityDataBar: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
+        @Bindable var model = model
+        VStack(alignment: .leading, spacing: 4) {
+            bar
+            Toggle("Refresh the data daily (sends only ecosystem names); lockfile changes are re-checked automatically", isOn: $model.dailyVulnerabilityData)
+                .toggleStyle(.checkbox).font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private var bar: some View {
         let needed = section.findings.contains { $0.rule == "deps.no-data" || $0.rule == "deps.stale-data" }
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
+        return HStack(alignment: .firstTextBaseline, spacing: 10) {
             Image(systemName: "arrow.down.circle").foregroundStyle(.secondary)
             Text(model.vulnerabilityDataStatus
                  ?? "Checks run offline. Downloading the data sends only ecosystem names (such as npm) to osv.dev's public storage, never your packages.")

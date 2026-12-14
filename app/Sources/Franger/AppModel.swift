@@ -80,6 +80,11 @@ final class AppModel {
     }
 
     @ObservationIgnored private var sshLive: SSHLiveRefresh?
+    @ObservationIgnored private var depsLive: DependencyLiveRefresh?
+    /// Off by default: the only network use of the dependency check.
+    var dailyVulnerabilityData: Bool = UserDefaults.standard.bool(forKey: DependencyLiveRefresh.dailyKey) {
+        didSet { UserDefaults.standard.set(dailyVulnerabilityData, forKey: DependencyLiveRefresh.dailyKey) }
+    }
     /// Franger's own SSH agent (off until the user turns it on).
     let agentHost = AgentHost()
 
@@ -106,6 +111,8 @@ final class AppModel {
             self.heldKeys = await Task.detached { KeyStore.heldEntries() }.value
             self.isScanning = false
             if self.sshLive == nil { self.sshLive = SSHLiveRefresh(model: self); self.sshLive?.start() }
+            if self.depsLive == nil { self.depsLive = DependencyLiveRefresh(model: self) }
+            self.depsLive?.watch(r.roots)
         }
     }
 
@@ -133,8 +140,9 @@ final class AppModel {
     var isUpdatingVulnerabilityData = false
     var vulnerabilityDataStatus: String?
 
-    /// Downloads OSV's databases for the ecosystems the projects use, then scans again. Never runs on its own.
-    func updateVulnerabilityData() {
+    /// Downloads OSV's databases for the ecosystems the projects use, then checks again. Runs when the user asks,
+    /// or daily if they turned that on.
+    func updateVulnerabilityData(thenFullScan: Bool = true) {
         guard !isUpdatingVulnerabilityData else { return }
         isUpdatingVulnerabilityData = true
         vulnerabilityDataStatus = "Downloading vulnerability data…"
@@ -149,7 +157,7 @@ final class AppModel {
                 ? "Vulnerability data is up to date for " + outcomes.keys.sorted().joined(separator: ", ") + "."
                 : "Couldn't download data for " + failed.joined(separator: ", ") + ". Check the connection and try again."
             isUpdatingVulnerabilityData = false
-            scan()
+            if thenFullScan { scan() } else { recheckDependencies() }
         }
     }
 

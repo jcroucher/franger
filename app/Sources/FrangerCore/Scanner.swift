@@ -40,8 +40,7 @@ public enum Scanner {
         }
         // Offline: uses the vulnerability data already downloaded, and never downloads it here.
         r.dependencyScanner = DependencyScan.locate()
-        let deps = DependencyScan.scan(projects: r.projects.map(\.path), tool: r.dependencyScanner)
-        r.auditSections.append(DependencyScan.section(from: deps, toolAvailable: r.dependencyScanner != nil))
+        r.auditSections.append(DependencyInventory.check(projects: r.projects.map(\.path), tool: r.dependencyScanner).1)
         let firewallOn: Bool? = r.auditChecks.first { $0.key == "firewall" }.map { $0.status == .pass }
         r.findings = (SystemAudit.findings(from: r.auditChecks)
             + Network.findings(from: r.listeners, firewallOn: firewallOn)

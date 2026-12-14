@@ -34,8 +34,7 @@ func runDepsCommand(_ args: [String]) -> Int32 {
         print("")
     }
     let tool = DependencyScan.locate()
-    let r = DependencyScan.scan(projects: projects, tool: tool, database: database)
-    let section = DependencyScan.section(from: r, toolAvailable: tool != nil)
+    let (r, section) = DependencyInventory.check(projects: projects, tool: tool, database: database)
     print("Dependencies: \(section.summary)" + (tool.map { " (OSV-Scanner \($0.version))" } ?? ""))
     for e in section.entries {
         print("  [\(e.tag)] \(e.title) — \(e.detail)")

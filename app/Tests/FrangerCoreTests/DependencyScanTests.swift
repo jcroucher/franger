@@ -168,6 +168,8 @@ struct DependencyScanTests {
         #expect(Set(r.issues.map(\.name)) == ["franger-evil-gem", "franger-test-gem"])
         #expect(r.issues.first { $0.name == "franger-evil-gem" }?.malicious == true)
         #expect(r.issues.first { $0.name == "franger-test-gem" }?.advisories.first?.fixed == ["2.0.0"])
+        // Every package is listed for the inventory, clean ones included.
+        #expect(r.packages[project + "/Gemfile.lock"]?.map(\.name) == ["franger-evil-gem", "franger-test-gem", "rails-safe"])
     }
 }
 

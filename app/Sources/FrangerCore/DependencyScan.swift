@@ -43,8 +43,19 @@ public enum DependencyScan {
         public var malicious: Bool { advisories.contains(where: \.malicious) }
     }
 
+    /// One resolved package in a lockfile.
+    public struct Package: Sendable, Hashable, Codable, Comparable {
+        public let name: String
+        public let version: String
+        public init(name: String, version: String) { self.name = name; self.version = version }
+        public var key: String { name + "@" + version }
+        public static func < (a: Package, b: Package) -> Bool { (a.name, a.version) < (b.name, b.version) }
+    }
+
     public struct Result: Sendable {
         public var lockfiles: [Lockfile] = []
+        /// Every package of each checked lockfile (lockfile path → packages), for the inventory and change tracking.
+        public var packages: [String: [Package]] = [:]
         public var checked: Set<String> = []                // lockfile paths
         public var unchecked: [String: String] = [:]        // lockfile path → reason
         public var issues: [Issue] = []
@@ -70,6 +81,7 @@ public enum DependencyScan {
         "Package.resolved": "SwiftURL",
     ]
     public static let ecosystems = Set(lockfileNames.values).sorted()
+    public static func isLockfile(_ path: String) -> Bool { ecosystem(forFileName: (path as NSString).lastPathComponent) != nil }
 
     static func ecosystem(forFileName name: String) -> String? {
         if let e = lockfileNames[name] { return e }
@@ -86,6 +98,7 @@ public enum DependencyScan {
     static let timeout: TimeInterval = 600
     static let maxOutput = 64 << 20
     static let maxIssuesPerLockfile = 300
+    static let maxPackagesPerLockfile = 20_000
 
     // MARK: - Finding lockfiles
 
@@ -186,18 +199,19 @@ public enum DependencyScan {
         }
         defer { ws.remove() }
         let args = ["-p", profile(tool: tool.path, workspace: ws.base), tool.path, "scan", "source", "--offline",
-                    "--format", "json", "--config", ws.config, "--no-call-analysis", "all", "--verbosity", "error"]
+                    "--format", "json", "--config", ws.config, "--no-call-analysis", "all", "--verbosity", "error", "--all-packages"]
             + runnable.flatMap { ["-L", $0.path] }
         let env = ["PATH": "/usr/bin:/bin", "HOME": ws.home, "TMPDIR": ws.tmp, "LANG": "C", "LC_ALL": "C",
                    "OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY": database.directory]
         let r = Subprocess.run("/usr/bin/sandbox-exec", args, timeout: timeout, maxOutput: maxOutput, environment: env,
                                currentDirectory: ws.cwd)
-        switch interpret(r, lockfiles: runnable) {
+        switch interpretReport(r, lockfiles: runnable) {
         case .failure(let reason):
             result.failure = reason.message
             for l in runnable { result.unchecked[l.path] = reason.message }
-        case .success(let issues):
-            result.issues = issues
+        case .success(let parsed):
+            result.issues = parsed.issues
+            result.packages = parsed.packages
             result.checked = Set(runnable.map(\.path))
         }
         return result
@@ -222,8 +236,14 @@ public enum DependencyScan {
 
     struct ParseError: Error { let message: String }
 
-    /// Fails closed: anything unexpected makes the whole run "not checked", never "clean".
+    struct Parsed { var issues: [Issue] = []; var packages: [String: [Package]] = [:] }
+
     static func interpret(_ r: CommandResult, lockfiles: [Lockfile]) -> Swift.Result<[Issue], ParseError> {
+        interpretReport(r, lockfiles: lockfiles).map(\.issues)
+    }
+
+    /// Fails closed: anything unexpected makes the whole run "not checked", never "clean".
+    static func interpretReport(_ r: CommandResult, lockfiles: [Lockfile]) -> Swift.Result<Parsed, ParseError> {
         if r.timedOut { return .failure(ParseError(message: "The dependency check took longer than \(Int(timeout / 60)) minutes and was stopped")) }
         if r.truncated { return .failure(ParseError(message: "OSV-Scanner produced more output than Franger accepts")) }
         // 0: nothing found, 1: vulnerabilities found. Anything else is an error.
@@ -233,9 +253,9 @@ public enum DependencyScan {
         if r.stderr.contains("could not load db") || r.stderr.contains("Error during extraction") {
             return .failure(ParseError(message: "OSV-Scanner couldn't read its vulnerability data or a lockfile"))
         }
-        return parse(r.stdout, lockfiles: lockfiles).flatMap { issues in
-            if (r.status == 1) != !issues.isEmpty { return .failure(ParseError(message: "OSV-Scanner's exit status did not match its report")) }
-            return .success(issues)
+        return parse(r.stdout, lockfiles: lockfiles).flatMap { parsed in
+            if (r.status == 1) != !parsed.issues.isEmpty { return .failure(ParseError(message: "OSV-Scanner's exit status did not match its report")) }
+            return .success(parsed)
         }
     }
 
@@ -259,18 +279,23 @@ public enum DependencyScan {
         let results: [Item]
     }
 
-    static func parse(_ text: String, lockfiles: [Lockfile]) -> Swift.Result<[Issue], ParseError> {
+    static func parse(_ text: String, lockfiles: [Lockfile]) -> Swift.Result<Parsed, ParseError> {
         guard let report = try? JSONDecoder().decode(Report.self, from: Data(text.utf8)) else {
             return .failure(ParseError(message: "OSV-Scanner's report could not be read"))
         }
         let byPath = Dictionary(lockfiles.map { ($0.path, $0) }, uniquingKeysWith: { a, _ in a })
         var issues: [Issue] = []
+        var packages: [String: [Package]] = [:]
         for item in report.results {
             guard let lockfile = byPath[item.source.path] else {
                 return .failure(ParseError(message: "OSV-Scanner reported a file Franger didn't ask about, so its report was discarded"))
             }
             var count = 0
+            var all = Set<Package>()
             for entry in item.packages ?? [] {
+                if all.count < maxPackagesPerLockfile {
+                    all.insert(Package(name: display(entry.package.name, limit: 214), version: display(entry.package.version ?? "", limit: 64)))
+                }
                 let vulns = entry.vulnerabilities ?? []
                 guard !vulns.isEmpty, count < maxIssuesPerLockfile else { continue }
                 count += 1
@@ -289,8 +314,9 @@ public enum DependencyScan {
                                     version: display(entry.package.version ?? "", limit: 64),
                                     advisories: advisories.sorted { ($0.malicious ? 0 : 1, $0.id) < ($1.malicious ? 0 : 1, $1.id) }))
             }
+            packages[lockfile.path, default: []] += all.sorted()
         }
-        return .success(issues)
+        return .success(Parsed(issues: issues, packages: packages))
     }
 
     /// Advisory IDs look like GHSA-xxxx-xxxx-xxxx, CVE-2024-1234, MAL-2026-998, PYSEC-2021-1.
@@ -478,7 +504,8 @@ public struct OSVDatabase: Sendable {
 extension DependencyScan {
     static let staleAfter: TimeInterval = 7 * 86400
 
-    public static func section(from r: Result, toolAvailable: Bool) -> AuditSection {
+    public static func section(from r: Result, toolAvailable: Bool, sources: [String: LockfileSources.Report] = [:],
+                               inventory: DependencyInventory.Record? = nil, now: Date = Date()) -> AuditSection {
         var findings: [Finding] = []
         var entries: [AuditEntry] = []
         var unchecked: Set<String> = []
@@ -501,9 +528,25 @@ extension DependencyScan {
                 if vulnerable > 0 { flags.append(CredentialInventory.plural(vulnerable, "package") + " with known vulnerabilities") }
                 detail = CredentialInventory.plural(issues.count, "package") + " with known problems"
             }
+            if let c = inventory?.changes[l.path], !c.firstCheck, !c.isEmpty {
+                var parts: [String] = []
+                if !c.added.isEmpty { parts.append("\(c.added.count) added") }
+                if !c.updated.isEmpty { parts.append("\(c.updated.count) updated") }
+                if !c.removed.isEmpty { parts.append("\(c.removed.count) removed") }
+                if !c.newHosts.isEmpty { parts.append("new source " + c.newHosts.prefix(3).joined(separator: ", ")) }
+                flags.append("Since the last check: " + parts.joined(separator: ", "))
+            }
+            if let src = sources[l.path] {
+                let registries = src.hosts.subtracting(LockfileSources.defaultRegistries)
+                if !registries.isEmpty { flags.append("Downloads from " + registries.sorted().prefix(4).joined(separator: ", ")) }
+                findings += sourceFindings(l, src, changes: inventory?.changes[l.path])
+            }
             entries.append(AuditEntry(id: "deps:" + l.path, title: where_, detail: detail, tag: l.ecosystem, flags: flags))
         }
-        findings += r.issues.map(finding(for:)).sorted { ($0.severity, $1.title) > ($1.severity, $0.title) }
+        findings += r.issues.map { i in
+            finding(for: i, firstSeen: inventory?.firstSeen(i.lockfile.path, Package(name: i.name, version: i.version)), now: now)
+        }
+        findings.sort { ($0.severity, $1.title) > ($1.severity, $0.title) }
 
         let unavailable = !toolAvailable && !r.lockfiles.isEmpty
         if unavailable {
@@ -556,17 +599,71 @@ extension DependencyScan {
                             findings: findings, coverage: coverage, uncheckedRules: unchecked)
     }
 
-    static func finding(for issue: Issue) -> Finding {
+    /// Packages that don't come from a default registry over HTTPS, one finding per lockfile and kind.
+    static func sourceFindings(_ l: Lockfile, _ src: LockfileSources.Report, changes: DependencyInventory.Changes?) -> [Finding] {
+        let project = (l.project as NSString).lastPathComponent
+        let asset = (l.path as NSString).abbreviatingWithTildeInPath
+        func names(_ list: [LockfileSources.Source]) -> String {
+            let shown = list.prefix(5).map { $0.package.isEmpty ? "the gem source" : $0.package }
+            return shown.joined(separator: ", ") + (list.count > 5 ? " and \(list.count - 5) more" : "")
+        }
+        var out: [Finding] = []
+        let byKind = Dictionary(grouping: src.unusual, by: \.kind)
+        if let list = byKind[.insecureHTTP] {
+            out.append(Finding(rule: "deps.source-insecure", title: "Packages download over plain HTTP in \(project)", severity: .high,
+                confidence: .confirmed, category: .dependencies, asset: asset,
+                evidence: "\(names(list)) from " + Set(list.map(\.host)).sorted().prefix(3).joined(separator: ", ") + " (http://) in \(l.relativePath)",
+                why: "Without HTTPS, anyone on the network path (public Wi-Fi, a compromised router or proxy) can swap the package for malware while it downloads.",
+                recommendation: "Change the registry or URL to https:// and regenerate the lockfile. Check who changed it, if you didn't.", path: l.path))
+        }
+        if let list = byKind[.exec] {
+            out.append(Finding(rule: "deps.source-exec", title: "A package is built by running a script in \(project)", severity: .high,
+                confidence: .confirmed, category: .dependencies, asset: asset,
+                evidence: "\(names(list)) use Yarn's exec: protocol in \(l.relativePath)",
+                why: "exec: runs a script on your Mac to produce the package, at install time, with your access to keys and tokens.",
+                recommendation: "Read the script it runs before installing. Prefer a registry version.", path: l.path))
+        }
+        if let changes, !changes.firstCheck, !changes.newHosts.isEmpty {
+            out.append(Finding(rule: "deps.source-new-host", title: "\(project) now downloads packages from a new place", severity: .medium,
+                confidence: .confirmed, category: .dependencies, asset: asset,
+                evidence: changes.newHosts.prefix(5).joined(separator: ", ") + " appeared in \(l.relativePath) since the last check",
+                why: "A new registry or download host in a lockfile is how dependency-confusion attacks and tampered pull requests show up: "
+                    + "a package name you use is served from somewhere else.",
+                recommendation: "If you didn't add this source, look at the lockfile's recent changes (`git log -p \(l.relativePath)`) and don't install until you know why it's there.",
+                path: l.path))
+        }
+        let direct = (byKind[.git] ?? []) + (byKind[.tarball] ?? [])
+        if !direct.isEmpty {
+            out.append(Finding(rule: "deps.source-direct", title: "Packages installed straight from git or a URL in \(project)", severity: .low,
+                confidence: .confirmed, category: .dependencies, asset: asset,
+                evidence: "\(names(direct)) from " + Set(direct.map(\.host)).sorted().prefix(3).joined(separator: ", ") + " in \(l.relativePath)",
+                why: "These skip the registry, so malware reports and vulnerability databases don't cover them, and whoever controls that repository controls the code you install.",
+                recommendation: "Prefer published registry versions. If you need the git version, pin it to a commit you've reviewed.",
+                limitations: "Monorepo and fork setups use these on purpose.", path: l.path))
+        }
+        return out
+    }
+
+    static func finding(for issue: Issue, firstSeen: Date? = nil, now: Date = Date()) -> Finding {
         let l = issue.lockfile
         let project = (l.project as NSString).lastPathComponent
         let ids = issue.advisories.map(\.id)
         let shown = ids.prefix(5).joined(separator: ", ") + (ids.count > 5 ? " and \(ids.count - 5) more" : "")
         // Shown under the title, and part of the finding's ID: the lockfile and the package (one name per lockfile).
         let asset = (l.path as NSString).abbreviatingWithTildeInPath + " · " + issue.name
+        // How long it has been there: one added an hour ago probably never ran; one that's been there for weeks likely has.
+        var since = ""
+        var longHeld = false
+        if let firstSeen, now.timeIntervalSince(firstSeen) > 86400 {
+            let f = DateFormatter(); f.dateStyle = .medium; f.timeStyle = .none
+            since = ". Franger first saw it in this lockfile on " + f.string(from: firstSeen)
+            longHeld = true
+        }
         if issue.malicious {
-            return Finding(rule: "deps.malicious", title: "Malicious package in \(project): \(issue.name)", severity: .critical,
+            return Finding(rule: "deps.malicious", title: (longHeld ? "Malicious package you've had for a while" : "Malicious package") + " in \(project): \(issue.name)",
+                severity: .critical,
                 confidence: .confirmed, category: .dependencies, asset: asset,
-                evidence: "\(issue.name) \(issue.version) (\(l.ecosystem)) in \(l.relativePath): \(shown)",
+                evidence: "\(issue.name) \(issue.version) (\(l.ecosystem)) in \(l.relativePath): \(shown)" + since,
                 why: "OSV lists this package as malware. If it was ever installed, its install script may already have run and read "
                     + "credentials (SSH keys, cloud and npm tokens, browser data, the Keychain).",
                 recommendation: "Don't install the project's dependencies again. Remove the package from the manifest and lockfile and delete "
@@ -582,7 +679,7 @@ extension DependencyScan {
         let top = issue.advisories.first { !$0.summary.isEmpty }?.summary
         return Finding(rule: "deps.vulnerable", title: "Vulnerable \(issue.name) in \(project)", severity: severity,
             confidence: .confirmed, category: .dependencies, asset: asset,
-            evidence: "\(issue.name) \(issue.version) (\(l.ecosystem)) in \(l.relativePath): \(shown)"
+            evidence: "\(issue.name) \(issue.version) (\(l.ecosystem)) in \(l.relativePath): \(shown)" + since
                 + (score.map { String(format: ", highest CVSS %.1f", $0) } ?? "") + (top.map { ". \($0)" } ?? ""),
             why: "The installed version has publicly known vulnerabilities. Whether they matter depends on how the project uses the package.",
             recommendation: (fixed.isEmpty ? "Update to a version without these advisories" : "Update to a fixed version (fixed in " + fixed.joined(separator: ", ") + ")")

@@ -247,6 +247,28 @@ The user can approve other tools "Always" or "Just this time".
 
 The timeline is kept, redacted, for export.
 
+### 5.7 Supply chain and project checks *(M4.6, started)*
+
+Full plan: `docs/supply-chain/plan.md`. The rule for all of it: the core stays deterministic and offline. Scanners are bundled, sandboxed sidecars without network access. "Hold up" verdicts come from rules; optional AI may explain or rank them, never decide.
+
+- **Built (Dec 2026):**
+  - **Dependency inventory:** every package of every checked lockfile, with when Franger first saw it, from OSV-Scanner `--all-packages`. A malicious report against a package you've had for a while says so.
+  - **What changed since the last check:** packages added, updated and removed, for each lockfile.
+  - **Source checks:** read from npm, Yarn (v1 and Berry), pnpm and Bundler lockfiles. They flag:
+    - plain-HTTP downloads (high);
+    - Yarn `exec:` (high);
+    - a download host that's new since the last check (medium: the dependency-confusion and tampered-PR sign);
+    - git and URL installs (low).
+  - **Lockfile watcher:** the app re-checks dependencies when a lockfile changes.
+  - **Optional daily refresh** of the OSV data (off by default; sends ecosystem names only).
+- **Next:**
+  - Opening a repo safely: flag auto-run tasks, git hooks, `.envrc`, devcontainers, install scripts and agent instruction files before anything runs.
+  - Canary credentials.
+  - zizmor for GitHub Actions; Gitleaks over git history; Opengrep with rules Franger ships.
+  - Package heuristics, publish-age and provenance checks.
+  - An optional, separate AI helper ("Assist") that can't change a verdict.
+  - Credential-holder features: a short-lived credentials coach, shell-history secrets, a git config audit, network and admin settings.
+
 ## 6. Approval and policy engine
 
 Extra authentication, including a physical YubiKey, is part of how keys are released, not a UI confirmation a CLI could skip.
@@ -403,6 +425,7 @@ Explain each macOS permission at the moment it's needed.
 | M4 — monitoring | eslogger provider, asset rules, correlation, baseline, Live Monitor | Simulated access detected with provenance; resource limits met | Done; live run passed (`docs/m4`) |
 | M4.5 — infostealer defence, no entitlement | Credential inventory, safe installs, stealer rules as alerts, incident mode, the M4.5 audit areas (§5.4) | A simulated npm stealer finds nothing in a safe install; each behaviour is alerted; incident mode lists the right actions | Built (Dec 2026). Login items wait for M5 (root) |
 | SSH — credential security (`docs/ssh/plan.md`) | Phases 1–6: inventory, guided fixes, monitoring and rotation, signing agent, hardware keys, remote approval | MVP: an unencrypted key is found, fixed with a passphrase through a safe prompt, verified, and its agent state shown, with no terminal | Phases 1–5 built, phase 6 prototyped (Dec 2026) |
+| M4.6 — supply chain and project checks | Dependency inventory and change tracking, lockfile sources, live re-checks; then repo-open checks, canaries, Actions, history and code checks (§5.7) | A tampered lockfile (new host, HTTP, exec:, malicious package) is flagged on change; a hostile repo is flagged before it runs code | Started (Dec 2026): inventory, sources, watcher and daily refresh built |
 | M5 — release hardening | Developer ID signing and notarisation, broker and session agent, libraries built from source, licence notices, updates, security review | Signed, notarised release; independent review of privileged boundaries | Started (Dec 2026). Built:<br>• verified licence notices and an SBOM;<br>• libraries from pinned sources;<br>• update checks;<br>• the broker core;<br>• a first security review with fixes (`docs/m5/security-review.md`).<br>Waiting on certificates: Developer ID signing, notarisation, the broker's XPC service, the update installer. Waiting on an outside reviewer: the independent review. |
 | M6 — native Endpoint Security | Native client in all three modes' terms (§7.1): notifications first, then AUTH; system-extension packaging; stealer rules become blocking | Stable native monitoring in full and developer mode; tested blocking and safe failure; reduced mode unchanged | Started: notification client, `franger-es`, mode detection and UI built. Developer mode to be verified in a SIP-off VM; full mode needs the entitlement |
 | M7 — protected files | Vaults, file and folder modes, gatekeeper, protected-items list, Finder action | Real apps run unchanged on protected data; unapproved access denied and reported; lock, restore and crash recovery tested | After M6 |
