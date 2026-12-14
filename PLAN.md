@@ -353,6 +353,7 @@ Bundling GPL or AGPL code would impose its terms on Franger, so every licence is
 **Release pipeline (M5):**
 
 - Pin source commits, toolchains and dependencies; build the libraries from pinned sources rather than Homebrew.
+  - **Built (Dec 2026):** `scripts/build-deps.sh` builds OpenSSL 4.1.1 (libcrypto only, `no-legacy`), libcbor 0.15.1 and libfido2 1.17.0. Each tarball is pinned by SHA-256; the pins were cross-checked against Homebrew's formulae, and OpenSSL's against its published `.sha256` on every build. It builds for macOS 15 with pkg-config limited to its own prefix, and fails if anything links to Homebrew. `vendor.sh` bundles these builds when present and falls back to Homebrew only for development. `components.json` says which.
 - Review upstream diffs before upgrading.
 - Build on isolated machines with no production secrets.
 - Generate an SBOM, licence notices (including Gitleaks' own Go dependencies), a vulnerability report and build provenance; pursue reproducible builds.

@@ -7,8 +7,9 @@
 #   in this file. It's downloaded at BUILD time only (cached in app/.vendor); the app never downloads anything.
 # - OSV-Scanner: the official release binary for this architecture, SHA-256 pinned the same way, plus its licence
 #   from the same tag (also pinned). Its vulnerability databases are data, downloaded later only when the user asks.
-# - libfido2 (+ libcbor, OpenSSL's libcrypto), for YubiKeys: copied from Homebrew's build and relinked to load from
-#   the app's Frameworks folder. A release build (M5) compiles these from pinned sources instead.
+# - libfido2 (+ libcbor, OpenSSL's libcrypto), for YubiKeys: built from pinned sources by scripts/build-deps.sh when
+#   that has run (releases), else copied from Homebrew (development); either way relinked to load from the app's
+#   Frameworks folder.
 #
 # - Licence notices for the Go modules inside Gitleaks and OSV-Scanner (scripts/go-notices.swift: each module is
 #   downloaded from the Go proxy at build time and checked against the checksum recorded in the binary).
@@ -102,31 +103,47 @@ cp $SECP/Sources/libsecp256k1/COPYING $LIC/libsecp256k1-COPYING.txt
 cp $SECP/Sources/P256K/swift-crypto/LICENSE.txt $LIC/swift-crypto-LICENSE.txt
 
 # --- libfido2 and its dependencies ----------------------------------------------------------------------------
+# From pinned sources (scripts/build-deps.sh) when built; otherwise Homebrew's builds, for development only.
+DEPS=$PWD/.vendor/deps/$(uname -m)
 if [[ -f $MACOS/frangerctl ]]; then
-  for f in libfido2 libcbor openssl@4; do
-    [[ -d /opt/homebrew/opt/$f ]] || { print -u2 "vendor: $f isn't installed (brew install libfido2)"; exit 1; }
-  done
-  ver() { basename "$(realpath /opt/homebrew/opt/$1)" }
-  libs=(/opt/homebrew/opt/libfido2/lib/libfido2.1.dylib /opt/homebrew/opt/libcbor/lib/libcbor.0.15.dylib
-        /opt/homebrew/opt/openssl@4/lib/libcrypto.4.dylib)
-  for l in $libs; do install -m 644 "$(realpath $l)" $FW/${l:t}; done
-  # Each library and frangerctl load the copies through @rpath instead of /opt/homebrew.
-  for l in $libs; do
-    install_name_tool -id @rpath/${l:t} $FW/${l:t} 2>/dev/null
-    for target in $FW/*.dylib $MACOS/frangerctl; do
-      install_name_tool -change $l @rpath/${l:t} $target 2>/dev/null
+  names=(libfido2.1.dylib libcbor.0.15.dylib libcrypto.4.dylib)
+  if [[ -f $DEPS/versions.txt ]]; then
+    origin="built from pinned source (scripts/build-deps.sh)"
+    for n in $names; do install -m 644 "$(realpath $DEPS/prefix/lib/$n)" $FW/$n; done
+    ver() { awk -v n=$1 '$1 == n {print $2}' $DEPS/versions.txt }
+    cp $DEPS/src/libfido2-$(ver libfido2)/LICENSE $LIC/libfido2-LICENSE.txt
+    cp $DEPS/src/libcbor-$(ver libcbor)/LICENSE.md $LIC/libcbor-LICENSE.txt
+    cp $DEPS/src/openssl-$(ver openssl)/LICENSE.txt $LIC/openssl-LICENSE.txt
+    v_fido=$(ver libfido2); v_cbor=$(ver libcbor); v_ssl=$(ver openssl)
+  else
+    print "vendor: no source build of the YubiKey libraries; using Homebrew's (development only; run scripts/build-deps.sh for a release)"
+    for f in libfido2 libcbor openssl@4; do
+      [[ -d /opt/homebrew/opt/$f ]] || { print -u2 "vendor: $f isn't installed (brew install libfido2)"; exit 1; }
+    done
+    origin="Homebrew build, relinked into the app"
+    install -m 644 "$(realpath /opt/homebrew/opt/libfido2/lib/libfido2.1.dylib)" $FW/libfido2.1.dylib
+    install -m 644 "$(realpath /opt/homebrew/opt/libcbor/lib/libcbor.0.15.dylib)" $FW/libcbor.0.15.dylib
+    install -m 644 "$(realpath /opt/homebrew/opt/openssl@4/lib/libcrypto.4.dylib)" $FW/libcrypto.4.dylib
+    cp "$(realpath /opt/homebrew/opt/libfido2)/LICENSE" $LIC/libfido2-LICENSE.txt
+    cp "$(realpath /opt/homebrew/opt/libcbor)/LICENSE.md" $LIC/libcbor-LICENSE.txt
+    cp "$(realpath /opt/homebrew/opt/openssl@4)/LICENSE.txt" $LIC/openssl-LICENSE.txt
+    v_fido=$(basename "$(realpath /opt/homebrew/opt/libfido2)"); v_cbor=$(basename "$(realpath /opt/homebrew/opt/libcbor)")
+    v_ssl=$(basename "$(realpath /opt/homebrew/opt/openssl@4)")
+  fi
+  # Each library and frangerctl load the copies through @rpath, whatever path they were linked against.
+  for n in $names; do install_name_tool -id @rpath/$n $FW/$n 2>/dev/null; done
+  for target in $FW/*.dylib $MACOS/frangerctl; do
+    for dep in $(otool -L $target | tail -n +2 | awk '{print $1}'); do
+      (( ${names[(Ie)${dep:t}]} )) && [[ $dep != @rpath/* ]] && install_name_tool -change $dep @rpath/${dep:t} $target 2>/dev/null
     done
   done
   install_name_tool -add_rpath @executable_path/../Frameworks $MACOS/frangerctl 2>/dev/null || true
-  if otool -L $MACOS/frangerctl $FW/*.dylib | grep -q /opt/homebrew; then
-    print -u2 "vendor: something still links to /opt/homebrew"; exit 1
+  if otool -L $MACOS/frangerctl $FW/*.dylib | grep -qE "/opt/homebrew|\.vendor/deps"; then
+    print -u2 "vendor: something still links outside the app"; exit 1
   fi
-  cp "$(realpath /opt/homebrew/opt/libfido2)/LICENSE" $LIC/libfido2-LICENSE.txt
-  cp "$(realpath /opt/homebrew/opt/libcbor)/LICENSE.md" $LIC/libcbor-LICENSE.txt
-  cp "$(realpath /opt/homebrew/opt/openssl@4)/LICENSE.txt" $LIC/openssl-LICENSE.txt
-  entry "libfido2 (Yubico)" "$(ver libfido2)" "Homebrew build, relinked into the app" BSD-2-Clause $FW/libfido2.1.dylib
-  entry libcbor "$(ver libcbor)" "Homebrew build, relinked into the app" MIT $FW/libcbor.0.15.dylib
-  entry "OpenSSL libcrypto" "$(ver openssl@4)" "Homebrew build, relinked into the app" Apache-2.0 $FW/libcrypto.4.dylib
+  entry "libfido2 (Yubico)" "$v_fido" "$origin" BSD-2-Clause $FW/libfido2.1.dylib
+  entry libcbor "$v_cbor" "$origin" MIT $FW/libcbor.0.15.dylib
+  entry "OpenSSL libcrypto" "$v_ssl" "$origin" Apache-2.0 $FW/libcrypto.4.dylib
 fi
 
 print "[${(j:,:)entries}]" > $APP/Contents/Resources/components.json
