@@ -37,9 +37,12 @@ let package = Package(
         // Franger's own SSH agent (docs/ssh/plan.md phase 4): protocol, policy, approvals, signing log. Kept apart
         // from scanning and monitoring; key providers plug in (Secure Enclave in phase 5).
         .target(name: "FrangerAgent", dependencies: ["FrangerCore"], linkerSettings: [.linkedLibrary("bsm")]),
+        // Session broker core (PLAN §6, M5): challenges bound to the exact action and caller, scoped grants, evidence.
+        .target(name: "FrangerBroker", dependencies: ["FrangerAgent", "FrangerCore"]),
         // Secrets: Dotenvx-format encryption, key custody (recipients), migration and the scoped launcher.
         .target(name: "FrangerSecrets", dependencies: [.product(name: "P256K", package: "swift-secp256k1")]),
         .testTarget(name: "FrangerCoreTests", dependencies: ["FrangerCore"]),
+        .testTarget(name: "FrangerBrokerTests", dependencies: ["FrangerBroker", "FrangerAgent", "FrangerCore"]),
         .testTarget(name: "FrangerAgentTests", dependencies: ["FrangerAgent", "FrangerCore"]),
         .testTarget(name: "FrangerMonitorTests", dependencies: ["FrangerMonitor"]),
         .testTarget(name: "FrangerSecretsTests", dependencies: ["FrangerSecrets"], resources: [.copy("dotenvx-vectors.json")]),

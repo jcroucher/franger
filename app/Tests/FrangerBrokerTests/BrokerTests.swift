@@ -1,0 +1,100 @@
+import Foundation
+import Testing
+@testable import FrangerAgent
+@testable import FrangerBroker
+
+final class FakeAuthenticator: Broker.Authenticator, @unchecked Sendable {
+    var answer = true
+    var seen: [(Broker.Challenge, String)] = []
+    func authenticate(_ c: Broker.Challenge, reason: String) -> Bool { seen.append((c, reason)); return answer }
+}
+
+@Suite struct BrokerTests {
+    static func peer(_ id: String?, team: String? = "ABCDE12345", verified: Bool = true, cdhash: String? = "aa11") -> PeerIdentity {
+        var p = PeerIdentity(pid: 10, uid: getuid(), path: "/Applications/Franger.app/Contents/MacOS/frangerctl", signingID: id, teamID: team,
+                             isPlatform: false, verified: verified, ancestry: [])
+        p.cdhash = cdhash
+        return p
+    }
+    let cli = peer("com.ccfuse.frangerctl")
+    let launch = Broker.Action.launch(project: "/p/app", items: ["DATABASE_URL", "API_KEY"], executable: "/usr/local/bin/node", executableHash: "abc123")
+
+    func broker(_ auth: FakeAuthenticator, dir: String? = nil, unverified: Bool = false) -> Broker {
+        Broker(authenticator: auth, allowUnverifiedCallers: unverified, logPath: dir.map { $0 + "/log.jsonl" })
+    }
+
+    @Test func singleUseGrantForExactlyTheApprovedAction() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("frb-\(UUID().uuidString.prefix(6))").path
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        let auth = FakeAuthenticator()
+        let b = broker(auth, dir: dir)
+        let c = try b.challenge(for: launch, scope: .once, from: cli)
+        #expect(c.requirement == .existingFactor && c.caller == "ABCDE12345:com.ccfuse.frangerctl")
+        let g = try b.approve(c.id, from: cli)
+        #expect(auth.seen.first?.1.contains("launch node [abc123] with API_KEY, DATABASE_URL of /p/app") == true)
+
+        // Same items in another order: the same action.
+        let same = Broker.Action.launch(project: "/p/app", items: ["API_KEY", "DATABASE_URL"], executable: "/usr/local/bin/node", executableHash: "abc123")
+        // A different executable build, extra item, or other caller: refused.
+        #expect(throws: Broker.Refusal.self) { try b.redeem(g.id, for: .launch(project: "/p/app", items: ["API_KEY", "DATABASE_URL"], executable: "/usr/local/bin/node", executableHash: "evil"), from: cli) }
+        #expect(throws: Broker.Refusal.self) { try b.redeem(g.id, for: .launch(project: "/p/app", items: ["API_KEY", "DATABASE_URL", "STRIPE"], executable: "/usr/local/bin/node", executableHash: "abc123"), from: cli) }
+        #expect(throws: Broker.Refusal.self) { try b.redeem(g.id, for: same, from: Self.peer("com.other.tool")) }
+        try b.redeem(g.id, for: same, from: cli)
+        // Single use.
+        #expect(throws: Broker.Refusal.self) { try b.redeem(g.id, for: same, from: cli) }
+        // Challenges are single-use too.
+        #expect(throws: Broker.Refusal.self) { try b.approve(c.id, from: cli) }
+
+        let log = try String(contentsOfFile: dir + "/log.jsonl", encoding: .utf8)
+        #expect(log.contains("\"event\":\"approved\"") && log.contains("\"event\":\"used\"") && log.contains("\"event\":\"refused\""))
+        #expect(!log.contains("postgres://"))   // names only (no values ever reach the broker)
+    }
+
+    @Test func sessionsScopesAndRevocation() throws {
+        let auth = FakeAuthenticator()
+        let b = broker(auth)
+        // Revealing a secret is never approved for a session.
+        #expect(throws: Broker.Refusal.self) { try b.challenge(for: .reveal(project: "/p", item: "K"), scope: .session(seconds: 3600), from: cli) }
+        let rc = try b.challenge(for: .reveal(project: "/p", item: "K"), scope: .once, from: cli)
+        #expect(rc.requirement == .freshStrong)
+
+        let c = try b.challenge(for: launch, scope: .session(seconds: 8 * 3600), from: cli)
+        let g = try b.approve(c.id, from: cli)
+        try b.redeem(g.id, for: launch, from: cli)
+        try b.redeem(g.id, for: launch, from: cli)
+        // Expiry.
+        b.now = { Date().addingTimeInterval(9 * 3600) }
+        #expect(throws: Broker.Refusal.self) { try b.redeem(g.id, for: launch, from: cli) }
+        b.now = Date.init
+        // Revocation (lock, sleep).
+        let g2 = try b.approve(try b.challenge(for: launch, scope: .session(seconds: 3600), from: cli).id, from: cli)
+        b.revokeAll()
+        #expect(throws: Broker.Refusal.self) { try b.redeem(g2.id, for: launch, from: cli) }
+    }
+
+    @Test func callersAndDenials() throws {
+        let auth = FakeAuthenticator()
+        let b = broker(auth)
+        // Unverified callers get nothing in a release build…
+        #expect(throws: Broker.Refusal.self) { try b.challenge(for: launch, scope: .once, from: Self.peer("com.ccfuse.frangerctl", verified: false)) }
+        // …and in a developer build are bound to their exact code hash.
+        let dev = broker(auth, unverified: true)
+        let adhoc = Self.peer(nil, team: nil, verified: false, cdhash: "deadbeef")
+        let c = try dev.challenge(for: launch, scope: .once, from: adhoc)
+        #expect(c.caller == "cdhash:deadbeef")
+        #expect(throws: Broker.Refusal.self) { try dev.approve(c.id, from: Self.peer(nil, team: nil, verified: false, cdhash: "other")) }
+        // Another program can't answer someone else's challenge; a denied or expired challenge gives nothing.
+        let c2 = try b.challenge(for: launch, scope: .once, from: cli)
+        #expect(throws: Broker.Refusal.self) { try b.approve(c2.id, from: Self.peer("com.other.tool")) }
+        auth.answer = false
+        #expect(throws: Broker.Refusal.self) { try b.approve(try b.challenge(for: launch, scope: .once, from: cli).id, from: cli) }
+        auth.answer = true
+        let c3 = try b.challenge(for: launch, scope: .once, from: cli)
+        b.now = { Date().addingTimeInterval(120) }
+        #expect(throws: Broker.Refusal.self) { try b.approve(c3.id, from: cli) }
+        b.now = Date.init
+        // The challenge bytes bind action, caller and scope.
+        let x = try b.challenge(for: launch, scope: .once, from: cli), y = try b.challenge(for: launch, scope: .session(seconds: 60), from: cli)
+        #expect(x.bytes != y.bytes && x.nonce != y.nonce)
+    }
+}

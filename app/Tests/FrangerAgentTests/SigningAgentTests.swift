@@ -226,7 +226,7 @@ final class ScriptedApprover: Approver, @unchecked Sendable {
         #expect(last.purpose == "file signature (file)" && last.decision == "approved" && last.client.contains("ssh-keygen"))
         // The real peer, from the kernel's audit token: Apple's own ssh-keygen, verified against "anchor apple".
         let peer = try #require(rig.approver.asked.last?.client)
-        #expect(peer.verified && peer.isPlatform && peer.clientKey == "apple:com.apple.ssh-keygen" && peer.path == "/usr/bin/ssh-keygen")
+        #expect(peer.verified && peer.isPlatform && peer.clientKey == "apple:com.apple.ssh-keygen" && peer.path == "/usr/bin/ssh-keygen" && (peer.cdhash?.count ?? 0) == 40)
 
         // Denied: ssh-keygen fails, nothing signed.
         rig.approver.answer = false

@@ -17,6 +17,8 @@ public struct PeerIdentity: Sendable, Hashable {
     public let isPlatform: Bool
     public let verified: Bool
     public let ancestry: [String]  // parent process names, nearest first
+    /// The code directory hash of the exact binary (when signed at all, ad hoc included). Binds to one build.
+    public var cdhash: String? = nil
 
     /// Who signed it and what it is, for policies and approval windows: "apple:<id>" or "<TEAM>:<id>". Nil unless verified.
     public var clientKey: String? {
@@ -52,7 +54,7 @@ public struct PeerIdentity: Sendable, Hashable {
         var buf = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
         if proc_pidpath(pid, &buf, UInt32(buf.count)) > 0 { path = String(cString: buf) }
 
-        var signingID: String?, teamID: String?, platform = false, verified = false
+        var signingID: String?, teamID: String?, platform = false, verified = false, cdhash: String?
         var tokenCopy = token
         let tokenData = Data(bytes: &tokenCopy, count: MemoryLayout<audit_token_t>.size)
         var code: SecCode?
@@ -72,12 +74,15 @@ public struct PeerIdentity: Sendable, Hashable {
                     signingID = dict[kSecCodeInfoIdentifier as String] as? String
                     teamID = dict[kSecCodeInfoTeamIdentifier as String] as? String
                     platform = apple
+                    cdhash = (dict[kSecCodeInfoUnique as String] as? Data).map { $0.map { String(format: "%02x", $0) }.joined() }
                     verified = apple || (appleIssued && teamID != nil)
                 }
             }
         }
-        return PeerIdentity(pid: pid, uid: uid, path: path, signingID: signingID, teamID: teamID, isPlatform: platform,
-                            verified: verified, ancestry: ancestry(of: pid))
+        var peer = PeerIdentity(pid: pid, uid: uid, path: path, signingID: signingID, teamID: teamID, isPlatform: platform,
+                                verified: verified, ancestry: ancestry(of: pid))
+        peer.cdhash = cdhash
+        return peer
     }
 
     /// Parent process names, for context in the prompt and log (informational: parents can exit and PIDs be reused).

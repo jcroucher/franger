@@ -275,7 +275,9 @@ USB presence, serial numbers and static OTPs are never treated as authorisation.
 
 Defaults are proposals. Policies may be set per project, file, credential group and action, with "always", "per session", a time limit, or "deny". A missing hardware key never silently falls back to a weaker factor.
 
-**Still to build (M5):** a background broker over authenticated XPC. A request names the exact action, item and executable. The broker checks the caller's code signature (never a PID or path alone), issues a fresh challenge bound to that action, and returns a single-use or tightly scoped grant. It releases secrets only to the approved launch, and records redacted evidence. This adds per-session approval, and approval for revealing secrets and for turning monitoring off.
+**Broker core built (Dec 2026):** `FrangerBroker` issues challenges bound to the exact action (secrets, project, executable code hash), the caller and the scope. Grants are single-use or session-scoped per action, redeemed only for the same action by the same caller, revoked on lock. Evidence is redacted. Design and what's left: `docs/m5/broker.md`.
+
+**Still to build (M5):** the broker's XPC service, then moving approvals onto it. A request names the exact action, item and executable. The broker checks the caller's code signature (never a PID or path alone), issues a fresh challenge bound to that action, and returns a single-use or tightly scoped grant. It releases secrets only to the approved launch, and records redacted evidence. This adds per-session approval, and approval for revealing secrets and for turning monitoring off.
 
 **Boundaries:** a YubiKey can't stop approved code from reading secrets after they're injected. Interpreters, mutable scripts, plugins and dependencies weaken any executable allow-list, so approvals pin the script where possible and are labelled weaker. Root can bypass software policy. Prefer short-lived, scoped credentials for high-value secrets.
 
