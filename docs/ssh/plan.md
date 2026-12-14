@@ -337,6 +337,10 @@ Use the installed binaries' manual pages and runtime capabilities as the source 
     - Secure Enclave keys as a choice inside the rotation wizard (they're made in the agent card instead);
     - YubiKey keys served through Franger's agent (they work through ssh directly, which is the better path);
     - per-process policy presets beyond the allow list.
+- **Phase 6 prototyped (14 Dec 2026):**
+  - `RemoteSigning.swift` (`RemoteProvider` on the Mac, `CompanionCore` for the device) and `RemoteSigningTests`, covering every case this plan's test list names for remote approval.
+  - Disabled. See `docs/ssh/remote-approval.md` for the design and what must exist before enabling it.
+  - The Endpoint Security prevention part waits for M6/M8.
 - **Decisions so far:**
   - The agent is queried natively (identity listing only), not through `ssh-add`.
   - 1Password's agent is only queried on request, because it may prompt.

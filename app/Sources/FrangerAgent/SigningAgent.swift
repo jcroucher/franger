@@ -99,6 +99,7 @@ public struct SessionBinding: Sendable, Hashable {
     public let sessionID: [UInt8]
     public let forwarding: Bool
     public let signatureVerified: Bool?   // nil: key type Franger can't verify
+    public let hostSignature: [UInt8]     // kept so a paired device can check the server itself
     public var hostKeyFingerprint: String { SSHInventory.fingerprint(hostKey) }
 }
 
@@ -187,7 +188,7 @@ public final class SigningAgent: @unchecked Sendable {
                       !hostKey.isEmpty, !sid.isEmpty, sid.count <= 128 else { return [5] }
                 let verified = HostSignature.verify(hostKey: hostKey, signature: sig, data: sid)
                 if verified == false { return [5] }  // a binding that doesn't verify is refused, as OpenSSH's agent does
-                connection.bind(SessionBinding(hostKey: hostKey, sessionID: sid, forwarding: fwd[0] != 0, signatureVerified: verified))
+                connection.bind(SessionBinding(hostKey: hostKey, sessionID: sid, forwarding: fwd[0] != 0, signatureVerified: verified, hostSignature: sig))
                 return [6]
             }
             return [5]
@@ -261,7 +262,15 @@ public final class SigningAgent: @unchecked Sendable {
             if let s = windowSeconds { lock.withLock { windows[windowKey] = ContinuousClock.now.advanced(by: .seconds(s)) } }
         }
         do {
-            let signature = try provider.sign(identity, data: data, flags: flags, approval: context)
+            let signature: [UInt8]
+            if let remote = provider as? RemoteProvider {
+                // The paired device checks the server's signature and the session itself, and asks its user.
+                signature = try remote.sign(identity, data: data,
+                                            binding: destination.map { .init(hostKey: Data($0.hostKey), sessionID: Data($0.sessionID), signature: Data($0.hostSignature)) },
+                                            client: connection.peer.displayName, forwarded: forwarded)
+            } else {
+                signature = try provider.sign(identity, data: data, flags: flags, approval: context)
+            }
             return finish(decision, "", [14] + Wire.encode(signature))
         } catch {
             return finish(.failed, "\(error)", [5])

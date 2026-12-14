@@ -129,7 +129,14 @@ Each finding offers a fix:
   - **Inventory:** recognises Franger's agent; removal fixes aren't offered for it.
   - **Recovery:** spare keys and recovery are in `docs/ssh/recovery.md`. FIDO2 keys were already in the rotation wizard.
   - **Tested:** an Enclave key signs through the socket, and `ssh-keygen -Y verify` accepts it.
-- **Later:** phase 6 (approval from another device, ES prevention) comes after M6.
+- **Prototyped (phase 6, approval on a paired device; disabled):**
+  - `RemoteSigning`: the paired companion holds the key and signs only data it has checked itself (server signature, session, purpose).
+  - Pairing uses a one-time QR code proven by both sides.
+  - Envelopes are end-to-end encrypted and signed.
+  - Every request carries a nonce, an expiry, replay protection, payload binding and cancellation, and fails closed.
+  - Tested against a simulated companion. Not wired into the app.
+  - Design and what's left (companion app, transport, waking the device): `docs/ssh/remote-approval.md`.
+  - Blocking key reads waits for the ES entitlement (M6) and enforcement (M8).
 
 ### 5.3 Protect
 
@@ -391,7 +398,7 @@ Explain each macOS permission at the moment it's needed.
 | M3 — strong approval | YubiKey and Touch ID policies, combined factors, revocation, recovery | Policies enforced by key wrapping; bypass and recovery tests pass | Done; real YubiKey check passed (`docs/m3`) |
 | M4 — monitoring | eslogger provider, asset rules, correlation, baseline, Live Monitor | Simulated access detected with provenance; resource limits met | Done; live run passed (`docs/m4`) |
 | M4.5 — infostealer defence, no entitlement | Credential inventory, safe installs, stealer rules as alerts, incident mode, the M4.5 audit areas (§5.4) | A simulated npm stealer finds nothing in a safe install; each behaviour is alerted; incident mode lists the right actions | Built (Dec 2026). Login items wait for M5 (root) |
-| SSH — credential security (`docs/ssh/plan.md`) | Phases 1–6: inventory, guided fixes, monitoring and rotation, signing agent, hardware keys, remote approval | MVP: an unencrypted key is found, fixed with a passphrase through a safe prompt, verified, and its agent state shown, with no terminal | Phases 1–5 built (Dec 2026); phase 6 next |
+| SSH — credential security (`docs/ssh/plan.md`) | Phases 1–6: inventory, guided fixes, monitoring and rotation, signing agent, hardware keys, remote approval | MVP: an unencrypted key is found, fixed with a passphrase through a safe prompt, verified, and its agent state shown, with no terminal | Phases 1–5 built, phase 6 prototyped (Dec 2026) |
 | M5 — release hardening | Developer ID signing and notarisation, broker and session agent, libraries built from source, licence notices, updates, security review | Signed, notarised release; independent review of privileged boundaries | Next, in parallel |
 | M6 — native Endpoint Security | Native client in all three modes' terms (§7.1): notifications first, then AUTH; system-extension packaging; stealer rules become blocking | Stable native monitoring in full and developer mode; tested blocking and safe failure; reduced mode unchanged | Started: notification client, `franger-es`, mode detection and UI built. Developer mode to be verified in a SIP-off VM; full mode needs the entitlement |
 | M7 — protected files | Vaults, file and folder modes, gatekeeper, protected-items list, Finder action | Real apps run unchanged on protected data; unapproved access denied and reported; lock, restore and crash recovery tested | After M6 |
