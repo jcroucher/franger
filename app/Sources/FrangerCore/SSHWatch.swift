@@ -47,10 +47,13 @@ public enum SSHWatch {
         }
         for path in configPaths(home: home) {
             guard let facts = SSHInventory.facts(path, home: home) else { continue }
-            s.files[path] = .init(role: (path as NSString).lastPathComponent == "authorized_keys" ? "authorized_keys" : "config",
-                                  fingerprint: nil, protection: nil, mode: facts.mode, ownerIsMe: facts.ownerIsMe, contentHash: hash(path))
+            let authorized = (path as NSString).lastPathComponent.hasPrefix("authorized_keys")
+            // A file that can't be read (a link, too big, no access) is recorded as such: never as empty.
+            s.files[path] = .init(role: authorized ? "authorized_keys" : "config", fingerprint: nil, protection: nil, mode: facts.mode,
+                                  ownerIsMe: facts.ownerIsMe, contentHash: hash(path) ?? unreadable)
         }
-        s.authorizedKeys = authorizedKeyFingerprints(home + "/.ssh/authorized_keys")
+        s.authorizedKeys = Array(Set(configPaths(home: home).filter { ($0 as NSString).lastPathComponent.hasPrefix("authorized_keys") }
+            .flatMap(authorizedKeyFingerprints))).sorted()
         s.forwardAgentAll = r.config.forwardAgentAll
         return s
     }
@@ -59,18 +62,26 @@ public enum SSHWatch {
         [home + "/.ssh/config", home + "/.ssh/authorized_keys", home + "/.ssh/authorized_keys2"]
     }
 
+    static let unreadable = "unreadable"
+
     static func hash(_ path: String) -> String? {
         SSHRemediation.readNoFollow(path, limit: 4 << 20).map { SHA256.hash(data: $0).map { String(format: "%02x", $0) }.joined() }
     }
 
-    /// Fingerprints of the keys in an authorized_keys file (options before the key type are skipped).
+    /// The keys in an authorized_keys file: fingerprint, plus a short hash of its options (command=, from=, …) when it
+    /// has any, so a key whose restrictions change is noticed too.
     static func authorizedKeyFingerprints(_ path: String) -> [String] {
         guard let data = SSHRemediation.readNoFollow(path, limit: 4 << 20) else { return [] }
         var out = Set<String>()
         for line in String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline) {
             let fields = line.split(whereSeparator: { $0 == " " || $0 == "\t" }).map(String.init)
             for i in fields.indices where i + 1 < fields.count {
-                if let pub = SSHInventory.parsePublicLine(fields[i] + " " + fields[i + 1]) { out.insert(SSHInventory.fingerprint(pub.blob)); break }
+                if let pub = SSHInventory.parsePublicLine(fields[i] + " " + fields[i + 1]) {
+                    let options = fields[..<i].joined(separator: " ")
+                    let tag = options.isEmpty ? "" : " [options " + SHA256.hash(data: Data(options.utf8)).prefix(4).map { String(format: "%02x", $0) }.joined() + "]"
+                    out.insert(SSHInventory.fingerprint(pub.blob) + tag)
+                    break
+                }
             }
         }
         return out.sorted()
@@ -108,6 +119,12 @@ public enum SSHWatch {
                       n.protection == SSHInventory.Protection.unencrypted.rawValue {
                 out.append(.init(kind: .modified, path: path, displayPath: shown(path), title: "An SSH key's passphrase was removed",
                                  detail: "The file is now unencrypted.", severity: .high))
+            } else if n.role == "authorized_keys", o.contentHash != n.contentHash {
+                out.append(n.contentHash == unreadable
+                    ? .init(kind: .modified, path: path, displayPath: shown(path), title: "authorized_keys can't be checked",
+                            detail: "It's now a link, too large or unreadable, so Franger can't tell which keys may log in to this Mac.", severity: .high)
+                    : .init(kind: .modified, path: path, displayPath: shown(path), title: "authorized_keys changed",
+                            detail: "Keys or their restrictions (command=, from=…) changed.", severity: .medium))
             } else if n.role != "private", o.contentHash != n.contentHash, n.role != "authorized_keys" {
                 out.append(.init(kind: .modified, path: path, displayPath: shown(path),
                                  title: n.role == "config" ? "SSH settings changed" : "SSH public key file changed",
@@ -122,7 +139,8 @@ public enum SSHWatch {
                                  severity: n.role == "private" || n.role == "authorized_keys" ? .high : .medium))
             }
         }
-        let added = Set(new.authorizedKeys).subtracting(old.authorizedKeys)
+        let oldKeys = Set(old.authorizedKeys.map { $0.components(separatedBy: " [").first ?? $0 })
+        let added = Set(new.authorizedKeys.map { $0.components(separatedBy: " [").first ?? $0 }).subtracting(oldKeys)
         if !added.isEmpty {
             let path = home + "/.ssh/authorized_keys"
             out.append(.init(kind: .added, path: path, displayPath: shown(path), title: "New key allowed to log in to this Mac",
@@ -181,7 +199,7 @@ public enum SSHWatch {
             let now = SSHWatch.state(of: r, home: home)
             guard let paths, var old = load() else { save(now); return }
             for p in paths { old.files[p] = now.files[p] }
-            if paths.contains(home + "/.ssh/authorized_keys") { old.authorizedKeys = now.authorizedKeys }
+            if paths.contains(where: { ($0 as NSString).lastPathComponent.hasPrefix("authorized_keys") }) { old.authorizedKeys = now.authorizedKeys }
             if paths.contains(home + "/.ssh/config") { old.forwardAgentAll = now.forwardAgentAll }
             save(old)
         }

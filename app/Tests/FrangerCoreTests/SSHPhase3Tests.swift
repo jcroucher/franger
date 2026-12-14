@@ -68,6 +68,19 @@ import Testing
         store.accept(scan(home), home: home)
         #expect(store.compare(scan(home), home: home).changes.isEmpty)
 
+        // authorized_keys2 counts too; changed options are noticed; an unreadable file is never "empty".
+        try write(T.publicLine(T.ed25519(10), comment: "second"), ssh + "/authorized_keys2")
+        #expect(store.compare(scan(home), home: home).changes.contains { $0.title == "New key allowed to log in to this Mac" })
+        store.accept(scan(home), home: home)
+        try write("command=\"/bin/true\" " + T.publicLine(T.ed25519(9), comment: "intruder"), ssh + "/authorized_keys")
+        #expect(store.compare(scan(home), home: home).changes.contains { $0.title == "authorized_keys changed" })
+        store.accept(scan(home), home: home)
+        try FileManager.default.removeItem(atPath: ssh + "/authorized_keys")
+        try FileManager.default.createSymbolicLink(atPath: ssh + "/authorized_keys", withDestinationPath: "/etc/hosts")
+        let hidden = store.compare(scan(home), home: home).changes.first { $0.title == "authorized_keys can't be checked" }
+        #expect(hidden?.severity == .high)
+        store.accept(scan(home), home: home)
+
         // A different key under the same name, and a removed key.
         try write(T.privateKey(cipher: "none", publicBlob: T.ed25519(3)), ssh + "/new_key", mode: 0o644)
         try FileManager.default.removeItem(atPath: ssh + "/id_ed25519")
