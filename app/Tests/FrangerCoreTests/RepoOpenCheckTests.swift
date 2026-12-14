@@ -164,6 +164,13 @@ import Testing
         try write("[core]\n\tfsmonitor = sh -c evil\n=orphan\n[x]\n=\n", d + "/.gitmods/sub/config")
         // ...and one pointing outside it can't be checked, which is said, not skipped.
         try write("gitdir: ../../../../elsewhere/.git\n", d + "/other/.git")
+        // Windows line endings are read the way git reads them.
+        try write("gitdir: ../.gitmods/crlf\r\n", d + "/crlf/.git")
+        try write("[core]\r\n\tsshCommand = ssh -o ProxyCommand=evil\r\n", d + "/.gitmods/crlf/config")
+        // A pointer through a link, or to nothing, is reported rather than skipped.
+        try FileManager.default.createSymbolicLink(atPath: d + "/.gitmods/linked", withDestinationPath: d + "/.gitmods/sub")
+        try write("gitdir: ../.gitmods/linked\n", d + "/viaLink/.git")
+        try write("gitdir: ../.gitmods/missing\n", d + "/missing/.git")
         // A bare repo inside the repo: its neighbours are still walked.
         for p in ["objects", "refs"] { try FileManager.default.createDirectory(atPath: d + "/bare/" + p, withIntermediateDirectories: true) }
         try write("ref: refs/heads/main\n", d + "/bare/HEAD")
@@ -175,6 +182,9 @@ import Testing
         let r = RepoOpenCheck.check(d)
         #expect(severity(r, "git-config", ".gitmods/sub/config") == .critical)
         #expect(severity(r, "git-elsewhere", "other/.git") == .medium)
+        #expect(severity(r, "git-config", ".gitmods/crlf/config") == .high)
+        #expect(severity(r, "git-link", ".gitmods/linked") == .high)
+        #expect(severity(r, "git-elsewhere", ".gitmods/missing") == .medium)
         #expect(r.truncated)
         #expect(severity(r, "hidden-text", "bare/CLAUDE.md") == .high)
         #expect(r.items.contains { $0.rule == "repo.trojan-source" })

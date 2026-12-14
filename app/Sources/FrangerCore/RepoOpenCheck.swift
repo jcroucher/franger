@@ -204,7 +204,7 @@ public enum RepoOpenCheck {
 
     static func lineNumber(of needle: String, in text: String, options: String.CompareOptions = []) -> Int? {
         guard let r = text.range(of: needle, options: options) else { return nil }
-        return text[..<r.lowerBound].reduce(1) { $1 == "\n" ? $0 + 1 : $0 }
+        return text[..<r.lowerBound].reduce(1) { $1.isNewline ? $0 + 1 : $0 }
     }
 
     // MARK: - JSON with comments (VS Code, devcontainer)
@@ -548,16 +548,16 @@ extension RepoOpenCheck {
         mutating func agentText(_ rel: String, _ text: String) {
             for p in RepoOpenCheck.injectionMarkers {
                 if let r = text.range(of: p, options: [.regularExpression, .caseInsensitive]) {
-                    let line = text[..<r.lowerBound].reduce(1) { $1 == "\n" ? $0 + 1 : $0 }
+                    let line = text[..<r.lowerBound].reduce(1) { $1.isNewline ? $0 + 1 : $0 }
                     add("prompt-injection", .medium, .agent, rel, line: line, "Agent instructions try to override your control",
                         snippet: String(text[r]))
                     break
                 }
             }
             if let (why, strong) = RepoOpenCheck.risky(text), strong {
-                let line = text.split(separator: "\n", omittingEmptySubsequences: false).firstIndex { RepoOpenCheck.risky(String($0))?.strong == true }
+                let line = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).firstIndex { RepoOpenCheck.risky(String($0))?.strong == true }
                 add("agent-command", .high, .agent, rel, line: line.map { $0 + 1 }, "Agent instructions include a command that \(why)",
-                    snippet: line.map { String(text.split(separator: "\n", omittingEmptySubsequences: false)[$0]) })
+                    snippet: line.map { String(text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)[$0]) })
             }
         }
 
@@ -578,18 +578,34 @@ extension RepoOpenCheck {
             return parts.isEmpty ? nil : parts.joined(separator: "/")
         }
 
+        mutating func unreadableGit(_ rel: String, _ why: String) {
+            truncated = true
+            add("git-elsewhere", .medium, .git, rel, why)
+        }
+
         mutating func gitDir(_ rel: String, label: String, hops: Int = 0) {
             var st = stat()
-            guard fstatat(rootFD, rel, &st, AT_SYMLINK_NOFOLLOW) == 0 else { return }
+            guard fstatat(rootFD, rel, &st, AT_SYMLINK_NOFOLLOW) == 0 else {
+                if hops > 0 { unreadableGit(rel, "Git data this repo points to is missing, so it couldn't be checked") }
+                return
+            }
             if (st.st_mode & S_IFMT) == S_IFLNK {
                 add("git-link", .high, .git, rel, "The repo's git data is a link to somewhere else"); return
             }
             guard hops < 3, checkedGitDirs.insert(rel).inserted else { return }
             let parent = (rel as NSString).deletingLastPathComponent
+            // A folder reached through a gitdir or commondir pointer must open as a real directory, with no link
+            // anywhere on the way; otherwise say it wasn't checked.
+            if hops > 0 {
+                let fd = openInside(rel, directory: true)
+                guard fd >= 0 else { unreadableGit(rel, "Git data this repo points to couldn't be checked (missing, a link, or not a folder)"); return }
+                close(fd)
+            }
             if (st.st_mode & S_IFMT) == S_IFREG {
                 // A worktree or submodule: ".git" is a file naming the real git folder. Check that folder too.
-                guard let t = text(rel, max: 4096), let g = t.split(separator: "\n").first, g.hasPrefix("gitdir:") else { return }
-                let target = g.dropFirst(7).trimmingCharacters(in: .whitespaces)
+                guard let t = text(rel, max: 4096) else { unreadableGit(rel, "A .git file couldn't be read"); return }
+                guard let g = t.split(whereSeparator: \.isNewline).first, g.hasPrefix("gitdir:") else { return }
+                let target = g.dropFirst(7).trimmingCharacters(in: .whitespacesAndNewlines)
                 if let inside = resolve(target, from: parent) { gitDir(inside, label: label, hops: hops + 1) }
                 else {
                     truncated = true
@@ -599,8 +615,11 @@ extension RepoOpenCheck {
                 return
             }
             let base = rel
-            if let c = text(base + "/commondir", max: 4096)?.split(separator: "\n").first {
-                let target = c.trimmingCharacters(in: .whitespaces)
+            if exists(base + "/commondir"), text(base + "/commondir", max: 4096) == nil {
+                unreadableGit(base + "/commondir", "Git's shared-data pointer couldn't be read")
+            }
+            if let c = text(base + "/commondir", max: 4096)?.split(whereSeparator: \.isNewline).first {
+                let target = c.trimmingCharacters(in: .whitespacesAndNewlines)
                 if let inside = resolve(target, from: base) { gitDir(inside, label: label, hops: hops + 1) }
                 else {
                     truncated = true
@@ -608,7 +627,9 @@ extension RepoOpenCheck {
                 }
             }
             if let config = text(base + "/config") { gitConfig(base + "/config", config) }
+            else if exists(base + "/config") { unreadableGit(base + "/config", "Git settings couldn't be read (a link or not a regular file)") }
             let hooks = openInside(base + "/hooks", directory: true)
+            if hooks < 0, exists(base + "/hooks") { unreadableGit(base + "/hooks", "Git hooks couldn't be checked (a link or not a folder)") }
             if hooks >= 0, let d = fdopendir(hooks) {
                 defer { closedir(d) }
                 var names: [String] = []
@@ -624,7 +645,7 @@ extension RepoOpenCheck {
                     let kind = hs.st_mode & S_IFMT
                     guard kind == S_IFREG || kind == S_IFLNK, kind == S_IFLNK || hs.st_mode & 0o111 != 0 else { continue }
                     let body = kind == S_IFREG ? text(path, max: 64 << 10) : nil
-                    let first = body?.split(separator: "\n").first { !$0.hasPrefix("#!") && !$0.trimmingCharacters(in: .whitespaces).isEmpty && !$0.hasPrefix("#") }
+                    let first = body?.split(whereSeparator: \.isNewline).first { !$0.hasPrefix("#!") && !$0.trimmingCharacters(in: .whitespaces).isEmpty && !$0.hasPrefix("#") }
                     let r = body.flatMap { RepoOpenCheck.risky($0) }
                     add("git-hook", r?.strong == true ? .critical : .high, .git, path,
                         "Git hook \"\(RepoOpenCheck.clean(name, limit: 40))\" runs on git commands" + (r.map { " and \($0.reason)" } ?? ""),
@@ -647,7 +668,7 @@ extension RepoOpenCheck {
                 for name in names.sorted() where !name.hasPrefix(".") {
                     let p = dir + "/" + name
                     guard let t = text(p, max: 64 << 10), let r = RepoOpenCheck.risky(t), r.strong else { continue }
-                    let lines = t.split(separator: "\n", omittingEmptySubsequences: false)
+                    let lines = t.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
                     let i = lines.firstIndex { RepoOpenCheck.risky(String($0))?.strong == true }
                     add("git-hook", .high, .git, p, line: i.map { $0 + 1 }, "A git hook in the repo \(r.reason)", snippet: i.map { String(lines[$0]) })
                     found = true
@@ -660,7 +681,7 @@ extension RepoOpenCheck {
 
         mutating func gitConfig(_ path: String, _ text: String) {
             var section = ""
-            for (n, raw) in text.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
+            for (n, raw) in text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).enumerated() {
                 let line = raw.trimmingCharacters(in: .whitespaces)
                 if line.isEmpty || line.hasPrefix("#") || line.hasPrefix(";") { continue }
                 if line.hasPrefix("[") {
@@ -740,7 +761,7 @@ extension RepoOpenCheck {
                 guard (task["runOptions"] as? [String: Any])?["runOn"] as? String == "folderOpen" else { continue }
                 var line: Int?
                 if let r = text.range(of: "folderOpen", range: searchFrom..<text.endIndex) {
-                    line = text[..<r.lowerBound].reduce(1) { $1 == "\n" ? $0 + 1 : $0 }
+                    line = text[..<r.lowerBound].reduce(1) { $1.isNewline ? $0 + 1 : $0 }
                     searchFrom = r.upperBound
                 }
                 var parts: [String] = []
@@ -906,7 +927,7 @@ extension RepoOpenCheck {
             for path in [".envrc"] {
                 guard let t = text(path, max: 256 << 10) else { continue }
                 let r = RepoOpenCheck.risky(t)
-                let first = t.split(separator: "\n").first { !$0.hasPrefix("#") && !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+                let first = t.split(whereSeparator: \.isNewline).first { !$0.hasPrefix("#") && !$0.trimmingCharacters(in: .whitespaces).isEmpty }
                 add("envrc", r?.strong == true ? .high : .medium, .enterDir, path,
                     "direnv runs this file when you cd into the folder" + (r.map { " and it \($0.reason)" } ?? ""), snippet: first.map(String.init))
             }
@@ -934,7 +955,7 @@ extension RepoOpenCheck {
                 }
             }
             for (path, key) in [(".yarnrc.yml", "yarnPath:"), (".yarnrc", "yarn-path")] {
-                guard let t = text(path, max: 64 << 10), let line = t.split(separator: "\n").first(where: { $0.trimmingCharacters(in: .whitespaces).hasPrefix(key) }) else { continue }
+                guard let t = text(path, max: 64 << 10), let line = t.split(whereSeparator: \.isNewline).first(where: { $0.trimmingCharacters(in: .whitespaces).hasPrefix(key) }) else { continue }
                 let value = line.split(separator: key.hasSuffix(":") ? ":" : " ", maxSplits: 1).last.map { $0.trimmingCharacters(in: CharacterSet(charactersIn: " \"'")) } ?? ""
                 let usual = value.hasPrefix(".yarn/releases/yarn-") && value.hasSuffix(".cjs") && !value.contains("..")
                 add("package-manager", usual ? .low : .high, .install, path, line: RepoOpenCheck.lineNumber(of: key, in: t),
@@ -947,7 +968,7 @@ extension RepoOpenCheck {
             }
             for path in ["setup.py", "Gemfile", "binding.gyp"] {
                 guard let t = text(path), let (why, strong) = RepoOpenCheck.risky(t), strong || path == "binding.gyp" else { continue }
-                let lines = t.split(separator: "\n", omittingEmptySubsequences: false)
+                let lines = t.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
                 let i = lines.firstIndex { RepoOpenCheck.risky(String($0)) != nil }
                 add("install-script", strong ? .high : .medium, .install, path, line: i.map { $0 + 1 },
                     "\(path) runs code on install that \(why)", snippet: i.map { String(lines[$0]) })
@@ -957,7 +978,7 @@ extension RepoOpenCheck {
         mutating func buildFiles() {
             for path in ["Makefile", "makefile", "GNUmakefile", "justfile", "Justfile", "Rakefile", "Taskfile.yml", "build.sh", "install.sh", "setup.sh"] {
                 guard let t = text(path), let (why, strong) = RepoOpenCheck.risky(t), strong else { continue }
-                let lines = t.split(separator: "\n", omittingEmptySubsequences: false)
+                let lines = t.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
                 let i = lines.firstIndex { RepoOpenCheck.risky(String($0))?.strong == true }
                 add("build-script", .medium, .build, path, line: i.map { $0 + 1 }, "\(path) has a command that \(why)", snippet: i.map { String(lines[$0]) })
             }
@@ -967,7 +988,7 @@ extension RepoOpenCheck {
             for (path, hosts) in [("gradle/wrapper/gradle-wrapper.properties", ["services.gradle.org"]),
                                   (".mvn/wrapper/maven-wrapper.properties", ["repo.maven.apache.org", "repo1.maven.org"])] {
                 guard let t = text(path, max: 64 << 10) else { continue }
-                for raw in t.split(separator: "\n") where raw.hasPrefix("distributionUrl") || raw.hasPrefix("wrapperUrl") {
+                for raw in t.split(whereSeparator: \.isNewline) where raw.hasPrefix("distributionUrl") || raw.hasPrefix("wrapperUrl") {
                     let url = raw.split(separator: "=", maxSplits: 1).last.map { $0.replacingOccurrences(of: "\\:", with: ":") } ?? ""
                     let host = URLComponents(string: url.trimmingCharacters(in: .whitespaces))?.host ?? ""
                     if !hosts.contains(host) {
