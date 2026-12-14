@@ -350,4 +350,8 @@ Use the installed binaries' manual pages and runtime capabilities as the source 
   - Franger's agent refuses a session binding whose host signature doesn't verify. Destination policies need a binding: with none, the answer is no.
   - Approval windows are per key and per program, and run on the monotonic clock.
   - A client counts as verified only if its signature chains to Apple (`anchor apple`, or `anchor apple generic` with a team). Its identity is `apple:<id>` or `<TEAM>:<id>`, and it's read from the audit token rather than the PID. Unverified programs never get an approval window.
-  - A Secure Enclave key's protection is fixed when it's made. With "Touch ID every use" Franger doesn't ask as well. With "Franger asks", the Enclave signs whenever the Mac is unlocked, so a compromise of Franger itself could sign. The UI says so.
+  - A Secure Enclave key's protection is fixed when it's made.
+    - "Touch ID every use" is the default, and Franger doesn't ask as well.
+    - With "Franger asks", the Enclave signs for whoever presents the handle while the Mac is unlocked. Until handles move into the data-protection keychain under Franger's access group (needs the signed release, M5), a same-user program that reads the handle file can sign on this Mac without asking, though it can't copy the key off. The UI and CLI say so.
+    - The policy file has the same limitation. It doesn't matter for "Touch ID every use" keys.
+  - A lockdown persists across agent restarts and app relaunches until the user resumes.

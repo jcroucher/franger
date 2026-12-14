@@ -9,10 +9,13 @@ import Security
 /// the public key and settings, in a 600 file. Losing the Mac or the file loses the key: keep a spare key.
 ///
 /// Two kinds of protection, chosen when the key is made and fixed afterwards:
-/// - `.touchIDEveryUse`: the Enclave itself requires Touch ID or the login password for every signature.
-///   Nothing in software can skip it, but approval windows can't apply.
-/// - `.frangerApproval`: the Enclave signs while the Mac is unlocked; Franger's policy decides, and asks with
-///   Touch ID or the password (so windows work). A process that compromised Franger itself could sign.
+/// - `.touchIDEveryUse` (the default): the Enclave itself requires Touch ID or the login password for every
+///   signature. Nothing in software can skip it, even with the handle file; approval windows can't apply.
+/// - `.frangerApproval`: the Enclave signs whenever the Mac is unlocked; Franger's policy decides, and asks with
+///   Touch ID or the password (so windows work). LIMITATION: the handle is in a file, and the Enclave will use it
+///   for any process running as the user on this Mac. Malware running as you that reads the file can sign here
+///   without asking (it still can't copy the key off the Mac). Fix planned for the signed release (M5): keep
+///   handles in the data-protection keychain under Franger's access group, so only Franger can use them.
 public final class SecureEnclaveProvider: KeyProvider, @unchecked Sendable {
     public let name = "Secure Enclave"
     public let path: String
@@ -20,7 +23,7 @@ public final class SecureEnclaveProvider: KeyProvider, @unchecked Sendable {
 
     public enum Protection: String, Codable, Sendable, CaseIterable {
         case touchIDEveryUse = "Touch ID or password for every use (enforced by the Secure Enclave)"
-        case frangerApproval = "Franger asks before use (approval windows allowed)"
+        case frangerApproval = "Franger asks before use (approval windows allowed; weaker, see below)"
     }
 
     public struct StoredKey: Codable, Sendable, Identifiable {

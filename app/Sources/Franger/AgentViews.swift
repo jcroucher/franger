@@ -21,7 +21,7 @@ struct FrangerAgentCard: View {
                     Toggle("Run the agent", isOn: Binding(get: { host.enabled }, set: { host.enabled = $0 }))
                         .toggleStyle(.switch)
                     Spacer()
-                    if host.isRunning {
+                    if host.isRunning || host.isLockedDown {
                         if host.isLockedDown {
                             Tag(text: "Locked down", color: .red)
                             Button("Resume") { host.resume() }
@@ -132,7 +132,7 @@ struct NewAgentKeySheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var name = "franger-" + Date().formatted(.iso8601.year().month().day())
-    @State private var protection = SecureEnclaveProvider.Protection.frangerApproval
+    @State private var protection = SecureEnclaveProvider.Protection.touchIDEveryUse
     @State private var preset = 0
     @State private var error: String?
 
@@ -146,7 +146,7 @@ struct NewAgentKeySheet: View {
             .pickerStyle(.radioGroup)
             Text(protection == .touchIDEveryUse
                  ? "The Secure Enclave itself asks for Touch ID or your password for every signature. Nothing can skip it, but you'll be asked for every connection and every signed commit."
-                 : "Franger asks with Touch ID or your password, and can remember an approval for a while. This setting can't be changed later; make a new key instead.")
+                 : "Franger asks with Touch ID or your password, and can remember an approval for a while. Until Franger is a signed release, the key's handle is kept in a file in Franger's folder, and a program running as you that reads it could sign on this Mac without asking (it can't copy the key off the Mac). Prefer Touch ID every use. This setting can't be changed later; make a new key instead.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if protection == .frangerApproval {
                 Picker("Starting policy", selection: $preset) {

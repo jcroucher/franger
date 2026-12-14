@@ -8,6 +8,7 @@ import Observation
 @MainActor @Observable
 final class AgentHost {
     static let enabledKey = "frangerAgentEnabled"
+    static let lockdownKey = "frangerAgentLockedDown"
 
     let provider = SecureEnclaveProvider()
     let policies = PolicyStore()
@@ -15,7 +16,8 @@ final class AgentHost {
     private(set) var keys: [SecureEnclaveProvider.StoredKey] = []
     private(set) var recent: [SigningLog.Entry] = []
     private(set) var isRunning = false
-    private(set) var isLockedDown = false
+    /// Kept across stop/start and relaunch: a lockdown ends only when the user resumes.
+    private(set) var isLockedDown = UserDefaults.standard.bool(forKey: AgentHost.lockdownKey)
     private(set) var error: String?
     @ObservationIgnored private var server: AgentServer?
     @ObservationIgnored private var agent: SigningAgent?
@@ -41,6 +43,7 @@ final class AgentHost {
     func start() {
         guard server == nil else { return }
         let agent = SigningAgent(providers: [provider], policies: policies, approver: LocalAuthApprover(), log: log)
+        if isLockedDown { agent.lockdown() }
         let server = AgentServer(socketPath: socketPath, agent: agent)
         do {
             try server.start()
@@ -64,8 +67,17 @@ final class AgentHost {
         observers = []
     }
 
-    func lockdown() { agent?.lockdown(); isLockedDown = true; refresh() }
-    func resume() { agent?.unlock(); isLockedDown = false }
+    func lockdown() {
+        UserDefaults.standard.set(true, forKey: Self.lockdownKey)
+        isLockedDown = true
+        agent?.lockdown()
+        refresh()
+    }
+    func resume() {
+        UserDefaults.standard.set(false, forKey: Self.lockdownKey)
+        isLockedDown = false
+        agent?.unlock()
+    }
     func revokeApprovals() { agent?.revokeApprovals() }
 
     func refresh() {

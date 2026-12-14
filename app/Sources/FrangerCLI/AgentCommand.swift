@@ -5,7 +5,9 @@ import FrangerCore
 let agentUsage = """
   frangerctl agent status                     whether Franger's SSH agent is running, and its keys
   frangerctl agent keys                       Franger's Secure Enclave keys, with their public keys
-  frangerctl agent create NAME [--every-use]  make a Secure Enclave key (--every-use: the Enclave asks for Touch ID every time)
+  frangerctl agent create NAME [--franger-approval]
+                                              make a Secure Enclave key; the Enclave asks for Touch ID or your password at every use
+                                              (--franger-approval: Franger asks instead, allowing approval windows; weaker until the signed release)
   frangerctl agent log                        every signing request: key, program, purpose, server, decision
   frangerctl agent use HOST… [--home DIR] [--yes]
                                               preview (and apply) a block in ~/.ssh/config so these hosts use Franger's agent
@@ -47,7 +49,7 @@ func runAgentCommand(_ args: [String]) -> Int32 {
     case "create":
         guard args.count > 1, !args[1].hasPrefix("--") else { print("usage:\n" + agentUsage); return 2 }
         do {
-            let k = try SecureEnclaveProvider().create(name: args[1], protection: args.contains("--every-use") ? .touchIDEveryUse : .frangerApproval)
+            let k = try SecureEnclaveProvider().create(name: args[1], protection: args.contains("--franger-approval") ? .frangerApproval : .touchIDEveryUse)
             let id = SecureEnclaveProvider().identity(k)
             print("Made \(k.name) in this Mac's Secure Enclave: \(id.fingerprint)\n\nPublic key (add it where you log in):\n" + SSHEncoding.publicLine(id.blob, comment: k.name))
             print("\nKeep a second way in (another key on the same servers): if this Mac is lost or replaced, this key is gone.")
