@@ -92,7 +92,8 @@ public enum SSHRemediation {
 
     /// Unload, and (for keys with a file) reload with a time limit, for one key in one agent.
     public static func agentPlans(for key: SSHInventory.Key, agent: SSHInventory.Agent, home: String = CredentialInventory.defaultHome) -> [Plan] {
-        guard key.agents[agent.id] == .loaded, let fp = key.fingerprint, let blob = key.publicBlob else { return [] }
+        // Franger's own agent is managed in Franger (its policies), and refuses removal requests by design.
+        guard key.agents[agent.id] == .loaded, agent.kind != .franger, let fp = key.fingerprint, let blob = key.publicBlob else { return [] }
         var plans = [Plan(kind: .unload(agentSocket: agent.socketPath, agentName: agent.name, blob: blob, keyName: key.name),
                           title: "Remove \(key.name) from \(agent.name)",
                           summary: "Asks \(agent.name) to forget this key. The key file, if any, stays as it is.",
@@ -600,7 +601,7 @@ public enum SSHRemediation {
         return data
     }
 
-    static func readNoFollow(_ path: String, limit: Int = 1 << 20) -> [UInt8]? {
+    public static func readNoFollow(_ path: String, limit: Int = 1 << 20) -> [UInt8]? {
         let fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
         guard fd >= 0 else { return nil }
         defer { close(fd) }
@@ -618,7 +619,7 @@ public enum SSHRemediation {
     }
 
     /// Creates a new file (never follows or overwrites anything) with the given mode.
-    static func writeNew(_ path: String, _ bytes: [UInt8], mode: Int) -> Bool {
+    public static func writeNew(_ path: String, _ bytes: [UInt8], mode: Int) -> Bool {
         let fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, mode_t(0o600))
         guard fd >= 0 else { return false }
         defer { close(fd) }

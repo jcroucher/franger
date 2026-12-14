@@ -4,6 +4,8 @@ import FrangerCore
 
 let agentUsage = """
   frangerctl agent status                     whether Franger's SSH agent is running, and its keys
+  frangerctl agent keys                       Franger's Secure Enclave keys, with their public keys
+  frangerctl agent create NAME [--every-use]  make a Secure Enclave key (--every-use: the Enclave asks for Touch ID every time)
   frangerctl agent log                        every signing request: key, program, purpose, server, decision
   frangerctl agent use HOST… [--home DIR] [--yes]
                                               preview (and apply) a block in ~/.ssh/config so these hosts use Franger's agent
@@ -22,6 +24,38 @@ func runAgentCommand(_ args: [String]) -> Int32 {
             print("Franger's SSH agent isn't running. It runs inside the Franger app once you turn it on (Credentials → SSH).")
         }
         return 0
+    case "keys":
+        let provider = SecureEnclaveProvider()
+        let keys = provider.stored()
+        if keys.isEmpty { print("No Secure Enclave keys. Make one with `frangerctl agent create NAME` or in the app.") }
+        let policies = PolicyStore()
+        for k in keys {
+            let id = provider.identity(k)
+            let p = policies.policy(for: k.id)
+            let approval: String = switch (k.protection, p.approval) {
+            case (.touchIDEveryUse, _): "Touch ID every use (Secure Enclave)"
+            case (_, .everyUse): "approve every use"
+            case (_, .window(let s)): "approve once per \(s / 60) min"
+            case (_, .none): "no approval"
+            }
+            print("\(k.name)  \(id.fingerprint)\n    \(approval); forwarding \(p.allowForwarded ? "allowed" : "refused")"
+                  + (p.allowedHostKeys.isEmpty ? "" : "; \(p.allowedHostKeys.count) server key(s) only")
+                  + (p.allowedClients.isEmpty ? "" : "; programs: \(p.allowedClients.joined(separator: ", "))"))
+            print("    " + SSHEncoding.publicLine(id.blob, comment: k.name))
+        }
+        return 0
+    case "create":
+        guard args.count > 1, !args[1].hasPrefix("--") else { print("usage:\n" + agentUsage); return 2 }
+        do {
+            let k = try SecureEnclaveProvider().create(name: args[1], protection: args.contains("--every-use") ? .touchIDEveryUse : .frangerApproval)
+            let id = SecureEnclaveProvider().identity(k)
+            print("Made \(k.name) in this Mac's Secure Enclave: \(id.fingerprint)\n\nPublic key (add it where you log in):\n" + SSHEncoding.publicLine(id.blob, comment: k.name))
+            print("\nKeep a second way in (another key on the same servers): if this Mac is lost or replaced, this key is gone.")
+            return 0
+        } catch {
+            print("\(error)")
+            return 1
+        }
     case "log":
         let entries = SigningLog().entries()
         if entries.isEmpty { print("No signing requests recorded.") }

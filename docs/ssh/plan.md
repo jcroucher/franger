@@ -331,6 +331,12 @@ Use the installed binaries' manual pages and runtime capabilities as the source 
 - **Phase 4 built (14 Dec 2026):**
   - `Sources/FrangerAgent` (SigningAgent, AgentServer, PeerIdentity, HostSignature, SSHEncoding), the `insertConfig` fix and `frangerctl agent status|log|use`. Tested in `FrangerAgentTests`, including the real `ssh-add`, `ssh-keygen -Y sign` and `-Y verify` against the socket.
   - The app starts hosting the agent in phase 5, when there are keys to serve. Revoking approvals on lock and sleep is wired there too.
+- **Phase 5 built (14 Dec 2026):**
+  - `SecureEnclaveProvider`, `LocalAuthApprover`, `KnownHosts`, the app's `AgentHost` and `AgentViews`, `frangerctl agent keys|create`, and `docs/ssh/recovery.md`.
+  - Not done in phase 5:
+    - Secure Enclave keys as a choice inside the rotation wizard (they're made in the agent card instead);
+    - YubiKey keys served through Franger's agent (they work through ssh directly, which is the better path);
+    - per-process policy presets beyond the allow list.
 - **Decisions so far:**
   - The agent is queried natively (identity listing only), not through `ssh-add`.
   - 1Password's agent is only queried on request, because it may prompt.
@@ -343,4 +349,5 @@ Use the installed binaries' manual pages and runtime capabilities as the source 
   - Change tracking stores no hash of private key files.
   - Franger's agent refuses a session binding whose host signature doesn't verify. Destination policies need a binding: with none, the answer is no.
   - Approval windows are per key and per program, and run on the monotonic clock.
-  - Client restrictions count only verified, non-ad-hoc code signatures, read from the audit token rather than the PID.
+  - A client counts as verified only if its signature chains to Apple (`anchor apple`, or `anchor apple generic` with a team). Its identity is `apple:<id>` or `<TEAM>:<id>`, and it's read from the audit token rather than the PID. Unverified programs never get an approval window.
+  - A Secure Enclave key's protection is fixed when it's made. With "Touch ID every use" Franger doesn't ask as well. With "Franger asks", the Enclave signs whenever the Mac is unlocked, so a compromise of Franger itself could sign. The UI says so.

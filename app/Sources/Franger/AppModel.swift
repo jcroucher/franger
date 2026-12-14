@@ -1,4 +1,5 @@
 import AppKit
+import FrangerAgent
 import FrangerCore
 import FrangerSecrets
 import Foundation
@@ -79,6 +80,8 @@ final class AppModel {
     }
 
     @ObservationIgnored private var sshLive: SSHLiveRefresh?
+    /// Franger's own SSH agent (off until the user turns it on).
+    let agentHost = AgentHost()
 
     init() {
         roots = Self.loadRoots()

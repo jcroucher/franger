@@ -31,6 +31,7 @@ struct SSHSection: View {
             }
         }
         Card(title: "SSH agents", symbol: "person.badge.key") { agents }
+        FrangerAgentCard()
         Card(title: "SSH settings", symbol: "slider.horizontal.3") { settings }
             .sheet(item: $selectedKey) { key in
                 SSHKeyDetail(key: key, agents: report.agents, findings: findings(for: key)).frame(width: 600).padding(4)
@@ -45,7 +46,7 @@ struct SSHSection: View {
 
     @ViewBuilder var agents: some View {
         if report.agents.isEmpty {
-            Text("No SSH agent found. Franger looks at SSH_AUTH_SOCK, the IdentityAgent sockets your settings name, Secretive and 1Password.")
+            Text("No SSH agent found. Franger looks at SSH_AUTH_SOCK, the IdentityAgent sockets your settings name, Secretive, 1Password and Franger's own agent.")
                 .font(.callout).foregroundStyle(.secondary)
         } else {
             VStack(alignment: .leading, spacing: 10) {

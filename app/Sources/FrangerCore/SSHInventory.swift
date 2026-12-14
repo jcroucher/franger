@@ -15,7 +15,7 @@ public enum SSHInventory {
     public enum Storage: String, Sendable {
         case softwareFile = "Key file"
         case securityKey = "Security key (FIDO2)"
-        case secureEnclave = "Secure Enclave (Secretive)"
+        case secureEnclave = "Secure Enclave"
         case passwordManager = "1Password"
         case agentOnly = "Agent only"
         case publicOnly = "Public key only"
@@ -89,7 +89,7 @@ public enum SSHInventory {
 
     public struct Agent: Identifiable, Sendable, Hashable {
         public enum Kind: String, Sendable {
-            case macOS = "macOS ssh-agent", secretive = "Secretive", onePassword = "1Password", gpg = "GnuPG agent", other = "SSH agent"
+            case macOS = "macOS ssh-agent", secretive = "Secretive", onePassword = "1Password", gpg = "GnuPG agent", franger = "Franger SSH agent", other = "SSH agent"
         }
         public enum State: Sendable, Hashable {
             case listed(Int)
@@ -274,7 +274,7 @@ public enum SSHInventory {
                     let d = describe(id.blob)
                     let fp = note(id.blob)
                     let storage: Storage = d.type.hasPrefix("sk-") ? .securityKey
-                        : agent.kind == .secretive ? .secureEnclave : agent.kind == .onePassword ? .passwordManager : .agentOnly
+                        : agent.kind == .secretive || agent.kind == .franger ? .secureEnclave : agent.kind == .onePassword ? .passwordManager : .agentOnly
                     if keys[fp] == nil {
                         merge(Key(fingerprint: fp, fingerprintEvidence: .reportedByProvider, type: d.type, algorithm: d.algorithm,
                                   bits: d.bits, comment: display(id.comment, limit: 120), storage: storage, storageEvidence: .inferred,
@@ -663,7 +663,8 @@ public enum SSHInventory {
             }
         }
         for known in ["/Library/Containers/com.maxgoedjen.Secretive.SecretAgent/Data/socket.ssh",
-                      "/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock"] {
+                      "/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock",
+                      "/Library/Application Support/Franger/agent/ssh-agent.sock"] {
             found.append((home + known, "installed"))
         }
         var agents: [Agent] = []
@@ -691,6 +692,7 @@ public enum SSHInventory {
 
     static func kind(of path: String) -> Agent.Kind {
         if path.contains("com.maxgoedjen.Secretive") { return .secretive }
+        if path.hasSuffix("/Franger/agent/ssh-agent.sock") { return .franger }
         if path.contains("com.1password") || path.contains("/.1password/") { return .onePassword }
         if path.contains("com.apple.launchd.") { return .macOS }
         if path.contains("gpg-agent") || path.contains("S.gpg-agent.ssh") { return .gpg }
@@ -894,7 +896,7 @@ public enum SSHInventory {
                                evidence: loaded.map { "\($0.name) (\($0.algorithm))" }.prefix(8).joined(separator: ", ") + ".",
                                why: "Any program running as you can ask this agent to sign with these keys. An agent's key list doesn't say whether each key asks for confirmation or expires, so Franger can't tell."
                                    + (plain.isEmpty ? "" : " Software keys in an agent are usable whether or not the file on disk has a passphrase."),
-                               recommendation: agent.kind == .secretive || agent.kind == .onePassword
+                               recommendation: agent.kind == .secretive || agent.kind == .onePassword || agent.kind == .franger
                                    ? "Check the key's approval setting in \(agent.name)."
                                    : "Load keys with a time limit and confirmation (`ssh-add -t 1h -c`), or remove ones you aren't using (`ssh-add -d`).",
                                limitations: "Franger only asks the agent for its key list.", path: nil))
