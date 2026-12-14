@@ -104,8 +104,10 @@ final class ScriptedApprover: Approver, @unchecked Sendable {
         // An unverified process claiming the same name doesn't share the window.
         let impostor = PeerIdentity(pid: 99, uid: getuid(), path: "/tmp/ssh", signingID: "com.apple.openssh", teamID: nil, isPlatform: false, verified: false, ancestry: [])
         #expect(rig.agent.handle(req, connection: rig.connection(impostor)).first == 14)
-        #expect(rig.approver.asked.count == 3)
-        rig.approver.asked.removeLast()
+        #expect(rig.agent.handle(req, connection: rig.connection(impostor)).first == 14)
+        #expect(rig.approver.asked.count == 4)                // and gets no window of its own
+        #expect(rig.approver.asked.last?.approvalWindow == nil)
+        rig.approver.asked.removeLast(2)
         // Another program doesn't share the window.
         let other = PeerIdentity(pid: 1, uid: getuid(), path: "/usr/bin/git", signingID: "com.apple.git", teamID: nil, isPlatform: true, verified: true, ancestry: [])
         #expect(rig.agent.handle(req, connection: rig.connection(other)).first == 14)
@@ -120,7 +122,7 @@ final class ScriptedApprover: Approver, @unchecked Sendable {
         rig.agent.unlock()
 
         let log = rig.log.entries()
-        #expect(log.map(\.decision) == ["denied", "approved", "approved (window)", "approved", "approved", "approved", "blocked (lockdown)"])
+        #expect(log.map(\.decision) == ["denied", "approved", "approved (window)", "approved", "approved", "approved", "approved", "blocked (lockdown)"])
         #expect(log.allSatisfy { $0.key == rig.provider.identity.fingerprint && ($0.client.contains("ssh") || $0.client.contains("git")) })
         #expect(SSHInventory.facts(rig.log.path, home: rig.dir)?.mode == 0o600)
     }

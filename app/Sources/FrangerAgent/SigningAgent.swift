@@ -204,7 +204,9 @@ public final class SigningAgent: @unchecked Sendable {
         let forwarded = bindings.contains { $0.forwarding }
         let destination = bindings.last
         let purpose = Self.purpose(of: data)
-        let windowSeconds: Int? = if case .window(let s) = policy.approval { s } else { nil }
+        // Windows only for programs with a verified identity: an unverified process is asked every time (a PID can be
+        // reused, and a name can be claimed).
+        let windowSeconds: Int? = if case .window(let s) = policy.approval, connection.peer.clientKey != nil { s } else { nil }
         let request = SigningRequest(key: identity, client: connection.peer, purpose: purpose, destination: destination,
                                      forwarded: forwarded, approvalWindow: windowSeconds)
         func finish(_ d: Decision, _ reason: String, _ reply: [UInt8]) -> [UInt8] {
@@ -240,15 +242,12 @@ public final class SigningAgent: @unchecked Sendable {
 
         var decision = Decision.approved
         var context: ApprovalContext?
-        // A window belongs to a verified program, or else to that one process: a process can't borrow another's window
-        // by claiming its name.
-        let peer = connection.peer
-        let windowKey = identity.id + "|" + (peer.clientKey ?? "unverified:\(peer.pid):\(peer.path ?? "?")")
+        let windowKey = identity.id + "|" + (connection.peer.clientKey ?? "")
         switch policy.approval {
         case .none:
             decision = .approvedByPolicy
         case .window:
-            if let until = lock.withLock({ windows[windowKey] }), ContinuousClock.now < until {
+            if windowSeconds != nil, let until = lock.withLock({ windows[windowKey] }), ContinuousClock.now < until {
                 decision = .approvedByWindow
             } else {
                 fallthrough
