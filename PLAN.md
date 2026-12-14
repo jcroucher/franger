@@ -356,7 +356,7 @@ Bundling GPL or AGPL code would impose its terms on Franger, so every licence is
 - Generate an SBOM, licence notices (including Gitleaks' own Go dependencies), a vulnerability report and build provenance; pursue reproducible builds.
   - **Built (Dec 2026):** `scripts/go-notices.swift` reads the module list Go embeds in the Gitleaks and OSV-Scanner binaries, downloads each module from the Go proxy at build time, checks it against the binary's own `h1:` checksum, and collects every top-level licence file (65 + 187 modules). It fails on any mismatch or missing licence. `scripts/sbom.swift` writes an SPDX 2.3 SBOM (`Contents/Resources/sbom.spdx.json`) covering bundled components with their shipped SHA-256, Swift packages and those Go modules. The swift-secp256k1, libsecp256k1 and swift-crypto licences are now bundled. Both run from `vendor.sh`.
 - Sign everything with Developer ID (CCFuse team), with the hardened runtime and notarisation.
-- Updates: authenticated metadata, expiry and anti-rollback.
+- Updates: authenticated metadata, expiry and anti-rollback. **Checks built (Dec 2026):** `Updates.verify` (threshold Ed25519 signatures, product and channel, expiry and maximum validity, anti-rollback and anti-freeze), `checkDownload` (exact size and SHA-256) and `checkSignature` (Developer ID team requirement). The fetcher and installer wait for the signed release. Design: `docs/m5/updates.md`.
 - Watch upstream advisories and ship patch releases for security fixes. Bundling makes Franger responsible for its components' updates.
 
 ## 9. User experience
