@@ -52,7 +52,7 @@ public final class Broker: @unchecked Sendable {
         /// anything that isn't a canonical path or a plain name, so everything is shown in full: nothing is cut short.
         /// (`display` is a second line of defence against control characters.)
         /// One short line for the system dialog, built from capped parts so it never needs cutting: the program's
-        /// file name and where it lives (as a category: an attacker can shape a path, not which category it's in),
+        /// file name and who could have put it there (`Broker.location`),
         /// its hash prefix, the argument and secret counts, and the project's name.
         public var headline: String {
             func cap(_ t: String, _ n: Int) -> String { t.count <= n ? t : String(t.prefix(n - 1)) + "…" }
@@ -360,15 +360,24 @@ public final class Broker: @unchecked Sendable {
         return nil
     }
 
-    /// Where a program lives, as a category for the short prompt.
+    /// Who could have put the program there, decided from the file system, not from the path's text (an
+    /// attacker can shape a path, e.g. /System/Volumes/Data/…, but not the volume or the ownership):
+    /// - "macOS, read-only": on a read-only volume (the sealed system volume);
+    /// - "replaceable by you": the file or any folder above it is yours or writable by you, so any program running
+    ///   as you could have put it there (home folder, Homebrew, most of /Applications);
+    /// - "admin-installed": anything else.
     public static func location(of path: String) -> String {
-        let home = NSHomeDirectory()
-        for (prefix, name) in [("/System/", "macOS"), ("/usr/bin/", "macOS"), ("/bin/", "macOS"), ("/usr/sbin/", "macOS"), ("/sbin/", "macOS"),
-                               ("/Applications/", "Applications"), ("/opt/homebrew/", "Homebrew"), ("/usr/local/", "/usr/local"),
-                               (home + "/", "your home folder")] where path.hasPrefix(prefix) {
-            return name
+        var fs = statfs()
+        guard path.hasPrefix("/"), statfs(path, &fs) == 0 else { return "unknown location" }
+        if fs.f_flags & UInt32(MNT_RDONLY) != 0 { return "macOS, read-only" }
+        var p = path
+        while true {
+            var st = stat()
+            if lstat(p, &st) != 0 || st.st_uid == getuid() || access(p, W_OK) == 0 { return "replaceable by you" }
+            if p == "/" { return "admin-installed" }
+            p = (p as NSString).deletingLastPathComponent
+            if p.isEmpty { p = "/" }
         }
-        return "unusual location"
     }
 
     /// SHA-256 of a regular file, read through one descriptor opened without following links and checked with

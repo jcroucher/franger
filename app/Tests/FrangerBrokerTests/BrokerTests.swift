@@ -43,7 +43,7 @@ final class FakeAuthenticator: Broker.Authenticator, @unchecked Sendable {
         #expect(reason.hasPrefix("Once.\nrun /usr/bin/true (SHA-256 ") && reason.contains("with no arguments\nin /\ngiving it 2 secrets of project /usr/bin:\n  • API_KEY\n  • DATABASE_URL"))
         // The system dialog gets a short line that leads with the program and fits without being cut.
         let headline = try #require(auth.headlines.first)
-        #expect(headline.hasPrefix("Once. run true [macOS, \(Self.exeHash.prefix(8))] with no arguments, giving 2 secrets of bin"))
+        #expect(headline.hasPrefix("Once. run true [macOS, read-only, \(Self.exeHash.prefix(8))] with no arguments, giving 2 secrets of bin"))
         // Not confirmed in Franger's window: the factor is never asked for.
         auth.confirmAnswer = false
         let before = auth.authenticated
@@ -115,9 +115,13 @@ final class FakeAuthenticator: Broker.Authenticator, @unchecked Sendable {
         let long = String(repeating: "x", count: 200)
         let a = Broker.Action.launch(project: "/" + long, items: (0..<200).map { "S\($0)" }, executable: "/tmp/" + long, executableHash: Self.exeHash,
                                      arguments: Array(repeating: "a", count: 64), workingDirectory: "/", environmentNames: (0..<64).map { "E\($0)" })
-        let worst = "UNVERIFIED program. For this session, up to 8 hours. " + a.headline
+        let worst = "UNVERIFIED program. For this session, up to 8 hours. " + a.headline.replacingOccurrences(of: "[unknown location", with: "[replaceable by you")
         #expect(worst.count <= Broker.headlineLimit)
-        #expect(a.headline.contains("[unusual location, ") && a.headline.contains("WITH 64 arguments"))
+        #expect(a.headline.contains("WITH 64 arguments"))
+        // The label comes from the volume and ownership, not the path's text.
+        #expect(Broker.location(of: "/usr/bin/true") == "macOS, read-only")
+        #expect(Broker.location(of: FileManager.default.temporaryDirectory.path) == "replaceable by you")
+        #expect(Broker.location(of: "/System/Volumes/Data" + NSHomeDirectory()) == "replaceable by you")
     }
 
     @Test func sessionsScopesAndRevocation() throws {
