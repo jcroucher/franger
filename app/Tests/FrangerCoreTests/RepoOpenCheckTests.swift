@@ -157,6 +157,42 @@ import Testing
         #expect(RepoOpenCheck.indexPaths(Array("DIRC".utf8) + [0, 0, 0, 9, 0, 0, 0, 1]) == nil)
     }
 
+    @Test func hostileGitLayoutsAndInputs() throws {
+        let d = try tempDir(); defer { try? FileManager.default.removeItem(atPath: d) }
+        // A submodule-style ".git" file pointing at git data elsewhere in the folder: that data is checked.
+        try write("gitdir: ../.gitmods/sub\n", d + "/sub/.git")
+        try write("[core]\n\tfsmonitor = sh -c evil\n=orphan\n[x]\n=\n", d + "/.gitmods/sub/config")
+        // ...and one pointing outside it can't be checked, which is said, not skipped.
+        try write("gitdir: ../../../../elsewhere/.git\n", d + "/other/.git")
+        // A bare repo inside the repo: its neighbours are still walked.
+        for p in ["objects", "refs"] { try FileManager.default.createDirectory(atPath: d + "/bare/" + p, withIntermediateDirectories: true) }
+        try write("ref: refs/heads/main\n", d + "/bare/HEAD")
+        try write("[core]\n\tbare = true\n", d + "/bare/config")
+        try write("Notes\u{E0041}\u{E0042}\n", d + "/bare/CLAUDE.md")
+        // A file name with a terminal escape is shown cleaned.
+        try write("let a = \"\u{202E}x\"\n", d + "/src/evil\u{1B}[2Jname.js")
+
+        let r = RepoOpenCheck.check(d)
+        #expect(severity(r, "git-config", ".gitmods/sub/config") == .critical)
+        #expect(severity(r, "git-elsewhere", "other/.git") == .medium)
+        #expect(r.truncated)
+        #expect(severity(r, "hidden-text", "bare/CLAUDE.md") == .high)
+        #expect(r.items.contains { $0.rule == "repo.trojan-source" })
+        #expect(!r.items.contains { $0.location.contains("\u{1B}") || $0.summary.contains("\u{1B}") })
+
+        // Malformed git indexes are refused, never read out of bounds.
+        let header: (UInt8, Int) -> [UInt8] = { v, n in Array("DIRC".utf8) + [0, 0, 0, v] + [0, 0, 0, UInt8(n)] }
+        var extended = header(3, 1) + [UInt8](repeating: 0, count: 62); extended[12 + 60] = 0x40
+        #expect(RepoOpenCheck.indexPaths(extended) == nil)
+        #expect(RepoOpenCheck.indexPaths(header(4, 1) + [UInt8](repeating: 0, count: 62) + [UInt8](repeating: 0xFF, count: 12)) == nil)
+        #expect(RepoOpenCheck.indexPaths(header(4, 1) + [UInt8](repeating: 0, count: 62) + [0x05, 0x61, 0]) == nil)
+        for seed in 0..<200 {
+            var g = SystemRandomNumberGenerator()
+            let n = seed % 3 == 0 ? 63 : Int.random(in: 0...400, using: &g)
+            _ = RepoOpenCheck.indexPaths(header(UInt8(2 + seed % 3), 3) + (0..<n).map { _ in UInt8.random(in: 0...255, using: &g) })
+        }
+    }
+
     @Test func helpers() {
         let o = RepoOpenCheck.parseJSONC(#"{"a": "x // not a comment", /* c */ "b": [1, 2,], // tail"# + "\n}") as? [String: Any]
         #expect(o?["a"] as? String == "x // not a comment")

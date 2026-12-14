@@ -28,7 +28,9 @@ public enum RepoOpenCheck {
         public let summary: String
         public let snippet: String?  // cleaned, redacted, bounded
 
-        public var location: String { line.map { "\(path):\($0)" } ?? path }
+        /// The path made safe to show (no control or direction characters); `path` stays exact for Finder.
+        public var displayPath: String { DependencyScan.display(path, limit: 300) }
+        public var location: String { line.map { "\(displayPath):\($0)" } ?? displayPath }
     }
 
     public struct Report: Sendable {
@@ -298,16 +300,18 @@ public enum RepoOpenCheck {
             let flags = Int(b[i + 60]) << 8 | Int(b[i + 61])
             i += 62
             if version >= 3, flags & 0x4000 != 0 { i += 2 }
+            guard i < b.count else { return nil }
             var name: [UInt8]
             if version == 4 {
-                var strip = 0, byte = 0x80, first = true // git's offset varint
+                var strip = 0, byte = 0x80, first = true, length = 0 // git's offset varint
                 while byte & 0x80 != 0 {
-                    guard i < b.count else { return nil }
+                    length += 1
+                    guard i < b.count, length <= 4 else { return nil } // a path is never 2^28 bytes long
                     byte = Int(b[i]); i += 1
                     strip = first ? byte & 0x7F : ((strip + 1) << 7) | (byte & 0x7F)
                     first = false
                 }
-                guard strip <= previous.count else { return nil }
+                guard strip >= 0, strip <= previous.count, i < b.count else { return nil }
                 name = Array(previous.prefix(previous.count - strip))
             } else { name = [] }
             guard let nul = b[i...].firstIndex(of: 0) else { return nil }
@@ -345,6 +349,7 @@ extension RepoOpenCheck {
         var textBytes = 0
         var binaries = 0
         var binariesOmitted = 0, untrackedBinaries = 0
+        var checkedGitDirs = Set<String>()
         var tracked: Set<String>? // paths in git's index; nil when there's no index to read
         var packageJSONs: [String] = []
 
@@ -357,7 +362,7 @@ extension RepoOpenCheck {
         mutating func add(_ rule: String, _ severity: Severity, _ trigger: Trigger, _ path: String, line: Int? = nil,
                           _ summary: String, snippet: String? = nil) {
             items.append(Item(rule: "repo." + rule, severity: severity, trigger: trigger, path: path, line: line,
-                              summary: summary, snippet: snippet.map { RepoOpenCheck.clean($0) }))
+                              summary: DependencyScan.display(summary, limit: 300), snippet: snippet.map { RepoOpenCheck.clean($0) }))
         }
 
         /// Opens root/rel refusing a symlink at every step ("." and ".." are refused too).
@@ -445,7 +450,7 @@ extension RepoOpenCheck {
                     add("embedded-git", .medium, .git, dir, "A git repository is hidden inside this one",
                         snippet: "git commands run inside \(dir) use its own settings and hooks")
                     gitDir(dir, label: dir)
-                    continue
+                    names.removeAll { ["objects", "refs", "logs"].contains($0) } // git's own data; the rest is still walked
                 }
                 for name in names {
                     let rel = dir.isEmpty ? name : dir + "/" + name
@@ -465,6 +470,7 @@ extension RepoOpenCheck {
                     case S_IFLNK:
                         symlink(fd: fd, name: name, rel: rel, dir: dir)
                     case S_IFREG:
+                        if name == ".git", !dir.isEmpty { gitDir(rel, label: rel); continue } // submodule or worktree
                         file(rel: rel, size: Int(st.st_size), mode: st.st_mode)
                     default:
                         add("special-file", .medium, .none, rel, "A device, socket or pipe is stored in the repo")
@@ -557,22 +563,50 @@ extension RepoOpenCheck {
 
         // MARK: git
 
-        mutating func gitDir(_ rel: String, label: String) {
+        /// A git path (relative to `from`, or absolute) as a path inside the folder; nil if it leads outside.
+        func resolve(_ target: String, from: String) -> String? {
+            var t = target
+            if t.hasPrefix("/") {
+                guard t.hasPrefix(root + "/") else { return nil }
+                t = String(t.dropFirst(root.count + 1))
+            }
+            var parts = target.hasPrefix("/") ? [] : from.split(separator: "/").map(String.init)
+            for p in t.split(separator: "/") {
+                if p == ".." { guard !parts.isEmpty else { return nil }; parts.removeLast() }
+                else if p != "." { parts.append(String(p)) }
+            }
+            return parts.isEmpty ? nil : parts.joined(separator: "/")
+        }
+
+        mutating func gitDir(_ rel: String, label: String, hops: Int = 0) {
             var st = stat()
             guard fstatat(rootFD, rel, &st, AT_SYMLINK_NOFOLLOW) == 0 else { return }
             if (st.st_mode & S_IFMT) == S_IFLNK {
                 add("git-link", .high, .git, rel, "The repo's git data is a link to somewhere else"); return
             }
+            guard hops < 3, checkedGitDirs.insert(rel).inserted else { return }
+            let parent = (rel as NSString).deletingLastPathComponent
             if (st.st_mode & S_IFMT) == S_IFREG {
-                if let t = text(rel, max: 4096), let g = t.split(separator: "\n").first, g.hasPrefix("gitdir:") {
-                    let target = g.dropFirst(7).trimmingCharacters(in: .whitespaces)
-                    if target.hasPrefix("/") || target.hasPrefix("..") {
-                        add("git-elsewhere", .low, .git, rel, "Git data is kept outside this folder, so Franger didn't check it", snippet: target)
-                    }
+                // A worktree or submodule: ".git" is a file naming the real git folder. Check that folder too.
+                guard let t = text(rel, max: 4096), let g = t.split(separator: "\n").first, g.hasPrefix("gitdir:") else { return }
+                let target = g.dropFirst(7).trimmingCharacters(in: .whitespaces)
+                if let inside = resolve(target, from: parent) { gitDir(inside, label: label, hops: hops + 1) }
+                else {
+                    truncated = true
+                    add("git-elsewhere", .medium, .git, rel, "Git data is kept outside this folder, so Franger couldn't check its hooks and settings",
+                        snippet: target)
                 }
                 return
             }
             let base = rel
+            if let c = text(base + "/commondir", max: 4096)?.split(separator: "\n").first {
+                let target = c.trimmingCharacters(in: .whitespaces)
+                if let inside = resolve(target, from: base) { gitDir(inside, label: label, hops: hops + 1) }
+                else {
+                    truncated = true
+                    add("git-elsewhere", .medium, .git, base + "/commondir", "Shared git data is outside this folder, so Franger couldn't check it", snippet: target)
+                }
+            }
             if let config = text(base + "/config") { gitConfig(base + "/config", config) }
             let hooks = openInside(base + "/hooks", directory: true)
             if hooks >= 0, let d = fdopendir(hooks) {
@@ -637,8 +671,9 @@ extension RepoOpenCheck {
                     section = sub.map { name + "." + $0 } ?? name
                     continue
                 }
-                let kv = line.split(separator: "=", maxSplits: 1)
-                let key = section + "." + kv[0].trimmingCharacters(in: .whitespaces).lowercased()
+                let kv = line.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+                guard let name = kv.first?.trimmingCharacters(in: .whitespaces), !name.isEmpty else { continue }
+                let key = section + "." + name.lowercased()
                 let value = kv.count > 1 ? kv[1].trimmingCharacters(in: .whitespaces) : "true"
                 let lower = value.lowercased()
                 let ln = n + 1
