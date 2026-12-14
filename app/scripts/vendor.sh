@@ -10,6 +10,10 @@
 # - libfido2 (+ libcbor, OpenSSL's libcrypto), for YubiKeys: copied from Homebrew's build and relinked to load from
 #   the app's Frameworks folder. A release build (M5) compiles these from pinned sources instead.
 #
+# - Licence notices for the Go modules inside Gitleaks and OSV-Scanner (scripts/go-notices.swift: each module is
+#   downloaded from the Go proxy at build time and checked against the checksum recorded in the binary).
+# - An SPDX SBOM of all of the above plus the Swift packages (scripts/sbom.swift): Contents/Resources/sbom.spdx.json.
+#
 # Writes Contents/Resources/components.json (name, version, source, licence, SHA-256 of each bundled file), which
 # the app shows on its Trusted Components page and checks the files against. Licence texts go to
 # Contents/Resources/Licenses.
@@ -64,6 +68,7 @@ install -m 755 $TMP/gitleaks $MACOS/gitleaks
 cp $TMP/LICENSE $LIC/gitleaks-LICENSE.txt
 /bin/rm -r $TMP
 entry Gitleaks $GITLEAKS_VERSION "github.com/gitleaks/gitleaks release, SHA-256 pinned" MIT $MACOS/gitleaks ${GITLEAKS_SHA256[$ARCH]}
+swift scripts/go-notices.swift $MACOS/gitleaks $CACHE/go-modules $LIC/gitleaks-go-modules.txt $CACHE/gitleaks-go-modules.json
 
 # --- OSV-Scanner ----------------------------------------------------------------------------------------------
 OSV_ARCH=$([[ $ARCH == arm64 ]] && echo arm64 || echo amd64)
@@ -87,6 +92,14 @@ fetch "https://raw.githubusercontent.com/google/osv-scanner/v$OSV_VERSION/LICENS
 install -m 755 $OSV_BIN $MACOS/osv-scanner
 cp $CACHE/osv-scanner-$OSV_VERSION-LICENSE $LIC/osv-scanner-LICENSE.txt
 entry OSV-Scanner $OSV_VERSION "github.com/google/osv-scanner release, SHA-256 pinned" Apache-2.0 $MACOS/osv-scanner ${OSV_SHA256[$ARCH]}
+swift scripts/go-notices.swift $MACOS/osv-scanner $CACHE/go-modules $LIC/osv-scanner-go-modules.txt $CACHE/osv-scanner-go-modules.json
+
+# --- Swift packages compiled into Franger ---------------------------------------------------------------------
+SECP=.build/checkouts/swift-secp256k1
+[[ -f $SECP/LICENSE ]] || { print -u2 "vendor: build first (swift build) so the package checkouts exist"; exit 1; }
+cp $SECP/LICENSE $LIC/swift-secp256k1-LICENSE.txt
+cp $SECP/Sources/libsecp256k1/COPYING $LIC/libsecp256k1-COPYING.txt
+cp $SECP/Sources/P256K/swift-crypto/LICENSE.txt $LIC/swift-crypto-LICENSE.txt
 
 # --- libfido2 and its dependencies ----------------------------------------------------------------------------
 if [[ -f $MACOS/frangerctl ]]; then
@@ -117,4 +130,5 @@ if [[ -f $MACOS/frangerctl ]]; then
 fi
 
 print "[${(j:,:)entries}]" > $APP/Contents/Resources/components.json
+swift scripts/sbom.swift $APP Package.resolved $CACHE/gitleaks-go-modules.json $CACHE/osv-scanner-go-modules.json
 print "vendor: bundled ${#entries} component(s)"
