@@ -179,6 +179,9 @@ import Testing
         // Whitespace git skips, a header with a setting on the same line, and a byte-order mark.
         try write("gitdir: ../.gitmods/ws\n", d + "/ws/.git")
         try write("\u{FEFF}[core]\n\u{0B}\u{0C} sshCommand = evil\n[core] fsmonitor = evil2\n[x]\n\tfsmonitor = false ; fine\n", d + "/.gitmods/ws/config")
+        // A comment character inside quotes, and a value continued on the next line.
+        try write("gitdir: ../.gitmods/q\n", d + "/q/.git")
+        try write("[core]\n\thooksPath = .husky\"#/../../../elsewhere\"\n\tfsmonitor = fal\\\nse-but-not\n", d + "/.gitmods/q/config")
         // A bare repo inside the repo: its neighbours are still walked.
         for p in ["objects", "refs"] { try FileManager.default.createDirectory(atPath: d + "/bare/" + p, withIntermediateDirectories: true) }
         try write("ref: refs/heads/main\n", d + "/bare/HEAD")
@@ -198,6 +201,14 @@ import Testing
         #expect(ws.contains { $0.snippet?.hasPrefix("core.sshcommand") == true && $0.line == 2 })
         #expect(ws.contains { $0.severity == .critical && $0.line == 3 })
         #expect(ws.count == 2)
+        // Values decode as git decodes them.
+        #expect(RepoOpenCheck.gitValue(##" .husky"#/../../x" # c"##).value == ".husky#/../../x")
+        #expect(RepoOpenCheck.gitValue(#"  a   b ; c"#).value == "a b")
+        #expect(RepoOpenCheck.gitValue(#"fal\"#).continues)
+        #expect(RepoOpenCheck.gitValue(#""tr\"ue""#).value == #"tr"ue"#)
+        let q = r.items.filter { $0.path == ".gitmods/q/config" }
+        #expect(q.contains { $0.summary.contains("outside the repo") })
+        #expect(q.contains { $0.severity == .critical })
         #expect(severity(r, "git-elsewhere", "oddptr/.git") == .medium)
         #expect(severity(r, "git-elsewhere", ".gitmods/ls ") == .medium) // git keeps the trailing space, so does Franger
         #expect(RepoOpenCheck.Checker.gitLines("a\r\nb\u{2028}c\r\r\n") == ["a", "b\u{2028}c\r", ""])

@@ -324,6 +324,33 @@ public enum RepoOpenCheck {
         return paths
     }
 
+    /// A git config value decoded as git decodes it: quotes removed (a comment starts only outside them), \\ \" \n
+    /// \t \b escapes, runs of whitespace outside quotes collapsed to one space, the ends trimmed. `continues` is true
+    /// when the line ends in a backslash.
+    static func gitValue(_ s: String, continuing: Bool = false) -> (value: String, continues: Bool) {
+        let space: Set<Unicode.Scalar> = [" ", "\t", "\r", "\u{0B}", "\u{0C}"]
+        var out = String.UnicodeScalarView(), quoted = false, pendingSpace = false
+        var it = s.unicodeScalars.makeIterator()
+        while let c = it.next() {
+            if !quoted, space.contains(c) { if !out.isEmpty || continuing { pendingSpace = true }; continue }
+            if !quoted, c == "#" || c == ";" { break }
+            if pendingSpace { out.append(" "); pendingSpace = false }
+            if c == "\"" { quoted.toggle(); continue }
+            if c == "\\" {
+                guard let e = it.next() else { return (String(out), true) }
+                switch e {
+                case "n": out.append("\n")
+                case "t": out.append("\t")
+                case "b": out.append("\u{08}")
+                default: out.append(e) // \\ and \" (git rejects others; keeping the character fails safe)
+                }
+                continue
+            }
+            out.append(c)
+        }
+        return (String(out), false)
+    }
+
     static let agentFileNames: Set<String> = ["CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", "AGENT.md", "GEMINI.md",
                                               ".cursorrules", ".windsurfrules", ".clinerules", ".goosehints",
                                               "copilot-instructions.md"]
@@ -706,8 +733,12 @@ extension RepoOpenCheck {
             // Git's isspace: space, tab, CR, vertical tab, form feed. A UTF-8 byte-order mark at the start is skipped.
             let ws = CharacterSet(charactersIn: " \t\r\u{0B}\u{0C}")
             let body = text.hasPrefix("\u{FEFF}") ? String(text.dropFirst()) : text
-            for (n, raw) in Checker.gitLines(body).enumerated() {
-                var line = raw.trimmingCharacters(in: ws)
+            let lines = Checker.gitLines(body)
+            var next = 0
+            while next < lines.count {
+                let n = next
+                next += 1
+                var line = lines[n].trimmingCharacters(in: ws)
                 if line.isEmpty || line.hasPrefix("#") || line.hasPrefix(";") { continue }
                 if line.hasPrefix("["), let close = line.firstIndex(of: "]") {
                     let inner = line[line.index(after: line.startIndex)..<close]
@@ -722,9 +753,15 @@ extension RepoOpenCheck {
                 let kv = line.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
                 guard let name = kv.first?.trimmingCharacters(in: ws), !name.isEmpty else { continue }
                 let key = section + "." + name.lowercased()
-                var value = kv.count > 1 ? kv[1].trimmingCharacters(in: ws) : "true"
-                if !value.hasPrefix("\""), let c = value.firstIndex(where: { $0 == "#" || $0 == ";" }) {
-                    value = value[..<c].trimmingCharacters(in: ws) // an unquoted comment after the value
+                var value = "true"
+                if kv.count > 1 {
+                    // Decode as git does; a trailing backslash continues the value on the next line.
+                    var (v, more) = RepoOpenCheck.gitValue(String(kv[1]))
+                    while more, next < lines.count {
+                        let (w, m) = RepoOpenCheck.gitValue(lines[next], continuing: true)
+                        v += w; more = m; next += 1
+                    }
+                    value = v
                 }
                 let lower = value.lowercased()
                 let ln = n + 1
