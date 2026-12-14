@@ -362,14 +362,20 @@ public final class Broker: @unchecked Sendable {
 
     /// Who could have put the program there, decided from the file system, not from the path's text (an
     /// attacker can shape a path, e.g. /System/Volumes/Data/…, but not the volume or the ownership):
-    /// - "macOS, read-only": on a read-only volume (the sealed system volume);
+    /// - "macOS, read-only": on the sealed system volume (the read-only root file system mounted at "/");
     /// - "replaceable by you": the file or any folder above it is yours or writable by you, so any program running
     ///   as you could have put it there (home folder, Homebrew, most of /Applications);
     /// - "admin-installed": anything else.
     public static func location(of path: String) -> String {
         var fs = statfs()
         guard path.hasPrefix("/"), statfs(path, &fs) == 0 else { return "unknown location" }
-        if fs.f_flags & UInt32(MNT_RDONLY) != 0 { return "macOS, read-only" }
+        let flags = fs.f_flags
+        let mountPoint = withUnsafeBytes(of: fs.f_mntonname) { String(decoding: $0.prefix(while: { $0 != 0 }), as: UTF8.self) }
+        // Only the sealed system volume itself: mounted at "/", the root file system, read-only. A read-only disk
+        // image you mounted isn't it.
+        if mountPoint == "/", flags & UInt32(MNT_ROOTFS) != 0, flags & UInt32(MNT_RDONLY) != 0 { return "macOS, read-only" }
+        // Volumes you mounted, network volumes and volumes that ignore ownership: anyone could have put it there.
+        if fs.f_owner == getuid() || flags & UInt32(MNT_LOCAL) == 0 || flags & UInt32(MNT_IGNORE_OWNERSHIP) != 0 { return "replaceable by you" }
         var p = path
         while true {
             var st = stat()
