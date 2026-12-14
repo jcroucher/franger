@@ -24,6 +24,7 @@ enum DevSnapshots {
             ("2b-projects-file", .projects, { NotificationCenter.default.post(name: .init("FrangerSelectFirstEnvFile"), object: nil) }),
             ("3-secrets", .secrets, {}),
             ("3b-credentials", .credentials, {}),
+            ("3c-credentials-ssh", .credentials, { NotificationCenter.default.post(name: .init("FrangerScrollToSSH"), object: nil) }),
             ("4-audit", .audit, {}),
             ("4b-audit-areas", .audit, { NotificationCenter.default.post(name: .init("FrangerScrollToAuditAreas"), object: nil) }),
             ("4c-audit-deps", .audit, { NotificationCenter.default.post(name: .init("FrangerScrollToAuditAreas"), object: "deps") }),

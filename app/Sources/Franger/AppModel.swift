@@ -103,6 +103,27 @@ final class AppModel {
         }
     }
 
+    var isCheckingSSHAgents = false
+
+    /// Asks every SSH agent for its keys, including ones that may show a prompt (1Password asks to be unlocked).
+    /// Only ever started by the user; background scans skip those agents.
+    func checkAllSSHAgents() {
+        guard !isCheckingSSHAgents, result != nil else { return }
+        isCheckingSSHAgents = true
+        Task {
+            let report = await Task.detached(priority: .userInitiated) { SSHInventory.scan(agents: .all) }.value
+            if var r = result {
+                let firstSeen = Dictionary(r.findings.map { ($0.id, $0.firstSeen) }, uniquingKeysWith: { a, _ in a })
+                r.ssh = report
+                r.findings = (r.findings.filter { !$0.rule.hasPrefix("ssh.") }
+                    + SSHInventory.findings(from: report).map { f in firstSeen[f.id].map(f.withFirstSeen) ?? f })
+                    .sorted { ($0.severity, $1.title) > ($1.severity, $0.title) }
+                result = r
+            }
+            isCheckingSSHAgents = false
+        }
+    }
+
     var isUpdatingVulnerabilityData = false
     var vulnerabilityDataStatus: String?
 

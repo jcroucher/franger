@@ -78,6 +78,17 @@ Each finding offers a fix:
 - switch to short-lived credentials (`aws sso`, `gh auth` with the Keychain);
 - move SSH keys to the Secure Enclave (Secretive) or a hardware key (`sk-ed25519`).
 
+**SSH credentials** *(phase 1 built, Dec 2026; plan in `docs/ssh/plan.md`)*. A fuller treatment of SSH than the inventory's key list. Each property is reported on its own: an encrypted key can still be loaded in an agent and usable now.
+
+- **Built (phase 1, read-only):**
+  - `SSHInventory`, the SSH section of the Credentials page, and `frangerctl ssh`.
+  - Keys in `~/.ssh` and in identity files the settings name. Each shows its algorithm, size and SHA-256 fingerprint, read from the OpenSSH container without decrypting it; PEM keys borrow the fingerprint from their `.pub`. Also its storage (file, FIDO2, Secretive, 1Password, agent only), on-disk protection, file mode, owner, ACL and links, certificates (key ID, principals, validity), and configured hosts.
+  - The settings parser follows `Include` and applies first-value-wins. It never runs `ssh -G` or evaluates `Match`.
+  - Agents: Franger asks `SSH_AUTH_SOCK`, `IdentityAgent` sockets and Secretive for their key list over the agent protocol, natively and time-limited. The socket must belong to the user. It's the only request it makes. 1Password is only asked on "Check now", because it may prompt.
+  - Findings: key, folder and config permissions; ACLs; DSA and short RSA keys; a mismatched `.pub`; expired or expiring certificates; agent forwarding to every host or to named hosts; `UseKeychain`; `Match exec`; and agents holding keys whose confirmation and expiry can't be known. The no-passphrase finding is now high.
+- **Next (phase 2, the MVP):** guided fixes that preview, run and verify: adding a passphrase (`ssh-keygen -p` in a PTY, with the passphrase typed into ssh-keygen's own prompts, then the fingerprint and encryption checked again), permission repair, unloading or reloading with `-t`/`-c`, and scoped config edits with a diff. All at user privilege, so this doesn't wait for M5.
+- **Later:** phase 3 (change monitoring and a rotation wizard) builds on the M4 monitor, which already watches `~/.ssh` reads. Phase 4 (Franger's own signing agent) belongs with the M5 broker and session agent. Phase 5 (Secure Enclave and YubiKey keys) reuses M3's factors. Phase 6 (iPad approval, ES prevention) comes after M6.
+
 ### 5.3 Protect
 
 **Encrypted env files and launcher** *(built, M2–M3)*.
@@ -338,6 +349,7 @@ Explain each macOS permission at the moment it's needed.
 | M3 — strong approval | YubiKey and Touch ID policies, combined factors, revocation, recovery | Policies enforced by key wrapping; bypass and recovery tests pass | Done; real YubiKey check passed (`docs/m3`) |
 | M4 — monitoring | eslogger provider, asset rules, correlation, baseline, Live Monitor | Simulated access detected with provenance; resource limits met | Done; live run passed (`docs/m4`) |
 | M4.5 — infostealer defence, no entitlement | Credential inventory, safe installs, stealer rules as alerts, incident mode, the M4.5 audit areas (§5.4) | A simulated npm stealer finds nothing in a safe install; each behaviour is alerted; incident mode lists the right actions | Built (Dec 2026). Login items wait for M5 (root) |
+| SSH — credential security (`docs/ssh/plan.md`) | Phases 1–6: inventory, guided fixes, monitoring and rotation, signing agent, hardware keys, remote approval | MVP: an unencrypted key is found, fixed with a passphrase through a safe prompt, verified, and its agent state shown, with no terminal | Phase 1 built (Dec 2026); phase 2 next |
 | M5 — release hardening | Developer ID signing and notarisation, broker and session agent, libraries built from source, licence notices, updates, security review | Signed, notarised release; independent review of privileged boundaries | Next, in parallel |
 | M6 — native Endpoint Security | Native client in all three modes' terms (§7.1): notifications first, then AUTH; system-extension packaging; stealer rules become blocking | Stable native monitoring in full and developer mode; tested blocking and safe failure; reduced mode unchanged | Started: notification client, `franger-es`, mode detection and UI built. Developer mode to be verified in a SIP-off VM; full mode needs the entitlement |
 | M7 — protected files | Vaults, file and folder modes, gatekeeper, protected-items list, Finder action | Real apps run unchanged on protected data; unapproved access denied and reported; lock, restore and crash recovery tested | After M6 |

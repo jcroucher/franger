@@ -442,7 +442,7 @@ public enum CredentialInventory {
             }
             items.append(CredentialItem(path: path, displayPath: tilde(path, home: home), tool: "SSH", kind: .sshKey, state: state,
                                         detail: detail + (info.mode & 0o077 != 0 ? " Readable by other users (mode \(String(info.mode, radix: 8)))." : ""),
-                                        permissions: info.mode, severity: info.mode & 0o044 != 0 ? .high : .medium, fix: fix))
+                                        permissions: info.mode, severity: .high, fix: fix))
         }
         return items
     }
