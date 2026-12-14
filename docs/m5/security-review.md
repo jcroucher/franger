@@ -36,7 +36,7 @@ or firm outside the project before a public release.
 | 9 | Low | **Update thresholds** counted key ids, not distinct keys. | **Fixed.** |
 | 9 | Low | **The remote-signing companion** accepted a login with no session binding. | **Fixed:** it refuses. |
 | 9 | Low | **Agent socket:** malware can hold all 16 connections or queue prompts, so the agent stops answering. | **Accepted.** Same-user malware can already deny service in many ways. Signatures aren't affected (fail closed). Revisit with the broker's XPC service. |
-| — | Medium | **Broker prompts:** truncated lists, look-alike Unicode, and details out of view. | **Fixed.**<br>• Requests that can't be shown plainly are refused.<br>• Paths must be canonical.<br>• Names are identifiers.<br>• Arguments are capped at 2 KB; the prompt at 4 KB, with the scope and secrets first. |
+| — | Medium | **Broker prompts:** truncated lists, look-alike Unicode, and details out of view. | **Fixed.**<br>• Requests that can't be shown plainly are refused.<br>• Paths must be canonical.<br>• Names are identifiers.<br>• Arguments are capped at 2 KB and the full request at 4 KB.<br>• The system Touch ID dialog, which cuts long text short, gets only a short line (at most 160 characters) that starts with the program, the argument count and the secret count.<br>• The full request goes to Franger's own window, which must show all of it and get a confirmation before asking for the factor (an `Authenticator` requirement, to be built with the broker's XPC service). |
 
 ## Known limits (documented, not findings)
 

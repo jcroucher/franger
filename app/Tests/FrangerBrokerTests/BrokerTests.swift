@@ -6,7 +6,10 @@ import Testing
 final class FakeAuthenticator: Broker.Authenticator, @unchecked Sendable {
     var answer = true
     var seen: [(Broker.Challenge, String)] = []
-    func authenticate(_ c: Broker.Challenge, reason: String) -> Bool { seen.append((c, reason)); return answer }
+    var headlines: [String] = []
+    func authenticate(_ c: Broker.Challenge, headline: String, details: String) -> Bool {
+        seen.append((c, details)); headlines.append(headline); return answer
+    }
 }
 
 @Suite struct BrokerTests {
@@ -36,7 +39,10 @@ final class FakeAuthenticator: Broker.Authenticator, @unchecked Sendable {
         #expect(c.requirement == .existingFactor && c.caller == "ABCDE12345:com.ccfuse.frangerctl")
         let g = try b.approve(c.id, from: cli)
         let reason = try #require(auth.seen.first?.1)
-        #expect(reason.hasPrefix("Franger: Once. give 2 secrets of project /usr/bin:\n  • API_KEY\n  • DATABASE_URL\nto /usr/bin/true"))
+        #expect(reason.hasPrefix("Once.\nrun /usr/bin/true (SHA-256 ") && reason.contains("with no arguments\nin /\ngiving it 2 secrets of project /usr/bin:\n  • API_KEY\n  • DATABASE_URL"))
+        // The system dialog gets a short line that leads with the program and fits without being cut.
+        let headline = try #require(auth.headlines.first)
+        #expect(headline.hasPrefix("run /usr/bin/true (0 arguments) with 2 secrets") && headline.count <= Broker.headlineLimit)
 
         // Crafted names and paths are refused, not shortened.
         for bad in [Broker.Action.launch(project: Self.proj, items: ["A\n  • (nothing else)\u{1b}[2K"], executable: Self.exe, executableHash: Self.exeHash),

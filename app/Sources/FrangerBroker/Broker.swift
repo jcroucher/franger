@@ -51,18 +51,35 @@ public final class Broker: @unchecked Sendable {
         /// For the prompt and the evidence log: names only, never values. `Broker.validate` has already refused
         /// anything that isn't a canonical path or a plain name, so everything is shown in full: nothing is cut short.
         /// (`display` is a second line of defence against control characters.)
+        /// One short line for the system dialog: what runs (or what happens), how many secrets, how many
+        /// arguments. Paths are shortened from the left with "…", keeping the file name.
+        public var headline: String {
+            func tail(_ p: String, _ n: Int) -> String { p.count <= n ? p : "…" + p.suffix(n - 1) }
+            func plural(_ n: Int, _ w: String) -> String { "\(n) \(w)\(n == 1 ? "" : "s")" }
+            switch self {
+            case .launch(_, let items, let e, _, let a, _, let env):
+                return "run \(tail(e, 60)) (\(plural(a.count, "argument"))) with \(plural(Set(items).count, "secret"))"
+                    + (env.isEmpty ? "" : " + \(plural(Set(env).count, "setting"))")
+            case .reveal(let p, let i): return "reveal \(i) of \(tail(p, 50))"
+            case .export(let p): return "export all secrets of \(tail(p, 60))"
+            case .changePolicy: return "change a security policy"
+            case .disableMonitoring: return "turn off monitoring"
+            case .unlockVault(let n): return "unlock vault \(n)"
+            }
+        }
+
         public var summary: String {
             func c(_ s: String, _ n: Int = 1100) -> String { SSHInventory.display(s, limit: n) }
             switch self {
             case .launch(let p, let items, let e, let h, let a, let w, let env):
                 let secrets = Array(Set(items)).sorted()
                 let others = Array(Set(env)).sorted()
-                // Most security-relevant first: which secrets and settings, to which program; arguments last.
-                return "give \(secrets.count) secret\(secrets.count == 1 ? "" : "s") of project \(c(p)):\n"
+                // The program and exactly how it's run first, then which secrets and settings it gets.
+                return "run \(c(e)) (SHA-256 \(c(h, 16))…)"
+                    + (a.isEmpty ? " with no arguments" : " with \(a.count) argument\(a.count == 1 ? "" : "s"): " + a.map { "\"" + c($0) + "\"" }.joined(separator: " "))
+                    + "\nin \(c(w))\ngiving it \(secrets.count) secret\(secrets.count == 1 ? "" : "s") of project \(c(p)):\n"
                     + secrets.map { "  • " + c($0) }.joined(separator: "\n")
-                    + (others.isEmpty ? "" : "\nand pass through: " + others.map { c($0) }.joined(separator: ", "))
-                    + "\nto \(c(e)) (SHA-256 \(c(h, 16))…), run in \(c(w))"
-                    + (a.isEmpty ? ", with no arguments" : ",\nwith \(a.count) argument\(a.count == 1 ? "" : "s"): " + a.map { "\"" + c($0) + "\"" }.joined(separator: " "))
+                    + (others.isEmpty ? "" : "\nand passing through: " + others.map { c($0) }.joined(separator: ", "))
             case .reveal(let p, let i): return "reveal \(c(i, 80)) of \(c(p, 300))"
             case .export(let p): return "export \(c(p, 300))"
             case .changePolicy(let w): return "change policy: \(c(w))"
@@ -128,9 +145,14 @@ public final class Broker: @unchecked Sendable {
 
     /// Checks the user's answer to a challenge (Touch ID with an LAContext, a YubiKey assertion over
     /// `challenge.bytes`, …). Must meet `challenge.requirement`.
+    ///
+    /// `headline` is short (at most `headlineLimit` characters) and is what goes in the system's Touch ID dialog,
+    /// which cuts long text short. `details` is the full request: an implementation MUST show it in full in
+    /// Franger's own window (scrollable, nothing cut) and get a confirmation there before asking for the factor.
     public protocol Authenticator: Sendable {
-        func authenticate(_ challenge: Challenge, reason: String) -> Bool
+        func authenticate(_ challenge: Challenge, headline: String, details: String) -> Bool
     }
+    public static let headlineLimit = 160
 
     public struct Grant: Sendable, Hashable {
         public let id: String
@@ -229,8 +251,10 @@ public final class Broker: @unchecked Sendable {
         case .once: "Once."
         case .session(let s): "For this session, up to \(s / 3600 > 0 ? "\(s / 3600) hour\(s / 3600 == 1 ? "" : "s")" : "\(s / 60) minutes")."
         }
-        let reason = "Franger: \(scopeText) \(c.action.summary)\nAsked by: \(caller.displayName)."
-        guard authenticator.authenticate(c, reason: reason) else {
+        let unverified = caller.clientKey == nil ? "UNVERIFIED program wants to " : ""
+        let headline = String(("\(unverified)\(c.action.headline). \(scopeText)").prefix(Self.headlineLimit))
+        let details = "\(scopeText)\n\(c.action.summary)\nAsked by: \(caller.displayName)\(caller.clientKey == nil ? " (UNVERIFIED)" : "")."
+        guard authenticator.authenticate(c, headline: headline, details: details) else {
             log(caller, c.action, "denied", "")
             throw Refusal("Not approved.")
         }
