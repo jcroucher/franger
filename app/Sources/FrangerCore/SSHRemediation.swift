@@ -20,6 +20,8 @@ public enum SSHRemediation {
         case unload(agentSocket: String, agentName: String, blob: [UInt8], keyName: String)
         case reload(agentSocket: String, agentName: String, keyPath: String, blob: [UInt8], encrypted: Bool)
         case setConfig(path: String, line: Int, keyword: String, from: String, to: String)
+        /// Adds a block at the top of the settings file (first value wins, so it takes effect), creating the file if needed.
+        case insertConfig(path: String, text: String)
     }
 
     /// What a file looked like when the plan was made.
@@ -205,6 +207,8 @@ public enum SSHRemediation {
                              plan: plan, tools: tools)
         case .setConfig(let path, let line, let keyword, let from, let to):
             outcome = setConfig(path: path, line: line, keyword: keyword, from: from, to: to, plan: plan, home: home, dataDirectory: dataDirectory)
+        case .insertConfig(let path, let text):
+            outcome = insertConfig(path: path, text: text, plan: plan, home: home, dataDirectory: dataDirectory)
         }
         log?.record(plan: plan, outcome: outcome)
         // Franger's own change isn't news: accept just the files it touched into the change-tracking baseline.
@@ -219,7 +223,7 @@ public enum SSHRemediation {
 
     static func changedPaths(_ kind: Kind) -> Set<String>? {
         switch kind {
-        case .restrictMode(let path, _, _), .addPassphrase(let path), .setConfig(let path, _, _, _, _): [path]
+        case .restrictMode(let path, _, _), .addPassphrase(let path), .setConfig(let path, _, _, _, _), .insertConfig(let path, _): [path]
         case .unload, .reload: nil
         }
     }
@@ -461,23 +465,13 @@ public enum SSHRemediation {
         lines[line - 1] = new
         let updated = Array(lines.joined(separator: "\n").utf8)
 
-        // Keep the old file (settings, not secrets) so the change can be undone.
-        let backups = dataDirectory + "/ssh-config-backups"
-        try? FileManager.default.createDirectory(atPath: backups, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
-        let backup = backups + "/\(stamp)-\(UUID().uuidString.prefix(4))-\((path as NSString).lastPathComponent)"
-        guard writeNew(backup, data, mode: 0o600) else { return failed("Couldn't save a copy of the old settings. Nothing was changed.") }
-
-        let temp = (path as NSString).deletingLastPathComponent + "/.\((path as NSString).lastPathComponent).franger-\(UUID().uuidString.prefix(8))"
-        guard writeNew(temp, updated, mode: Int(st.st_mode & 0o7777)) else { return failed("Couldn't write the new settings. Nothing was changed.") }
-        guard readChecked(path, snapshot: plan.snapshot).map({ var d = $0; defer { wipe(&d) }; return true }) == true else {
-            unlink(temp)
-            return failed("The settings file changed while Franger was working. Nothing was changed.")
+        var backup: String?
+        if let failure = commitConfig(path: path, mode: Int(st.st_mode & 0o7777), old: data, updated: updated, plan: plan, dataDirectory: dataDirectory, backup: { backup = $0 }) {
+            return failure
         }
-        guard rename(temp, path) == 0 else { unlink(temp); return failed("Couldn't replace the settings file. Nothing was changed.") }
 
         // Verify by reading the file again, and by what OpenSSH would now use.
-        var checks = ["Old settings saved to \(CredentialInventory.tilde(backup, home: home))."]
+        var checks = backup.map { ["Old settings saved to \(CredentialInventory.tilde($0, home: home))."] } ?? []
         let reread = FileManager.default.contents(atPath: path).map { String(decoding: $0, as: UTF8.self).components(separatedBy: "\n") } ?? []
         guard line <= reread.count, SSHInventory.splitDirective(reread[line - 1].trimmingCharacters(in: .whitespaces))?.1.first == to else {
             return Outcome(status: .unknown, message: "Written, but the line doesn't read back as expected.", checks: checks, followUps: [])
@@ -489,6 +483,89 @@ public enum SSHRemediation {
             return Outcome(status: .partial, message: "Changed, but forwarding is still on for every host.", checks: checks, followUps: [])
         }
         return Outcome(status: .verified, message: "Setting changed.", checks: checks, followUps: [])
+    }
+
+    /// Saves a copy of the old file (settings, not secrets) and swaps in the new one, only if the file is still exactly
+    /// as planned. With no old file, the new one is linked into place, which fails if one appeared meanwhile. Nil on success.
+    static func commitConfig(path: String, mode: Int, old: [UInt8]?, updated: [UInt8], plan: Plan, dataDirectory: String,
+                             backup: (String) -> Void) -> Outcome? {
+        if let old {
+            let backups = dataDirectory + "/ssh-config-backups"
+            try? FileManager.default.createDirectory(atPath: backups, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
+            let copy = backups + "/\(stamp)-\(UUID().uuidString.prefix(4))-\((path as NSString).lastPathComponent)"
+            guard writeNew(copy, old, mode: 0o600) else { return failed("Couldn't save a copy of the old settings. Nothing was changed.") }
+            backup(copy)
+        }
+        let temp = (path as NSString).deletingLastPathComponent + "/.\((path as NSString).lastPathComponent).franger-\(UUID().uuidString.prefix(8))"
+        guard writeNew(temp, updated, mode: mode) else { return failed("Couldn't write the new settings. Nothing was changed.") }
+        if old != nil {
+            guard readChecked(path, snapshot: plan.snapshot).map({ var d = $0; defer { wipe(&d) }; return true }) == true else {
+                unlink(temp)
+                return failed("The settings file changed while Franger was working. Nothing was changed.")
+            }
+            guard rename(temp, path) == 0 else { unlink(temp); return failed("Couldn't replace the settings file. Nothing was changed.") }
+        } else {
+            defer { unlink(temp) }
+            guard link(temp, path) == 0 else { return failed("A settings file appeared while Franger was working. Nothing was changed.") }
+        }
+        return nil
+    }
+
+    static func insertConfig(path: String, text: String, plan: Plan, home: String, dataDirectory: String) -> Outcome {
+        var st = stat()
+        let exists = lstat(path, &st) == 0
+        var old: [UInt8]?
+        if exists {
+            guard st.st_mode & S_IFMT == S_IFREG, st.st_uid == getuid(), st.st_nlink == 1 else {
+                return failed("The settings file is now a link, someone else's, or not a file. Nothing was changed.")
+            }
+            guard let data = readChecked(path, snapshot: plan.snapshot) else { return failed("The settings file changed since Franger read it. Nothing was changed; scan again.") }
+            old = data
+        } else if plan.snapshot != nil {
+            return failed("The settings file is gone since Franger read it. Nothing was changed; scan again.")
+        }
+        let updated = Array(text.utf8) + (old ?? [])
+        var backup: String?
+        let failure = commitConfig(path: path, mode: exists ? Int(st.st_mode & 0o7777) : 0o600, old: old, updated: updated, plan: plan,
+                                   dataDirectory: dataDirectory, backup: { backup = $0 })
+        if var o = old { wipe(&o) }
+        if let failure { return failure }
+        var checks = backup.map { ["Old settings saved to \(CredentialInventory.tilde($0, home: home))."] } ?? ["Created \(CredentialInventory.tilde(path, home: home))."]
+        guard let now = FileManager.default.contents(atPath: path), now.starts(with: Data(text.utf8)) else {
+            return Outcome(status: .unknown, message: "Written, but the file doesn't read back as expected.", checks: checks, followUps: [])
+        }
+        checks.append("The new block is at the top of \(CredentialInventory.tilde(path, home: home)).")
+        return Outcome(status: .verified, message: "Settings added.", checks: checks, followUps: [])
+    }
+
+    /// Route the given hosts to an SSH agent at `socket` (Franger's own) through a reviewed block at the top of
+    /// ~/.ssh/config. Hosts are ssh_config patterns; nothing that could break out of the line is accepted.
+    public static func useAgentPlan(hosts: [String], socket: String, agentName: String, home: String = NSHomeDirectory()) -> Plan? {
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: ".-_*?!:[]@"))
+        let hosts = hosts.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        guard !hosts.isEmpty, hosts.count <= 32, hosts.allSatisfy({ $0.count <= 255 && $0.unicodeScalars.allSatisfy(allowed.contains) }),
+              socket.hasPrefix("/"), !socket.contains(where: { $0 == "\"" || $0 == "\n" || $0 == "%" || $0 == "$" }) else { return nil }
+        let path = home + "/.ssh/config"
+        var st = stat()
+        let exists = lstat(path, &st) == 0
+        if exists, st.st_mode & S_IFMT != S_IFREG || st.st_uid != getuid() { return nil }
+        let snap = exists ? snapshot(path, isDirectory: false) : nil
+        if exists, snap == nil { return nil }
+        let shownSocket = socket.hasPrefix(home + "/") ? "~" + socket.dropFirst(home.count) : Substring(socket)
+        var text = "# Added by Franger: these hosts use \(agentName). Remove this block to undo.\n"
+        text += "Host \(hosts.joined(separator: " "))\n  IdentityAgent \"\(shownSocket)\"\n"
+        // Settings that were global before stay global: a "Host *" line ends Franger's block.
+        text += "Host *\n# End of Franger's block\n\n"
+        return Plan(kind: .insertConfig(path: path, text: text),
+                    title: "Use \(agentName) for \(hosts.joined(separator: ", "))",
+                    summary: "Adds a block at the top of ~/.ssh/config so ssh asks \(agentName) for keys when connecting to these hosts.",
+                    change: text.split(separator: "\n", omittingEmptySubsequences: false).dropLast().map { "+" + $0 }.joined(separator: "\n"),
+                    impact: ["Other hosts keep using your current agent.",
+                             "For these hosts ssh will only use keys in \(agentName): add the matching public key to each first.",
+                             exists ? "A copy of your current settings is kept, so this can be undone." : "There's no ~/.ssh/config yet; Franger creates it (600)."],
+                    fingerprint: nil, fingerprintChanges: false, needsPassphrase: false, needsNewPassphrase: false, needsLifetime: false,
+                    target: path, snapshot: snap)
     }
 
     // MARK: Files

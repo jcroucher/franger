@@ -923,27 +923,28 @@ public enum SSHInventory {
     public static func display(_ s: String, limit: Int) -> String { DependencyScan.display(s, limit: limit) }
 
     /// SSH wire format: big-endian uint32 lengths.
-    struct Wire {
-        let b: [UInt8]
-        var i = 0
-        init(_ b: [UInt8]) { self.b = b }
+    public struct Wire {
+        public let b: [UInt8]
+        public var i = 0
+        public init(_ b: [UInt8]) { self.b = b }
+        public var remaining: Int { b.count - i }
 
-        mutating func take(_ n: Int) -> [UInt8]? {
+        public mutating func take(_ n: Int) -> [UInt8]? {
             guard n >= 0, i + n <= b.count else { return nil }
             defer { i += n }
             return Array(b[i..<i + n])
         }
-        mutating func u32() -> Int? {
+        public mutating func u32() -> Int? {
             take(4).map { Int($0[0]) << 24 | Int($0[1]) << 16 | Int($0[2]) << 8 | Int($0[3]) }
         }
-        mutating func u64() -> UInt64? {
+        public mutating func u64() -> UInt64? {
             take(8).map { $0.reduce(UInt64(0)) { $0 << 8 | UInt64($1) } }
         }
-        mutating func string() -> [UInt8]? {
+        public mutating func string() -> [UInt8]? {
             guard let n = u32() else { return nil }
             return take(n)
         }
-        static func encode(_ s: [UInt8]) -> [UInt8] {
+        public static func encode(_ s: [UInt8]) -> [UInt8] {
             let n = s.count
             return [UInt8(n >> 24 & 0xff), UInt8(n >> 16 & 0xff), UInt8(n >> 8 & 0xff), UInt8(n & 0xff)] + s
         }

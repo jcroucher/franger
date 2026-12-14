@@ -328,6 +328,9 @@ Use the installed binaries' manual pages and runtime capabilities as the source 
     - Targeted lockdown of external agents (this is unloading per key, already in phase 2).
     - Provider adapters beyond listing Secretive and 1Password.
     - Correlating the monitor's SSH key reads with signing (needs phase 4's agent).
+- **Phase 4 built (14 Dec 2026):**
+  - `Sources/FrangerAgent` (SigningAgent, AgentServer, PeerIdentity, HostSignature, SSHEncoding), the `insertConfig` fix and `frangerctl agent status|log|use`. Tested in `FrangerAgentTests`, including the real `ssh-add`, `ssh-keygen -Y sign` and `-Y verify` against the socket.
+  - The app starts hosting the agent in phase 5, when there are keys to serve. Revoking approvals on lock and sleep is wired there too.
 - **Decisions so far:**
   - The agent is queried natively (identity listing only), not through `ssh-add`.
   - 1Password's agent is only queried on request, because it may prompt.
@@ -338,3 +341,6 @@ Use the installed binaries' manual pages and runtime capabilities as the source 
   - The minimum passphrase length is 10.
   - A rotation login test counts only when ssh's debug output shows the server accepted the new key's fingerprint. Otherwise a still-working old key, or a config IdentityFile, could make it pass.
   - Change tracking stores no hash of private key files.
+  - Franger's agent refuses a session binding whose host signature doesn't verify. Destination policies need a binding: with none, the answer is no.
+  - Approval windows are per key and per program, and run on the monotonic clock.
+  - Client restrictions count only verified, non-ad-hoc code signatures, read from the audit token rather than the PID.

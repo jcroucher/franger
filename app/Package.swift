@@ -18,11 +18,11 @@ let package = Package(
         // Read-only scanning and audit logic. No UI, no network.
         .target(name: "FrangerCore"),
         // SwiftUI app.
-        .executableTarget(name: "Franger", dependencies: ["FrangerCore", "FrangerSecrets", "FrangerMonitor"],
+        .executableTarget(name: "Franger", dependencies: ["FrangerCore", "FrangerSecrets", "FrangerMonitor", "FrangerAgent"],
                           // Brand images, derived from Resources/Brand by scripts/make-brand-assets.swift.
                           resources: [.copy("Resources")]),
         // Developer CLI: same core, text output. Useful for testing scans headlessly.
-        .executableTarget(name: "FrangerCLI", dependencies: ["FrangerCore", "FrangerSecrets", "FrangerFIDO2", "FrangerMonitor"]),
+        .executableTarget(name: "FrangerCLI", dependencies: ["FrangerCore", "FrangerSecrets", "FrangerFIDO2", "FrangerMonitor", "FrangerAgent"]),
         // YubiKey over Yubico libfido2 (BSD-2-Clause; what OpenSSH uses for -sk keys). Development links
         // Homebrew's build; a release vendors and pins it (PLAN §8). Only the CLI links it for now.
         .systemLibrary(name: "CFido2", pkgConfig: "libfido2", providers: [.brew(["libfido2"])]),
@@ -34,9 +34,13 @@ let package = Package(
                 linkerSettings: [.linkedLibrary("EndpointSecurity")]),
         // franger-es: runs the client as root and streams pre-filtered events to `frangerctl monitor --native-stdin`.
         .executableTarget(name: "FrangerESHost", dependencies: ["FrangerES", "FrangerMonitor"]),
+        // Franger's own SSH agent (docs/ssh/plan.md phase 4): protocol, policy, approvals, signing log. Kept apart
+        // from scanning and monitoring; key providers plug in (Secure Enclave in phase 5).
+        .target(name: "FrangerAgent", dependencies: ["FrangerCore"], linkerSettings: [.linkedLibrary("bsm")]),
         // Secrets: Dotenvx-format encryption, key custody (recipients), migration and the scoped launcher.
         .target(name: "FrangerSecrets", dependencies: [.product(name: "P256K", package: "swift-secp256k1")]),
         .testTarget(name: "FrangerCoreTests", dependencies: ["FrangerCore"]),
+        .testTarget(name: "FrangerAgentTests", dependencies: ["FrangerAgent", "FrangerCore"]),
         .testTarget(name: "FrangerMonitorTests", dependencies: ["FrangerMonitor"]),
         .testTarget(name: "FrangerSecretsTests", dependencies: ["FrangerSecrets"], resources: [.copy("dotenvx-vectors.json")]),
     ]

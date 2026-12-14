@@ -1,0 +1,86 @@
+import Darwin
+import Foundation
+import Security
+
+/// Who is on the other end of an agent connection, from the kernel (LOCAL_PEERTOKEN: an audit token, so a reused
+/// PID can't impersonate) and the code signature of that exact process. `verified` means macOS checked the
+/// signature; otherwise the name is only what the process claims. A same-user process can still ask: the
+/// policy decides what that means, and the approval prompt shows it.
+public struct PeerIdentity: Sendable, Hashable {
+    public let pid: Int32
+    public let uid: uid_t
+    public let path: String?
+    public let signingID: String?
+    public let teamID: String?
+    public let isPlatform: Bool
+    public let verified: Bool
+    public let ancestry: [String]  // parent process names, nearest first
+
+    public var displayName: String {
+        let name = path.map { ($0 as NSString).lastPathComponent } ?? "process \(pid)"
+        return ancestry.isEmpty ? name : name + " (from " + ancestry.prefix(3).joined(separator: " ← ") + ")"
+    }
+
+    public init(pid: Int32, uid: uid_t, path: String?, signingID: String?, teamID: String?, isPlatform: Bool, verified: Bool, ancestry: [String]) {
+        self.pid = pid; self.uid = uid; self.path = path; self.signingID = signingID; self.teamID = teamID
+        self.isPlatform = isPlatform; self.verified = verified; self.ancestry = ancestry
+    }
+
+    /// The peer of a connected UNIX socket. Nil if the kernel won't say (then the connection is refused).
+    public static func of(socket fd: Int32) -> PeerIdentity? {
+        var cred = xucred()
+        var len = socklen_t(MemoryLayout<xucred>.size)
+        guard getsockopt(fd, SOL_LOCAL, LOCAL_PEERCRED, &cred, &len) == 0, cred.cr_version == XUCRED_VERSION else { return nil }
+        var token = audit_token_t()
+        len = socklen_t(MemoryLayout<audit_token_t>.size)
+        guard getsockopt(fd, SOL_LOCAL, LOCAL_PEERTOKEN, &token, &len) == 0 else { return nil }
+        let pid = audit_token_to_pid(token)
+        return describe(token: token, pid: pid, uid: cred.cr_uid)
+    }
+
+    static func describe(token: audit_token_t, pid: Int32, uid: uid_t) -> PeerIdentity {
+        var path: String?
+        var buf = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
+        if proc_pidpath(pid, &buf, UInt32(buf.count)) > 0 { path = String(cString: buf) }
+
+        var signingID: String?, teamID: String?, platform = false, verified = false
+        var tokenCopy = token
+        let tokenData = Data(bytes: &tokenCopy, count: MemoryLayout<audit_token_t>.size)
+        var code: SecCode?
+        if SecCodeCopyGuestWithAttributes(nil, [kSecGuestAttributeAudit: tokenData] as CFDictionary, [], &code) == errSecSuccess, let code {
+            verified = SecCodeCheckValidity(code, [], nil) == errSecSuccess
+            var staticCode: SecStaticCode?
+            if SecCodeCopyStaticCode(code, [], &staticCode) == errSecSuccess, let staticCode {
+                var info: CFDictionary?
+                if SecCodeCopySigningInformation(staticCode, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess,
+                   let dict = info as? [String: Any] {
+                    signingID = dict[kSecCodeInfoIdentifier as String] as? String
+                    teamID = dict[kSecCodeInfoTeamIdentifier as String] as? String
+                    platform = dict[kSecCodeInfoPlatformIdentifier as String] != nil
+                    // Ad-hoc signatures name nobody: not "verified" for policy purposes.
+                    if let flags = dict[kSecCodeInfoFlags as String] as? UInt32, flags & 0x2 != 0 { verified = false }
+                }
+            }
+        }
+        return PeerIdentity(pid: pid, uid: uid, path: path, signingID: signingID, teamID: teamID, isPlatform: platform,
+                            verified: verified, ancestry: ancestry(of: pid))
+    }
+
+    /// Parent process names, for context in the prompt and log (informational: parents can exit and PIDs be reused).
+    static func ancestry(of pid: Int32) -> [String] {
+        var names: [String] = []
+        var current = pid
+        for _ in 0..<5 {
+            var info = proc_bsdinfo()
+            guard proc_pidinfo(current, PROC_PIDTBSDINFO, 0, &info, Int32(MemoryLayout<proc_bsdinfo>.size)) == Int32(MemoryLayout<proc_bsdinfo>.size) else { break }
+            let parent = Int32(info.pbi_ppid)
+            guard parent > 1, parent != current else { break }
+            var name = [CChar](repeating: 0, count: 256)
+            proc_name(parent, &name, UInt32(name.count))
+            let s = String(cString: name)
+            if !s.isEmpty { names.append(s) }
+            current = parent
+        }
+        return names
+    }
+}

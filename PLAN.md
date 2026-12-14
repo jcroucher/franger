@@ -106,7 +106,21 @@ Each finding offers a fix:
     - Tests a login only on request. It passes only if ssh's own debug output shows the server accepted the new key's fingerprint; unknown host keys and password prompts stop it.
     - Repoints `IdentityFile` lines through the reviewed config edit, and retires the old key into `~/.ssh/retired-<date>`.
     - Progress is saved in `ssh-rotations.json`, and incident mode points to it.
-- **Later:** phase 4 (Franger's own signing agent) belongs with the M5 broker and session agent. Phase 5 (Secure Enclave and YubiKey keys) reuses M3's factors. Phase 6 (iPad approval, ES prevention) comes after M6.
+- **Built (phase 4, Franger's own signing agent, `FrangerAgent`):**
+  - A separate agent on its own socket (`agent/ssh-agent.sock` in Franger's data folder, folder 700, socket 600, same-user connections only). Messages are capped at 256 KB, with timeouts and at most 16 connections.
+  - It lists and signs. Adding, removing and locking keys, smartcards and unknown extensions are refused.
+  - `session-bind@openssh.com` is parsed, and the server's signature over the session is checked (Ed25519, ECDSA, RSA-SHA2). A binding that doesn't verify is refused, and a login signature must be for the bound session.
+  - Policies per key:
+    - approve every use, or once for a time window (per key and program);
+    - forwarded requests are denied unless allowed;
+    - optional allowed server host keys, where every hop must match and a missing destination means no;
+    - optional allowed programs, which need a verified code signature.
+  - Approvals are revoked on request (the app will tie this to screen lock and sleep) and by lockdown.
+  - The peer is identified by kernel audit token and code signature.
+  - The signing log records key, program, purpose (login as user, or file signature with namespace), server and decision, never the signed data.
+  - Opt-in routing: `frangerctl agent use HOST…` puts a reviewed block at the top of `~/.ssh/config`, with a backup, and `Host *` keeps global settings global.
+  - End-to-end tests drive it with the real `ssh-add` and `ssh-keygen -Y sign/verify`. Keys come from providers: none ship until phase 5, and the software provider exists only in tests.
+- **Later:** phase 5 (Secure Enclave keys as the first provider, the app hosting the agent, Touch ID approval, YubiKey options) reuses M3's factors. Phase 6 (iPad approval, ES prevention) comes after M6.
 
 ### 5.3 Protect
 
@@ -368,7 +382,7 @@ Explain each macOS permission at the moment it's needed.
 | M3 — strong approval | YubiKey and Touch ID policies, combined factors, revocation, recovery | Policies enforced by key wrapping; bypass and recovery tests pass | Done; real YubiKey check passed (`docs/m3`) |
 | M4 — monitoring | eslogger provider, asset rules, correlation, baseline, Live Monitor | Simulated access detected with provenance; resource limits met | Done; live run passed (`docs/m4`) |
 | M4.5 — infostealer defence, no entitlement | Credential inventory, safe installs, stealer rules as alerts, incident mode, the M4.5 audit areas (§5.4) | A simulated npm stealer finds nothing in a safe install; each behaviour is alerted; incident mode lists the right actions | Built (Dec 2026). Login items wait for M5 (root) |
-| SSH — credential security (`docs/ssh/plan.md`) | Phases 1–6: inventory, guided fixes, monitoring and rotation, signing agent, hardware keys, remote approval | MVP: an unencrypted key is found, fixed with a passphrase through a safe prompt, verified, and its agent state shown, with no terminal | Phases 1–3 built (Dec 2026); phase 4 next |
+| SSH — credential security (`docs/ssh/plan.md`) | Phases 1–6: inventory, guided fixes, monitoring and rotation, signing agent, hardware keys, remote approval | MVP: an unencrypted key is found, fixed with a passphrase through a safe prompt, verified, and its agent state shown, with no terminal | Phases 1–4 built (Dec 2026); phase 5 next |
 | M5 — release hardening | Developer ID signing and notarisation, broker and session agent, libraries built from source, licence notices, updates, security review | Signed, notarised release; independent review of privileged boundaries | Next, in parallel |
 | M6 — native Endpoint Security | Native client in all three modes' terms (§7.1): notifications first, then AUTH; system-extension packaging; stealer rules become blocking | Stable native monitoring in full and developer mode; tested blocking and safe failure; reduced mode unchanged | Started: notification client, `franger-es`, mode detection and UI built. Developer mode to be verified in a SIP-off VM; full mode needs the entitlement |
 | M7 — protected files | Vaults, file and folder modes, gatekeeper, protected-items list, Finder action | Real apps run unchanged on protected data; unapproved access denied and reported; lock, restore and crash recovery tested | After M6 |

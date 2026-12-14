@@ -151,6 +151,7 @@ struct RemediationSheet: View {
         case .unload: "Remove from Agent"
         case .reload: "Reload"
         case .setConfig: "Edit Setting"
+        case .insertConfig: "Add Settings"
         }
     }
 
