@@ -51,20 +51,24 @@ public final class Broker: @unchecked Sendable {
         /// For the prompt and the evidence log: names only, never values. `Broker.validate` has already refused
         /// anything that isn't a canonical path or a plain name, so everything is shown in full: nothing is cut short.
         /// (`display` is a second line of defence against control characters.)
-        /// One short line for the system dialog: what runs (or what happens), how many secrets, how many
-        /// arguments. Paths are shortened from the left with "…", keeping the file name.
+        /// One short line for the system dialog, built from capped parts so it never needs cutting: the program's
+        /// file name and where it lives (as a category: an attacker can shape a path, not which category it's in),
+        /// its hash prefix, the argument and secret counts, and the project's name.
         public var headline: String {
-            func tail(_ p: String, _ n: Int) -> String { p.count <= n ? p : "…" + p.suffix(n - 1) }
+            func cap(_ t: String, _ n: Int) -> String { t.count <= n ? t : String(t.prefix(n - 1)) + "…" }
             func plural(_ n: Int, _ w: String) -> String { "\(n) \(w)\(n == 1 ? "" : "s")" }
+            func base(_ p: String) -> String { cap((p as NSString).lastPathComponent, 24) }
             switch self {
-            case .launch(_, let items, let e, _, let a, _, let env):
-                return "run \(tail(e, 60)) (\(plural(a.count, "argument"))) with \(plural(Set(items).count, "secret"))"
-                    + (env.isEmpty ? "" : " + \(plural(Set(env).count, "setting"))")
-            case .reveal(let p, let i): return "reveal \(i) of \(tail(p, 50))"
-            case .export(let p): return "export all secrets of \(tail(p, 60))"
+            case .launch(let p, let items, let e, let h, let a, _, let env):
+                return "run \(base(e)) [\(Broker.location(of: e)), \(h.prefix(8))]"
+                    + (a.isEmpty ? " with no arguments" : " WITH \(plural(a.count, "argument"))")
+                    + ", giving \(plural(Set(items).count, "secret"))" + (env.isEmpty ? "" : " + \(plural(Set(env).count, "setting"))")
+                    + " of \(base(p))"
+            case .reveal(let p, let i): return "reveal \(cap(i, 40)) of \(base(p))"
+            case .export(let p): return "export all secrets of \(base(p))"
             case .changePolicy: return "change a security policy"
             case .disableMonitoring: return "turn off monitoring"
-            case .unlockVault(let n): return "unlock vault \(n)"
+            case .unlockVault(let n): return "unlock vault \(cap(n, 40))"
             }
         }
 
@@ -146,13 +150,14 @@ public final class Broker: @unchecked Sendable {
     /// Checks the user's answer to a challenge (Touch ID with an LAContext, a YubiKey assertion over
     /// `challenge.bytes`, …). Must meet `challenge.requirement`.
     ///
-    /// `headline` is short (at most `headlineLimit` characters) and is what goes in the system's Touch ID dialog,
-    /// which cuts long text short. `details` is the full request: an implementation MUST show it in full in
-    /// Franger's own window (scrollable, nothing cut) and get a confirmation there before asking for the factor.
+    /// The broker calls `confirm` first, with the full request, which must be shown in full in Franger's own window
+    /// (scrollable, nothing cut); only if the user confirms there does it call `authenticate`, whose `headline` (at
+    /// most `headlineLimit` characters) goes in the system's Touch ID dialog, which cuts long text short.
     public protocol Authenticator: Sendable {
-        func authenticate(_ challenge: Challenge, headline: String, details: String) -> Bool
+        func confirm(_ challenge: Challenge, details: String) -> Bool
+        func authenticate(_ challenge: Challenge, headline: String) -> Bool
     }
-    public static let headlineLimit = 160
+    public static let headlineLimit = 200
 
     public struct Grant: Sendable, Hashable {
         public let id: String
@@ -251,10 +256,15 @@ public final class Broker: @unchecked Sendable {
         case .once: "Once."
         case .session(let s): "For this session, up to \(s / 3600 > 0 ? "\(s / 3600) hour\(s / 3600 == 1 ? "" : "s")" : "\(s / 60) minutes")."
         }
-        let unverified = caller.clientKey == nil ? "UNVERIFIED program wants to " : ""
-        let headline = String(("\(unverified)\(c.action.headline). \(scopeText)").prefix(Self.headlineLimit))
+        // Fixed, security-relevant parts first (verified or not, scope); only the capped action line can vary.
+        let headline = (caller.clientKey == nil ? "UNVERIFIED program. " : "") + scopeText + " " + c.action.headline
+        precondition(headline.count <= Self.headlineLimit)
         let details = "\(scopeText)\n\(c.action.summary)\nAsked by: \(caller.displayName)\(caller.clientKey == nil ? " (UNVERIFIED)" : "")."
-        guard authenticator.authenticate(c, headline: headline, details: details) else {
+        guard authenticator.confirm(c, details: details) else {
+            log(caller, c.action, "denied", "Not confirmed in the details window.")
+            throw Refusal("Not approved.")
+        }
+        guard authenticator.authenticate(c, headline: headline) else {
             log(caller, c.action, "denied", "")
             throw Refusal("Not approved.")
         }
@@ -348,6 +358,17 @@ public final class Broker: @unchecked Sendable {
         // The whole request must fit an approval dialog.
         guard a.summary.count <= 4096 else { return "The request is too long to show in full." }
         return nil
+    }
+
+    /// Where a program lives, as a category for the short prompt.
+    public static func location(of path: String) -> String {
+        let home = NSHomeDirectory()
+        for (prefix, name) in [("/System/", "macOS"), ("/usr/bin/", "macOS"), ("/bin/", "macOS"), ("/usr/sbin/", "macOS"), ("/sbin/", "macOS"),
+                               ("/Applications/", "Applications"), ("/opt/homebrew/", "Homebrew"), ("/usr/local/", "/usr/local"),
+                               (home + "/", "your home folder")] where path.hasPrefix(prefix) {
+            return name
+        }
+        return "unusual location"
     }
 
     /// SHA-256 of a regular file, read through one descriptor opened without following links and checked with

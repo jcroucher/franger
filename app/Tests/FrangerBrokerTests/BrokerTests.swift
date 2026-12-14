@@ -7,9 +7,10 @@ final class FakeAuthenticator: Broker.Authenticator, @unchecked Sendable {
     var answer = true
     var seen: [(Broker.Challenge, String)] = []
     var headlines: [String] = []
-    func authenticate(_ c: Broker.Challenge, headline: String, details: String) -> Bool {
-        seen.append((c, details)); headlines.append(headline); return answer
-    }
+    var confirmAnswer = true
+    var authenticated = 0
+    func confirm(_ c: Broker.Challenge, details: String) -> Bool { seen.append((c, details)); return confirmAnswer }
+    func authenticate(_ c: Broker.Challenge, headline: String) -> Bool { headlines.append(headline); authenticated += 1; return answer }
 }
 
 @Suite struct BrokerTests {
@@ -42,7 +43,13 @@ final class FakeAuthenticator: Broker.Authenticator, @unchecked Sendable {
         #expect(reason.hasPrefix("Once.\nrun /usr/bin/true (SHA-256 ") && reason.contains("with no arguments\nin /\ngiving it 2 secrets of project /usr/bin:\n  • API_KEY\n  • DATABASE_URL"))
         // The system dialog gets a short line that leads with the program and fits without being cut.
         let headline = try #require(auth.headlines.first)
-        #expect(headline.hasPrefix("run /usr/bin/true (0 arguments) with 2 secrets") && headline.count <= Broker.headlineLimit)
+        #expect(headline.hasPrefix("Once. run true [macOS, \(Self.exeHash.prefix(8))] with no arguments, giving 2 secrets of bin"))
+        // Not confirmed in Franger's window: the factor is never asked for.
+        auth.confirmAnswer = false
+        let before = auth.authenticated
+        #expect(throws: Broker.Refusal.self) { try b.approve(try b.challenge(for: launch, scope: .once, from: cli).id, from: cli) }
+        #expect(auth.authenticated == before)
+        auth.confirmAnswer = true
 
         // Crafted names and paths are refused, not shortened.
         for bad in [Broker.Action.launch(project: Self.proj, items: ["A\n  • (nothing else)\u{1b}[2K"], executable: Self.exe, executableHash: Self.exeHash),
@@ -102,6 +109,15 @@ final class FakeAuthenticator: Broker.Authenticator, @unchecked Sendable {
         // The challenge covers the session length.
         let a = try b.challenge(for: app, scope: .session(seconds: 60), from: cli), c = try b.challenge(for: app, scope: .session(seconds: 3600), from: cli)
         #expect(a.bytes.suffix(10) != c.bytes.suffix(10))
+    }
+
+    @Test func headlineFitsInTheWorstCase() {
+        let long = String(repeating: "x", count: 200)
+        let a = Broker.Action.launch(project: "/" + long, items: (0..<200).map { "S\($0)" }, executable: "/tmp/" + long, executableHash: Self.exeHash,
+                                     arguments: Array(repeating: "a", count: 64), workingDirectory: "/", environmentNames: (0..<64).map { "E\($0)" })
+        let worst = "UNVERIFIED program. For this session, up to 8 hours. " + a.headline
+        #expect(worst.count <= Broker.headlineLimit)
+        #expect(a.headline.contains("[unusual location, ") && a.headline.contains("WITH 64 arguments"))
     }
 
     @Test func sessionsScopesAndRevocation() throws {
