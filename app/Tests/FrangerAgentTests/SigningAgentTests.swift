@@ -101,6 +101,11 @@ final class ScriptedApprover: Approver, @unchecked Sendable {
         #expect(rig.agent.handle(req, connection: c).first == 14)
         #expect(rig.agent.handle(req, connection: c).first == 14)
         #expect(rig.approver.asked.count == 2)               // one denial, one approval: the second use rode the window
+        // An unverified process claiming the same name doesn't share the window.
+        let impostor = PeerIdentity(pid: 99, uid: getuid(), path: "/tmp/ssh", signingID: "com.apple.openssh", teamID: nil, isPlatform: false, verified: false, ancestry: [])
+        #expect(rig.agent.handle(req, connection: rig.connection(impostor)).first == 14)
+        #expect(rig.approver.asked.count == 3)
+        rig.approver.asked.removeLast()
         // Another program doesn't share the window.
         let other = PeerIdentity(pid: 1, uid: getuid(), path: "/usr/bin/git", signingID: "com.apple.git", teamID: nil, isPlatform: true, verified: true, ancestry: [])
         #expect(rig.agent.handle(req, connection: rig.connection(other)).first == 14)
@@ -115,7 +120,7 @@ final class ScriptedApprover: Approver, @unchecked Sendable {
         rig.agent.unlock()
 
         let log = rig.log.entries()
-        #expect(log.map(\.decision) == ["denied", "approved", "approved (window)", "approved", "approved", "blocked (lockdown)"])
+        #expect(log.map(\.decision) == ["denied", "approved", "approved (window)", "approved", "approved", "approved", "blocked (lockdown)"])
         #expect(log.allSatisfy { $0.key == rig.provider.identity.fingerprint && ($0.client.contains("ssh") || $0.client.contains("git")) })
         #expect(SSHInventory.facts(rig.log.path, home: rig.dir)?.mode == 0o600)
     }
@@ -170,15 +175,20 @@ final class ScriptedApprover: Approver, @unchecked Sendable {
 
     @Test func clientRestrictionsNeedAVerifiedSignature() throws {
         let rig = try Rig(); defer { rig.cleanup() }
-        var p = KeyPolicy(); p.allowedClients = ["com.apple.git", "team:ABCDE12345"]; p.approval = .none
+        var p = KeyPolicy(); p.allowedClients = ["apple:com.apple.git", "team:ABCDE12345", "XYZ9876543:com.example.ci"]; p.approval = .none
         rig.policies.set(p, for: "test-1")
         let req = Self.signRequest(rig.provider.identity.blob, Array("SSHSIG".utf8) + Wire.encode(Array("git".utf8)))
-        func peer(_ id: String?, team: String? = nil, verified: Bool = true) -> SigningAgent.Connection {
-            rig.connection(PeerIdentity(pid: 2, uid: getuid(), path: "/x/tool", signingID: id, teamID: team, isPlatform: false, verified: verified, ancestry: []))
+        func peer(_ id: String?, team: String? = nil, platform: Bool = false, verified: Bool = true) -> SigningAgent.Connection {
+            rig.connection(PeerIdentity(pid: 2, uid: getuid(), path: "/x/tool", signingID: id, teamID: team, isPlatform: platform, verified: verified, ancestry: []))
         }
-        #expect(rig.agent.handle(req, connection: peer("com.apple.git")).first == 14)
+        #expect(rig.agent.handle(req, connection: peer("com.apple.git", platform: true)).first == 14)
         #expect(rig.agent.handle(req, connection: peer("com.example.tool", team: "ABCDE12345")).first == 14)
-        #expect(rig.agent.handle(req, connection: peer("com.apple.git", verified: false)) == [5])
+        #expect(rig.agent.handle(req, connection: peer("com.example.ci", team: "XYZ9876543")).first == 14)
+        // The same identifier from anyone else, or a signature that doesn't chain to Apple, doesn't match.
+        #expect(rig.agent.handle(req, connection: peer("com.apple.git")) == [5])                       // not Apple's
+        #expect(rig.agent.handle(req, connection: peer("com.apple.git", team: "EVIL000000")) == [5])
+        #expect(rig.agent.handle(req, connection: peer("com.example.ci", team: "OTHER00000")) == [5])
+        #expect(rig.agent.handle(req, connection: peer("com.apple.git", platform: true, verified: false)) == [5])
         #expect(rig.agent.handle(req, connection: peer("com.evil")) == [5])
         #expect(rig.approver.asked.isEmpty)
         #expect(rig.log.entries().first?.purpose == "file signature (git)")
@@ -212,6 +222,9 @@ final class ScriptedApprover: Approver, @unchecked Sendable {
         #expect(verify.status == 0)
         let last = try #require(rig.log.entries().last)
         #expect(last.purpose == "file signature (file)" && last.decision == "approved" && last.client.contains("ssh-keygen"))
+        // The real peer, from the kernel's audit token: Apple's own ssh-keygen, verified against "anchor apple".
+        let peer = try #require(rig.approver.asked.last?.client)
+        #expect(peer.verified && peer.isPlatform && peer.clientKey == "apple:com.apple.ssh-keygen" && peer.path == "/usr/bin/ssh-keygen")
 
         // Denied: ssh-keygen fails, nothing signed.
         rig.approver.answer = false

@@ -51,7 +51,8 @@ public struct KeyPolicy: Codable, Sendable, Hashable {
     public var allowForwarded = false
     /// SHA256 fingerprints of server host keys this key may be used for. Empty: any destination.
     public var allowedHostKeys: [String] = []
-    /// Signing identifiers or "team:<TEAMID>" of programs that may ask. Empty: any program.
+    /// Programs that may ask, as "apple:<identifier>" (Apple's own), "<TEAMID>:<identifier>" or "team:<TEAMID>"
+    /// (any program from that developer). Only peers whose signature chains to Apple can match. Empty: any program.
     public var allowedClients: [String] = []
 
     public init() {}
@@ -232,14 +233,17 @@ public final class SigningAgent: @unchecked Sendable {
         }
         if !policy.allowedClients.isEmpty {
             let c = connection.peer
-            let ok = c.verified && (c.signingID.map { policy.allowedClients.contains($0) } == true
-                                    || c.teamID.map { policy.allowedClients.contains("team:" + $0) } == true)
+            let ok = c.clientKey.map { policy.allowedClients.contains($0) } == true
+                || (c.verified && !c.isPlatform && c.teamID.map { policy.allowedClients.contains("team:" + $0) } == true)
             guard ok else { return finish(.deniedByPolicy, "\(c.displayName) isn't an allowed program for this key, or its signature couldn't be checked.", [5]) }
         }
 
         var decision = Decision.approved
         var context: ApprovalContext?
-        let windowKey = identity.id + "|" + (connection.peer.signingID ?? connection.peer.path ?? "?")
+        // A window belongs to a verified program, or else to that one process: a process can't borrow another's window
+        // by claiming its name.
+        let peer = connection.peer
+        let windowKey = identity.id + "|" + (peer.clientKey ?? "unverified:\(peer.pid):\(peer.path ?? "?")")
         switch policy.approval {
         case .none:
             decision = .approvedByPolicy

@@ -4,7 +4,9 @@ import Security
 
 /// Who is on the other end of an agent connection, from the kernel (LOCAL_PEERTOKEN: an audit token, so a reused
 /// PID can't impersonate) and the code signature of that exact process. `verified` means macOS checked the
-/// signature; otherwise the name is only what the process claims. A same-user process can still ask: the
+/// signature AND that it chains to Apple: Apple's own software (`anchor apple`) or an Apple-issued developer
+/// certificate with a team (`anchor apple generic`). A self-signed or ad-hoc signature can claim any identifier,
+/// so it never counts; otherwise the name is only what the process claims. A same-user process can still ask: the
 /// policy decides what that means, and the approval prompt shows it.
 public struct PeerIdentity: Sendable, Hashable {
     public let pid: Int32
@@ -15,6 +17,13 @@ public struct PeerIdentity: Sendable, Hashable {
     public let isPlatform: Bool
     public let verified: Bool
     public let ancestry: [String]  // parent process names, nearest first
+
+    /// Who signed it and what it is, for policies and approval windows: "apple:<id>" or "<TEAM>:<id>". Nil unless verified.
+    public var clientKey: String? {
+        guard verified, let id = signingID else { return nil }
+        if isPlatform { return "apple:" + id }
+        return teamID.map { $0 + ":" + id }
+    }
 
     public var displayName: String {
         let name = path.map { ($0 as NSString).lastPathComponent } ?? "process \(pid)"
@@ -48,7 +57,13 @@ public struct PeerIdentity: Sendable, Hashable {
         let tokenData = Data(bytes: &tokenCopy, count: MemoryLayout<audit_token_t>.size)
         var code: SecCode?
         if SecCodeCopyGuestWithAttributes(nil, [kSecGuestAttributeAudit: tokenData] as CFDictionary, [], &code) == errSecSuccess, let code {
-            verified = SecCodeCheckValidity(code, [], nil) == errSecSuccess
+            func satisfies(_ text: String) -> Bool {
+                var req: SecRequirement?
+                guard SecRequirementCreateWithString(text as CFString, [], &req) == errSecSuccess, let req else { return false }
+                return SecCodeCheckValidity(code, [], req) == errSecSuccess
+            }
+            let apple = satisfies("anchor apple")
+            let appleIssued = apple || satisfies("anchor apple generic")
             var staticCode: SecStaticCode?
             if SecCodeCopyStaticCode(code, [], &staticCode) == errSecSuccess, let staticCode {
                 var info: CFDictionary?
@@ -56,9 +71,8 @@ public struct PeerIdentity: Sendable, Hashable {
                    let dict = info as? [String: Any] {
                     signingID = dict[kSecCodeInfoIdentifier as String] as? String
                     teamID = dict[kSecCodeInfoTeamIdentifier as String] as? String
-                    platform = dict[kSecCodeInfoPlatformIdentifier as String] != nil
-                    // Ad-hoc signatures name nobody: not "verified" for policy purposes.
-                    if let flags = dict[kSecCodeInfoFlags as String] as? UInt32, flags & 0x2 != 0 { verified = false }
+                    platform = apple
+                    verified = apple || (appleIssued && teamID != nil)
                 }
             }
         }
