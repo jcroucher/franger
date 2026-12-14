@@ -27,6 +27,7 @@ public enum FindingCategory: String, Sendable, Codable, CaseIterable {
     case persistence = "Persistence"
     case network = "Network"
     case dependencies = "Dependencies"
+    case projects = "Projects"
 }
 
 /// A finding never carries secret values: evidence is a redacted, human-readable description.

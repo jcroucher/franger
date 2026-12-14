@@ -10,7 +10,7 @@ struct ProjectsView: View {
         @Bindable var model = model
         if projects.isEmpty {
             VStack(alignment: .leading, spacing: 20) {
-                PageHeader(title: "Projects", subtitle: "Development projects found in your chosen folders.")
+                PageHeader(title: "Projects", subtitle: "Development projects found in your chosen folders.") { RepoCheckButton() }
                 if model.roots.isEmpty { OnboardingCard() } else {
                     ContentUnavailableView(model.isScanning ? "Scanning…" : "No projects found", systemImage: "folder",
                                            description: Text("Franger looks for git repositories and manifests such as package.json or Gemfile."))
@@ -20,7 +20,7 @@ struct ProjectsView: View {
             .padding(.horizontal, 32).padding(.vertical, 28)
         } else {
             VStack(alignment: .leading, spacing: 18) {
-                PageHeader(title: "Projects", subtitle: "\(projects.count) projects · \(projects.flatMap(\.envFiles).count) env files in your chosen folders.")
+                PageHeader(title: "Projects", subtitle: "\(projects.count) projects · \(projects.flatMap(\.envFiles).count) env files in your chosen folders.") { RepoCheckButton() }
                 HStack(alignment: .top, spacing: 16) {
                     List(projects, selection: $model.selectedProjectID) { p in
                         ProjectRow(project: p).tag(p.id).padding(.vertical, 3)

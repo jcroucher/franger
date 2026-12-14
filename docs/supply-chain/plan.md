@@ -7,6 +7,8 @@ Status: **A1 and A2 built (Dec 2026)**:
 - the app's lockfile watcher;
 - an opt-in daily data refresh.
 
+**B1 built (Dec 2026):** the repo-open check (`RepoOpenCheck.swift`, `frangerctl check-repo`, the Projects page button, and the "Before you open" scan area). See PLAN §5.7.
+
 The rest is planned.
 
 ## Context
