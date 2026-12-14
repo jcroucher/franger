@@ -1,4 +1,5 @@
 import AppKit
+import FrangerCore
 import SwiftUI
 
 /// Developer aid: FRANGER_SNAPSHOT_DIR=/some/dir renders each section of the window to PNG, then quits.
@@ -16,6 +17,18 @@ enum DevSnapshots {
         panel.scale = 2
         if let image = panel.nsImage, let tiff = image.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff) {
             try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: dir).appendingPathComponent("0-menubar.png"))
+        }
+        // The SSH fix sheet for the first passphrase finding, rendered offscreen the same way.
+        if let ssh = model.result?.ssh, let f = model.findings.first(where: { $0.rule == "credentials.ssh-no-passphrase" }) {
+            let plans = SSHRemediation.plans(for: f, report: ssh)
+            if !plans.isEmpty {
+                let sheet = ImageRenderer(content: RemediationSheet(plans: plans).environment(model).frame(width: 620)
+                    .preferredColorScheme(.dark).background(Color(white: 0.16)))
+                sheet.scale = 2
+                if let image = sheet.nsImage, let tiff = image.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff) {
+                    try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: dir).appendingPathComponent("0b-ssh-fix.png"))
+                }
+            }
         }
         let projectID = model.result?.projects.first(where: { !$0.envFiles.isEmpty })?.id
         let shots: [(String, Section, () -> Void)] = [

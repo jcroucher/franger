@@ -318,8 +318,15 @@ Use the installed binaries' manual pages and runtime capabilities as the source 
   - `app/Sources/FrangerCore/SSHInventory.swift`, the SSH section of the Credentials page, and `frangerctl ssh`.
   - Tested in `SSHInventoryTests` on synthetic folders and a fake agent; fingerprints are checked against `ssh-keygen -l`.
   - What it does and doesn't cover is in `PLAN.md` §5.2 under "SSH credentials".
+- **Phase 2 built (14 Dec 2026):**
+  - `SSHRemediation.swift` and `PTYProcess.swift`, the Fix sheets, and `frangerctl ssh fixes|fix|log`.
+  - Tested in `SSHRemediationTests` with throwaway keys and a throwaway agent.
+  - The MVP criterion is met in tests: an unencrypted key gets a passphrase through ssh-keygen's own prompts, then it is verified as encrypted with the same fingerprint, and its agent state is reported with an offer to unload.
 - **Decisions so far:**
   - The agent is queried natively (identity listing only), not through `ssh-add`.
   - 1Password's agent is only queried on request, because it may prompt.
   - Settings are parsed, never evaluated with `ssh -G`.
   - Software-key signing stays with established agents until phase 4.
+  - Passphrases are changed on a copy, which is swapped in with a rename. ssh-keygen rewrites in place, and an interruption could otherwise corrupt the key.
+  - `ssh-add -c` isn't offered: macOS ships no ssh-askpass, so every signature would fail.
+  - The minimum passphrase length is 10.

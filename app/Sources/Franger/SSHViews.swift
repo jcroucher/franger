@@ -195,6 +195,7 @@ struct SSHKeyDetail: View {
     let agents: [SSHInventory.Agent]
     let findings: [Finding]
     @Environment(\.dismiss) private var dismiss
+    @State private var agentFix: [SSHRemediation.Plan]?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -224,6 +225,18 @@ struct SSHKeyDetail: View {
                         row("Certificate", "\(c.keyID) for \(c.principals.isEmpty ? "any principal" : c.principals.joined(separator: ", ")); "
                             + (c.validBefore.map { "valid until \($0.formatted(date: .abbreviated, time: .shortened))" } ?? "never expires"))
                     }
+                    let loadedIn = agents.filter { key.agents[$0.id] == .loaded }
+                    if !loadedIn.isEmpty {
+                        HStack(spacing: 8) {
+                            ForEach(loadedIn) { agent in
+                                Button("Remove from \(agent.name)…") { agentFix = SSHRemediation.agentPlans(for: key, agent: agent).filter { !$0.needsLifetime } }
+                                if agent.kind != .secretive, agent.kind != .onePassword, !key.privateFiles.isEmpty {
+                                    Button("Reload with a time limit…") { agentFix = SSHRemediation.agentPlans(for: key, agent: agent).filter(\.needsLifetime) }
+                                }
+                            }
+                        }
+                        .padding(.top, 4)
+                    }
                     if key.storage == .softwareFile, key.protection == .encrypted, key.isLoaded {
                         Label("This key has a passphrase but is loaded in an agent, so it can be used now without it.", systemImage: "info.circle")
                             .font(.callout).foregroundStyle(.orange).padding(.top, 4)
@@ -235,17 +248,21 @@ struct SSHKeyDetail: View {
                                 HStack { Tag(text: f.severity.label, color: f.severity.color); Text(verbatim: f.title).fontWeight(.medium) }
                                 Text(verbatim: f.why).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                                 Text(.init(f.recommendation)).font(.callout).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                                HStack { Spacer(); FixButton(finding: f) }
                             }
                             .padding(10).frame(maxWidth: .infinity, alignment: .leading).glass(corner: 10)
                         }
                     }
-                    Text("Franger reads public parts only: it never decrypts the key or asks for its passphrase. Fixes from here are coming next; for now, each finding says what to run.")
+                    Text("Franger reads public parts only: it never decrypts the key. Each fix shows the exact change first, runs with your own rights, and is checked afterwards.")
                         .font(.caption).foregroundStyle(.secondary).padding(.top, 8).fixedSize(horizontal: false, vertical: true)
                 }
             }
             .frame(maxHeight: 520)
         }
         .padding(20)
+        .sheet(isPresented: Binding(get: { agentFix?.isEmpty == false }, set: { if !$0 { agentFix = nil } })) {
+            if let agentFix { RemediationSheet(plans: agentFix).frame(width: 620) }
+        }
     }
 
     func presence(_ p: SSHInventory.AgentPresence) -> String {

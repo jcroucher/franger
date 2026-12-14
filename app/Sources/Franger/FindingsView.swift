@@ -49,6 +49,7 @@ struct FindingDetail: View {
                     Button("Show in Finder") { model.reveal(path) }
                 }
                 Spacer()
+                FixButton(finding: finding)
                 Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
             }
         }

@@ -76,6 +76,7 @@ public enum SSHInventory {
         public var isDefaultIdentity = false              // ssh tries it on every server unless told otherwise
         public var certificates: [Certificate] = []
         public var publicFileMismatch = false
+        public var blob: [UInt8]?                         // public key, wire format
 
         public var name: String {
             if !comment.isEmpty { return comment }
@@ -129,9 +130,21 @@ public enum SSHInventory {
         public var sshDirectory: FileFacts?
         public var configFile: FileFacts?
         public var problems: [String] = []
+        /// Settings lines a fix may change (ForwardAgent, UseKeychain), with their file and line.
+        public var configLines: [ConfigLine] = []
         public var scannedAt = Date()
 
         public init() {}
+    }
+
+    public struct ConfigLine: Sendable, Hashable {
+        public let path: String
+        public let displayPath: String
+        public let line: Int
+        public let keyword: String   // lower-cased
+        public let value: String
+        public let scope: String
+        public let appliesToEveryHost: Bool
     }
 
     /// Which agents to ask for their identity list. `.safe` skips agents that may show a prompt when asked
@@ -166,6 +179,10 @@ public enum SSHInventory {
         parseConfig(sshDir + "/config", baseDir: sshDir, home: home, into: &cfg, context: .global, depth: 0)
         if let systemConfig { parseConfig(systemConfig, baseDir: (systemConfig as NSString).deletingLastPathComponent, home: home, into: &cfg, context: .global, depth: 0) }
         r.config = summarise(cfg, home: home)
+        r.configLines = cfg.entries.filter { ["forwardagent", "usekeychain"].contains($0.keyword) }.map {
+            ConfigLine(path: $0.path, displayPath: $0.file, line: $0.line, keyword: $0.keyword, value: $0.args.first ?? "",
+                       scope: $0.scopeLabel, appliesToEveryHost: $0.appliesToEveryHost)
+        }
 
         // Files: everything in ~/.ssh, plus identity files the configuration names elsewhere.
         var paths: [String] = []
@@ -179,6 +196,8 @@ public enum SSHInventory {
             }
         }
 
+        var blobs: [String: [UInt8]] = [:]
+        func note(_ b: [UInt8]) -> String { let fp = fingerprint(b); blobs[fp] = b; return fp }
         var keys: [String: Key] = [:]   // by fingerprint, or "file:" + path when there's none
         var order: [String] = []
         func merge(_ key: Key) {
@@ -215,21 +234,21 @@ public enum SSHInventory {
                 let isSK = d.type.hasPrefix("sk-")
                 let protection: Protection = isSK ? .notApplicable : priv.protection
                 let file = KeyFile(role: .privateKey, facts: f, format: priv.format, protection: protection)
-                merge(Key(fingerprint: blob.map(fingerprint), fingerprintEvidence: blob == nil ? .unknown : evidence,
+                merge(Key(fingerprint: blob.map(note), fingerprintEvidence: blob == nil ? .unknown : evidence,
                           type: d.type, algorithm: d.algorithm, bits: d.bits, comment: pub?.comment ?? "",
                           storage: isSK ? .securityKey : .softwareFile, storageEvidence: .verified, protection: protection,
                           files: [file], publicFileMismatch: mismatch))
             } else if path.hasSuffix(".pub"), let pub = parsePublicLine(text) {
                 if let cert = parseCertificate(pub.blob, path: path, home: home) {
                     let d = describe(cert.keyBlob)
-                    merge(Key(fingerprint: fingerprint(cert.keyBlob), fingerprintEvidence: .verified, type: d.type,
+                    merge(Key(fingerprint: note(cert.keyBlob), fingerprintEvidence: .verified, type: d.type,
                               algorithm: d.algorithm, bits: d.bits, comment: pub.comment, storage: .publicOnly,
                               storageEvidence: .verified, protection: .notApplicable,
                               files: [KeyFile(role: .certificate, facts: f, format: "certificate", protection: .notApplicable)],
                               certificates: [cert.certificate]))
                 } else {
                     let d = describe(pub.blob)
-                    merge(Key(fingerprint: fingerprint(pub.blob), fingerprintEvidence: .verified, type: d.type,
+                    merge(Key(fingerprint: note(pub.blob), fingerprintEvidence: .verified, type: d.type,
                               algorithm: d.algorithm, bits: d.bits, comment: pub.comment, storage: .publicOnly,
                               storageEvidence: .verified, protection: .notApplicable,
                               files: [KeyFile(role: .publicKey, facts: f, format: "public", protection: .notApplicable)]))
@@ -253,7 +272,7 @@ public enum SSHInventory {
                 r.agents[i].state = .listed(ids.count)
                 for id in ids {
                     let d = describe(id.blob)
-                    let fp = fingerprint(id.blob)
+                    let fp = note(id.blob)
                     let storage: Storage = d.type.hasPrefix("sk-") ? .securityKey
                         : agent.kind == .secretive ? .secureEnclave : agent.kind == .onePassword ? .passwordManager : .agentOnly
                     if keys[fp] == nil {
@@ -294,6 +313,7 @@ public enum SSHInventory {
         // On-disk protection comes from every private file of the key: one plaintext copy is enough to expose it.
         r.keys = order.map { id in
             var k = keys[id]!
+            k.blob = k.fingerprint.flatMap { blobs[$0] }
             let privates = k.privateFiles
             if privates.isEmpty || k.storage == .securityKey { k.protection = .notApplicable }
             else if privates.contains(where: { $0.protection == .unencrypted }) { k.protection = .unencrypted }
@@ -477,7 +497,8 @@ public enum SSHInventory {
         let keyword: String   // lower-cased
         let args: [String]
         let scope: Scope
-        let file: String
+        let file: String      // for display
+        let path: String      // as read, for edits
         let line: Int
 
         var appliesToEveryHost: Bool {
@@ -538,7 +559,7 @@ public enum SSHInventory {
                     }
                 }
             default:
-                cfg.entries.append(ConfigEntry(keyword: keyword, args: args, scope: scope, file: shown, line: n + 1))
+                cfg.entries.append(ConfigEntry(keyword: keyword, args: args, scope: scope, file: shown, path: path, line: n + 1))
             }
         }
     }
@@ -680,9 +701,20 @@ public enum SSHInventory {
         public let description: String
     }
 
-    /// SSH2_AGENTC_REQUEST_IDENTITIES over the agent protocol (draft-miller-ssh-agent): the only request Franger
-    /// makes. The socket must be a socket owned by this user; replies are size-checked and time-limited.
+    /// SSH2_AGENTC_REQUEST_IDENTITIES over the agent protocol (draft-miller-ssh-agent). The socket must be a socket
+    /// owned by this user; replies are size-checked and time-limited.
     public static func listIdentities(socket path: String, timeout: TimeInterval = 2) -> Result<[(blob: [UInt8], comment: String)], AgentError> {
+        agentRequest(socket: path, message: [11], timeout: timeout).flatMap(parseIdentitiesAnswer)
+    }
+
+    /// SSH2_AGENTC_REMOVE_IDENTITY: asks the agent to drop one key. Only used by a fix the user started.
+    public static func removeIdentity(socket path: String, blob: [UInt8], timeout: TimeInterval = 5) -> Result<Void, AgentError> {
+        agentRequest(socket: path, message: [18] + Wire.encode(blob), timeout: timeout).flatMap { reply in
+            reply == [6] ? .success(()) : .failure(AgentError(description: reply == [5] ? "The agent refused to remove the key." : "The agent's answer was malformed."))
+        }
+    }
+
+    static func agentRequest(socket path: String, message: [UInt8], timeout: TimeInterval) -> Result<[UInt8], AgentError> {
         var st = stat()
         guard stat(path, &st) == 0 else { return .failure(AgentError(description: "The socket doesn't exist.")) }
         guard st.st_mode & S_IFMT == S_IFSOCK else { return .failure(AgentError(description: "Not a socket.")) }
@@ -703,8 +735,10 @@ public enum SSHInventory {
         addr.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
         let connected = withUnsafePointer(to: &addr) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) } }
         guard connected == 0 else { return .failure(AgentError(description: "No agent is listening.")) }
-        let request: [UInt8] = [0, 0, 0, 1, 11]
-        guard request.withUnsafeBytes({ write(fd, $0.baseAddress, 5) }) == 5 else { return .failure(AgentError(description: "The agent didn't accept the request.")) }
+        let request = Wire.encode(message)
+        guard request.withUnsafeBytes({ write(fd, $0.baseAddress, request.count) }) == request.count else {
+            return .failure(AgentError(description: "The agent didn't accept the request."))
+        }
         let deadline = Date().addingTimeInterval(timeout)
         func readExactly(_ n: Int) -> [UInt8]? {
             var out = [UInt8](repeating: 0, count: n), got = 0
@@ -720,7 +754,7 @@ public enum SSHInventory {
         let length = Int(header[0]) << 24 | Int(header[1]) << 16 | Int(header[2]) << 8 | Int(header[3])
         guard length >= 1, length <= 256 << 10 else { return .failure(AgentError(description: "The agent's answer was malformed.")) }
         guard let body = readExactly(length) else { return .failure(AgentError(description: "The agent didn't answer in time.")) }
-        return parseIdentitiesAnswer(body)
+        return .success(body)
     }
 
     static func parseIdentitiesAnswer(_ body: [UInt8]) -> Result<[(blob: [UInt8], comment: String)], AgentError> {
