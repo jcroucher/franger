@@ -182,6 +182,8 @@ import Testing
         // A comment character inside quotes, and a value continued on the next line.
         try write("gitdir: ../.gitmods/q\n", d + "/q/.git")
         try write("[core]\n\thooksPath = .husky\"#/../../../elsewhere\"\n\tfsmonitor = fal\\\nse-but-not\n", d + "/.gitmods/q/config")
+        try write("gitdir: ../.gitmods/oq\n", d + "/oq/.git")
+        try write("[core]\n\tpager = \"less # \n", d + "/.gitmods/oq/config")
         // A bare repo inside the repo: its neighbours are still walked.
         for p in ["objects", "refs"] { try FileManager.default.createDirectory(atPath: d + "/bare/" + p, withIntermediateDirectories: true) }
         try write("ref: refs/heads/main\n", d + "/bare/HEAD")
@@ -198,17 +200,20 @@ import Testing
         #expect(severity(r, "git-elsewhere", ".gitmods/missing") == .medium)
         #expect(severity(r, "git-config", ".gitmods/ls/config") == .critical)
         let ws = r.items.filter { $0.path == ".gitmods/ws/config" && $0.rule == "repo.git-config" }
-        #expect(ws.contains { $0.snippet?.hasPrefix("core.sshcommand") == true && $0.line == 2 })
+        #expect(ws.contains { $0.severity == .high && $0.line == 2 && $0.summary.contains("control characters") })
         #expect(ws.contains { $0.severity == .critical && $0.line == 3 })
         #expect(ws.count == 2)
         // Values decode as git decodes them.
         #expect(RepoOpenCheck.gitValue(##" .husky"#/../../x" # c"##).value == ".husky#/../../x")
         #expect(RepoOpenCheck.gitValue(#"  a   b ; c"#).value == "a b")
         #expect(RepoOpenCheck.gitValue(#"fal\"#).continues)
+        let open = r.items.filter { $0.path == ".gitmods/oq/config" }
+        #expect(open.count == 1 && open.first?.summary.contains("open quote") == true)
         #expect(RepoOpenCheck.gitValue(#""tr\"ue""#).value == #"tr"ue"#)
         let q = r.items.filter { $0.path == ".gitmods/q/config" }
         #expect(q.contains { $0.summary.contains("outside the repo") })
-        #expect(q.contains { $0.severity == .critical })
+        #expect(q.contains { $0.severity == .high && $0.line == 3 && $0.summary.contains("continued") })
+        #expect(q.count == 2) // the continued line's tail isn't read as a setting of its own
         #expect(severity(r, "git-elsewhere", "oddptr/.git") == .medium)
         #expect(severity(r, "git-elsewhere", ".gitmods/ls ") == .medium) // git keeps the trailing space, so does Franger
         #expect(RepoOpenCheck.Checker.gitLines("a\r\nb\u{2028}c\r\r\n") == ["a", "b\u{2028}c\r", ""])

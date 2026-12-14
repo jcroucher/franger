@@ -327,12 +327,12 @@ public enum RepoOpenCheck {
     /// A git config value decoded as git decodes it: quotes removed (a comment starts only outside them), \\ \" \n
     /// \t \b escapes, runs of whitespace outside quotes collapsed to one space, the ends trimmed. `continues` is true
     /// when the line ends in a backslash.
-    static func gitValue(_ s: String, continuing: Bool = false) -> (value: String, continues: Bool) {
-        let space: Set<Unicode.Scalar> = [" ", "\t", "\r", "\u{0B}", "\u{0C}"]
+    static func gitValue(_ s: String) -> (value: String, continues: Bool) {
+        let space: Set<Unicode.Scalar> = [" ", "\t"] // lines with any other control character are flagged before this
         var out = String.UnicodeScalarView(), quoted = false, pendingSpace = false
         var it = s.unicodeScalars.makeIterator()
         while let c = it.next() {
-            if !quoted, space.contains(c) { if !out.isEmpty || continuing { pendingSpace = true }; continue }
+            if !quoted, space.contains(c) { if !out.isEmpty { pendingSpace = true }; continue }
             if !quoted, c == "#" || c == ";" { break }
             if pendingSpace { out.append(" "); pendingSpace = false }
             if c == "\"" { quoted.toggle(); continue }
@@ -738,7 +738,23 @@ extension RepoOpenCheck {
             while next < lines.count {
                 let n = next
                 next += 1
-                var line = lines[n].trimmingCharacters(in: ws)
+                // Git never writes control characters, unbalanced quotes or continued values into a config. A line
+                // like that is a hold-up in itself, whatever git would make of it, so no exact reading is needed.
+                let rawLine = lines[n]
+                let control = rawLine.unicodeScalars.contains { ($0.value < 0x20 && $0 != "\t") || $0.value == 0x7F }
+                let unbalanced = rawLine.unicodeScalars.reduce(into: (q: false, esc: false)) { st, c in
+                    if st.esc { st.esc = false } else if c == "\\" { st.esc = true } else if c == "\"" { st.q.toggle() }
+                }.q
+                let continued = rawLine.trimmingCharacters(in: .whitespaces).hasSuffix("\\")
+                if control || unbalanced || continued {
+                    truncated = true
+                    add("git-config", .high, .git, path, line: n + 1,
+                        "Git settings are written in a way git itself never writes (\(control ? "hidden control characters" : unbalanced ? "an open quote" : "a value continued on the next line")), so Franger can't be sure what git reads",
+                        snippet: rawLine)
+                    if continued { while next < lines.count, lines[next - 1].trimmingCharacters(in: .whitespaces).hasSuffix("\\") { next += 1 } }
+                    continue
+                }
+                var line = rawLine.trimmingCharacters(in: ws)
                 if line.isEmpty || line.hasPrefix("#") || line.hasPrefix(";") { continue }
                 if line.hasPrefix("["), let close = line.firstIndex(of: "]") {
                     let inner = line[line.index(after: line.startIndex)..<close]
@@ -753,16 +769,7 @@ extension RepoOpenCheck {
                 let kv = line.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
                 guard let name = kv.first?.trimmingCharacters(in: ws), !name.isEmpty else { continue }
                 let key = section + "." + name.lowercased()
-                var value = "true"
-                if kv.count > 1 {
-                    // Decode as git does; a trailing backslash continues the value on the next line.
-                    var (v, more) = RepoOpenCheck.gitValue(String(kv[1]))
-                    while more, next < lines.count {
-                        let (w, m) = RepoOpenCheck.gitValue(lines[next], continuing: true)
-                        v += w; more = m; next += 1
-                    }
-                    value = v
-                }
+                let value = kv.count > 1 ? RepoOpenCheck.gitValue(String(kv[1])).value : "true"
                 let lower = value.lowercased()
                 let ln = n + 1
                 func flag(_ s: Severity, _ why: String) { add("git-config", s, .git, path, line: ln, why, snippet: "\(key) = \(value)") }
