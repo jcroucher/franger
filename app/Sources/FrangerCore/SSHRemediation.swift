@@ -637,11 +637,17 @@ public enum SSHRemediation {
     @discardableResult static func wipeAndRemove(_ path: String) -> Bool {
         var st = stat()
         guard lstat(path, &st) == 0, st.st_mode & S_IFMT == S_IFREG else { return false }
-        let fd = open(path, O_WRONLY | O_NOFOLLOW)
+        // Overwrite only a file that is ours and has no other names: zeroing through a hard link would destroy
+        // the other file. Otherwise just remove this name.
+        let fd = open(path, O_WRONLY | O_NOFOLLOW | O_NONBLOCK)
         if fd >= 0 {
-            let zeros = [UInt8](repeating: 0, count: Int(st.st_size))
-            _ = zeros.withUnsafeBytes { write(fd, $0.baseAddress, zeros.count) }
-            fsync(fd)
+            var fst = stat()
+            if fstat(fd, &fst) == 0, fst.st_mode & S_IFMT == S_IFREG, fst.st_nlink == 1, fst.st_uid == getuid(),
+               fst.st_dev == st.st_dev, fst.st_ino == st.st_ino {
+                let zeros = [UInt8](repeating: 0, count: Int(fst.st_size))
+                _ = zeros.withUnsafeBytes { write(fd, $0.baseAddress, zeros.count) }
+                fsync(fd)
+            }
             close(fd)
         }
         return unlink(path) == 0

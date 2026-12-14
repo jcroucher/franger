@@ -90,7 +90,7 @@ final class ScriptedApprover: Approver, @unchecked Sendable {
     @Test func approvalsAndWindows() throws {
         let rig = try Rig(); defer { rig.cleanup() }
         let c = rig.connection()
-        let req = Self.signRequest(rig.provider.identity.blob, Array("x".utf8))
+        let req = Self.signRequest(rig.provider.identity.blob, Array("SSHSIG".utf8) + Wire.encode(Array("git".utf8)))
         rig.approver.answer = false
         #expect(rig.agent.handle(req, connection: c) == [5])
         #expect(rig.provider.signed == 0)
@@ -121,7 +121,25 @@ final class ScriptedApprover: Approver, @unchecked Sendable {
         #expect(rig.approver.asked.count == 4)
         rig.agent.unlock()
 
-        let log = rig.log.entries()
+        // Windows are per purpose: another namespace, or data that's neither a login nor a file signature, asks again.
+        rig.approver.asked.removeAll()
+        _ = rig.agent.handle(req, connection: c)            // lockdown cleared the window: asks once…
+        _ = rig.agent.handle(req, connection: c)            // …then the window covers it
+        #expect(rig.approver.asked.count == 1)
+        _ = rig.agent.handle(Self.signRequest(rig.provider.identity.blob, Array("SSHSIG".utf8) + Wire.encode(Array("file".utf8))), connection: c)
+        _ = rig.agent.handle(Self.signRequest(rig.provider.identity.blob, Array("x".utf8)), connection: c)
+        _ = rig.agent.handle(Self.signRequest(rig.provider.identity.blob, Array("x".utf8)), connection: c)
+        #expect(rig.approver.asked.count == 4)
+        // An unverified program that's told no is paused, not prompted again straight away.
+        rig.approver.answer = false
+        let pest = PeerIdentity(pid: 98, uid: getuid(), path: "/tmp/pest", signingID: nil, teamID: nil, isPlatform: false, verified: false, ancestry: [])
+        _ = rig.agent.handle(req, connection: rig.connection(pest))
+        _ = rig.agent.handle(req, connection: rig.connection(pest))
+        #expect(rig.approver.asked.count == 5)
+        #expect(rig.approver.asked.last?.summary.hasPrefix("UNVERIFIED PROGRAM.") == true)
+        rig.approver.answer = true
+
+        let log = Array(rig.log.entries().prefix(8))
         #expect(log.map(\.decision) == ["denied", "approved", "approved (window)", "approved", "approved", "approved", "approved", "blocked (lockdown)"])
         #expect(log.allSatisfy { $0.key == rig.provider.identity.fingerprint && ($0.client.contains("ssh") || $0.client.contains("git")) })
         #expect(SSHInventory.facts(rig.log.path, home: rig.dir)?.mode == 0o600)
@@ -173,6 +191,16 @@ final class ScriptedApprover: Approver, @unchecked Sendable {
         _ = rig.agent.handle(Self.bind(host: server, session: session, forwarding: false), connection: hop)
         #expect(rig.agent.handle(Self.signRequest(blob, Self.loginData(session: session, key: blob)), connection: hop).first == 14)
         #expect(rig.log.entries().contains { $0.decision == "blocked by policy" && $0.reason.contains("Forwarded") })
+
+        // A host key type Franger can't verify (here ssh-dss) never satisfies a server limit, even if listed.
+        let dss = Wire.encode(Array("ssh-dss".utf8)) + Wire.encode([1, 2, 3])
+        let s3 = Array(SHA256.hash(data: Data("s3".utf8)))
+        let unverifiable = rig.connection()
+        let bindMsg: [UInt8] = [27] + Wire.encode(Array("session-bind@openssh.com".utf8)) + Wire.encode(dss) + Wire.encode(s3) + Wire.encode([9]) + [0]
+        #expect(rig.agent.handle(bindMsg, connection: unverifiable) == [6])
+        p = KeyPolicy(); p.allowedHostKeys = [SSHInventory.fingerprint(dss)]
+        rig.policies.set(p, for: "test-1")
+        #expect(rig.agent.handle(Self.signRequest(blob, Self.loginData(session: s3, key: blob)), connection: unverifiable) == [5])
     }
 
     @Test func clientRestrictionsNeedAVerifiedSignature() throws {

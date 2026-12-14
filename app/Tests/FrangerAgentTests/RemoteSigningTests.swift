@@ -71,6 +71,8 @@ final class SimulatedLink: RemoteSigning.Transport, @unchecked Sendable {
         }
         let other = SigningAgentTests.loginData(session: Array(repeating: 9, count: 32), key: p.companion.sshPublicKey)
         #expect(throws: RemoteSigning.Failure.self) { try p.provider.sign(p.identity, data: other, binding: good, client: "ssh", forwarded: false) }
+        // A login with the binding stripped by the Mac isn't signed.
+        #expect(throws: RemoteSigning.Failure.self) { try p.provider.sign(p.identity, data: login, binding: nil, client: "ssh", forwarded: false) }
         // Data that's neither a login nor a file signature isn't signed.
         #expect(throws: RemoteSigning.Failure.self) { try p.provider.sign(p.identity, data: [1, 2, 3], binding: nil, client: "x", forwarded: false) }
         #expect(p.link.scopes.count == asked)

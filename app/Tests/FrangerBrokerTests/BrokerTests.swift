@@ -10,10 +10,11 @@ final class FakeAuthenticator: Broker.Authenticator, @unchecked Sendable {
 }
 
 @Suite struct BrokerTests {
-    static func peer(_ id: String?, team: String? = "ABCDE12345", verified: Bool = true, cdhash: String? = "aa11") -> PeerIdentity {
+    static func peer(_ id: String?, team: String? = "ABCDE12345", verified: Bool = true, cdhash: String? = "aa11", anchor: String? = "500@1700000000.1") -> PeerIdentity {
         var p = PeerIdentity(pid: 10, uid: getuid(), path: "/Applications/Franger.app/Contents/MacOS/frangerctl", signingID: id, teamID: team,
                              isPlatform: false, verified: verified, ancestry: [])
         p.cdhash = cdhash
+        p.sessionAnchor = anchor
         return p
     }
     let cli = peer("com.ccfuse.frangerctl")
@@ -35,7 +36,7 @@ final class FakeAuthenticator: Broker.Authenticator, @unchecked Sendable {
         #expect(c.requirement == .existingFactor && c.caller == "ABCDE12345:com.ccfuse.frangerctl")
         let g = try b.approve(c.id, from: cli)
         let reason = try #require(auth.seen.first?.1)
-        #expect(reason.contains("run /usr/bin/true") && reason.contains("\n  • API_KEY\n  • DATABASE_URL"))
+        #expect(reason.contains("run /usr/bin/true") && reason.contains("with these 2 secrets:\n  • API_KEY\n  • DATABASE_URL") && reason.contains("Once."))
 
         // Crafted names and paths are refused, not shortened.
         for bad in [Broker.Action.launch(project: Self.proj, items: ["A\n  • (nothing else)\u{1b}[2K"], executable: Self.exe, executableHash: Self.exeHash),
@@ -44,7 +45,11 @@ final class FakeAuthenticator: Broker.Authenticator, @unchecked Sendable {
                     .launch(project: Self.proj, items: ["A"], executable: "/usr//bin/true", executableHash: Self.exeHash),
                     .launch(project: "/tmp", items: ["A"], executable: Self.exe, executableHash: Self.exeHash),    // /tmp is a link to /private/tmp
                     .launch(project: Self.proj, items: (0..<201).map { "K\($0)" }, executable: Self.exe, executableHash: Self.exeHash),
-                    .reveal(project: Self.proj, item: "x\u{202e}y"), .unlockVault(name: "a/b")] {
+                    .reveal(project: Self.proj, item: "x\u{202e}y"), .unlockVault(name: "a/b"),
+                    .launch(project: Self.proj, items: ["A"], executable: Self.exe, executableHash: Self.exeHash, arguments: ["ok\u{200b}"]),
+                    .launch(project: Self.proj, items: ["A"], executable: Self.exe, executableHash: Self.exeHash, arguments: ["a\u{00a0}b"]),
+                    .launch(project: Self.proj, items: ["A"], executable: Self.exe, executableHash: Self.exeHash, environmentNames: ["NODE OPTIONS"]),
+                    .changePolicy(what: "x\u{2066}y")] {
             #expect(throws: Broker.Refusal.self) { try b.challenge(for: bad, scope: .once, from: cli) }
         }
         // The hash must match the executable that's there now.
@@ -66,6 +71,30 @@ final class FakeAuthenticator: Broker.Authenticator, @unchecked Sendable {
         let log = try String(contentsOfFile: dir + "/log.jsonl", encoding: .utf8)
         #expect(log.contains("\"event\":\"approved\"") && log.contains("\"event\":\"used\"") && log.contains("\"event\":\"refused\""))
         #expect(!log.contains("postgres://"))   // names only (no values ever reach the broker)
+    }
+
+    @Test func argumentsEnvironmentAndSessionAreBound() throws {
+        let b = broker(FakeAuthenticator())
+        let app = Broker.Action.launch(project: Self.proj, items: ["API_KEY"], executable: Self.exe, executableHash: Self.exeHash,
+                                       arguments: ["app.js"], workingDirectory: Self.proj, environmentNames: ["PATH"])
+        let g = try b.approve(try b.challenge(for: app, scope: .session(seconds: 3600), from: cli).id, from: cli)
+        try b.redeem(g.id, for: app, from: cli)
+        // Other arguments, an extra passed-through setting, another folder: not covered.
+        for other in [Broker.Action.launch(project: Self.proj, items: ["API_KEY"], executable: Self.exe, executableHash: Self.exeHash,
+                                           arguments: ["-e", "steal()"], workingDirectory: Self.proj, environmentNames: ["PATH"]),
+                      .launch(project: Self.proj, items: ["API_KEY"], executable: Self.exe, executableHash: Self.exeHash,
+                              arguments: ["app.js"], workingDirectory: Self.proj, environmentNames: ["PATH", "NODE_OPTIONS"]),
+                      .launch(project: Self.proj, items: ["API_KEY"], executable: Self.exe, executableHash: Self.exeHash,
+                              arguments: ["app.js"], workingDirectory: "/usr", environmentNames: ["PATH"])] {
+            #expect(throws: Broker.Refusal.self) { try b.redeem(g.id, for: other, from: cli) }
+        }
+        // The same signed program started from another session (another parent process) can't use it.
+        #expect(throws: Broker.Refusal.self) { try b.redeem(g.id, for: app, from: Self.peer("com.ccfuse.frangerctl", anchor: "666@1700000001.0")) }
+        // No session to bind to: only single use.
+        #expect(throws: Broker.Refusal.self) { try b.challenge(for: app, scope: .session(seconds: 60), from: Self.peer("com.ccfuse.frangerctl", anchor: nil)) }
+        // The challenge covers the session length.
+        let a = try b.challenge(for: app, scope: .session(seconds: 60), from: cli), c = try b.challenge(for: app, scope: .session(seconds: 3600), from: cli)
+        #expect(a.bytes.suffix(10) != c.bytes.suffix(10))
     }
 
     @Test func sessionsScopesAndRevocation() throws {

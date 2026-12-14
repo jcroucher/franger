@@ -123,8 +123,10 @@ public struct SigningRequest: Sendable {
         case .unknown: "sign data"
         }
         let whereTo = destination.map { " to the server with host key \($0.hostKeyFingerprint)" } ?? ""
-        return "\(client.displayName)\(client.verified ? "" : " (unverified)") wants to use \(key.comment.isEmpty ? key.fingerprint : key.comment) to \(what)\(whereTo)"
-            + (forwarded ? ", through a forwarded agent" : "") + "."
+        // Verified or not comes first, then the key and purpose; the (attacker-chosen) program name comes last.
+        let keyName = SSHInventory.display(key.comment.isEmpty ? key.fingerprint : key.comment, limit: 60)
+        return (client.verified ? "" : "UNVERIFIED PROGRAM. ") + "Use \(keyName) to \(what)\(whereTo)"
+            + (forwarded ? ", through a forwarded agent" : "") + ". Asked by: \(client.displayName)."
     }
 }
 
@@ -150,6 +152,7 @@ public final class SigningAgent: @unchecked Sendable {
     private let lock = NSLock()
     private var windows: [String: ContinuousClock.Instant] = [:]  // key id + client → expiry (monotonic, runs during sleep)
     private var lockedDown = false
+    private var paused: [String: ContinuousClock.Instant] = [:]
     private let approvalGate = NSLock()                             // one approval prompt at a time
 
     public init(providers: [KeyProvider], policies: PolicyStore, approver: Approver, log: SigningLog?) {
@@ -207,7 +210,11 @@ public final class SigningAgent: @unchecked Sendable {
         let purpose = Self.purpose(of: data)
         // Windows only for programs with a verified identity: an unverified process is asked every time (a PID can be
         // reused, and a name can be claimed).
-        let windowSeconds: Int? = if case .window(let s) = policy.approval, connection.peer.clientKey != nil { s } else { nil }
+        // Windows only for programs with a verified identity, and for a login only when ssh said which server: a
+        // window covers that program, that server (or that kind of file signature), nothing wider.
+        var windowSeconds: Int? = if case .window(let s) = policy.approval, connection.peer.clientKey != nil { s } else { nil }
+        if case .login = Self.purpose(of: data), bindings.last == nil { windowSeconds = nil }
+        if case .unknown = Self.purpose(of: data) { windowSeconds = nil }
         let request = SigningRequest(key: identity, client: connection.peer, purpose: purpose, destination: destination,
                                      forwarded: forwarded, approvalWindow: windowSeconds)
         func finish(_ d: Decision, _ reason: String, _ reply: [UInt8]) -> [UInt8] {
@@ -224,6 +231,9 @@ public final class SigningAgent: @unchecked Sendable {
         if forwarded && !policy.allowForwarded { return finish(.deniedByPolicy, "Forwarded requests aren't allowed for this key.", [5]) }
         if !policy.allowedHostKeys.isEmpty {
             guard let destination, case .login = purpose else { return finish(.deniedByPolicy, "This key is limited to certain servers, and the request didn't say which server it's for.", [5]) }
+            guard destination.signatureVerified == true else {
+                return finish(.deniedByPolicy, "The server's key type can't be checked, so a server-limited key isn't used.", [5])
+            }
             guard policy.allowedHostKeys.contains(destination.hostKeyFingerprint) else {
                 return finish(.deniedByPolicy, "This key isn't allowed for the server \(destination.hostKeyFingerprint).", [5])
             }
@@ -243,7 +253,16 @@ public final class SigningAgent: @unchecked Sendable {
 
         var decision = Decision.approved
         var context: ApprovalContext?
-        let windowKey = identity.id + "|" + (connection.peer.clientKey ?? "")
+        let scopeKey: String = switch purpose {
+        case .login: destination?.hostKeyFingerprint ?? "?"
+        case .fileSignature(let ns): "file:" + ns
+        case .unknown: "?"
+        }
+        let windowKey = identity.id + "|" + (connection.peer.clientKey ?? "") + "|" + scopeKey
+        let pauseKey = connection.peer.clientKey ?? "unverified:" + (connection.peer.path ?? "?")
+        if let until = lock.withLock({ paused[pauseKey] }), ContinuousClock.now < until {
+            return finish(.deniedByUser, "Paused after a recent denial.", [5])
+        }
         switch policy.approval {
         case .none:
             decision = .approvedByPolicy
@@ -257,7 +276,11 @@ public final class SigningAgent: @unchecked Sendable {
             approvalGate.lock()
             let answer = isLockedDown ? (approved: false, context: nil) : approver.approve(request, timeout: approvalTimeout)
             approvalGate.unlock()
-            guard answer.approved, !isLockedDown else { return finish(isLockedDown ? .deniedLockdown : .deniedByUser, "Not approved.", [5]) }
+            guard answer.approved, !isLockedDown else {
+                // After a "no", requests from an unverified program aren't shown again for a while: no prompt flooding.
+                if connection.peer.clientKey == nil { lock.withLock { paused[pauseKey] = ContinuousClock.now.advanced(by: .seconds(30)) } }
+                return finish(isLockedDown ? .deniedLockdown : .deniedByUser, "Not approved.", [5])
+            }
             context = answer.context
             if let s = windowSeconds { lock.withLock { windows[windowKey] = ContinuousClock.now.advanced(by: .seconds(s)) } }
         }

@@ -355,6 +355,8 @@ public final class CompanionCore: @unchecked Sendable {
                 serverVerified = true
             }
             if case .unknown = purpose { return answer(false, nil, "Not an SSH login or a file signature.") }
+            // A login must say which server it's for, checked above: a Mac that leaves the binding out gets nothing.
+            if case .login = purpose, r.binding == nil { return answer(false, nil, "The login request doesn't say which server it's for.") }
             let scope = Scope(purpose: purpose, server: server, serverVerified: serverVerified, forwarded: r.forwarded,
                               reportedClient: SSHInventory.display(r.client, limit: 80), macName: macName)
             guard approve(scope) else { return answer(false, nil, "Denied.") }

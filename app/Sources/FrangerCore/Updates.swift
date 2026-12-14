@@ -81,12 +81,13 @@ public enum Updates {
         guard published.count <= 256 << 10 else { throw Refusal("The update information is too large.") }
         guard let signed = try? JSONDecoder().decode(Signed.self, from: published) else { throw Refusal("The update information isn't readable.") }
         guard policy.threshold >= 1, policy.threshold <= policy.keys.count else { throw Refusal("Franger's update keys are misconfigured.") }
-        var good = Set<String>()
+        // Count distinct public keys, not ids: one key listed twice can't meet a threshold of two.
+        var good = Set<Data>()
         for s in signed.signatures {
             guard let key = policy.keys.first(where: { $0.id == s.keyID }),
                   let pub = try? Curve25519.Signing.PublicKey(rawRepresentation: key.publicKey),
                   pub.isValidSignature(s.signature, for: domain + signed.manifest) else { continue }
-            good.insert(key.id)
+            good.insert(key.publicKey)
         }
         guard good.count >= policy.threshold else {
             throw Refusal("The update information isn't signed by enough of Franger's keys (\(good.count) of \(policy.threshold)).")

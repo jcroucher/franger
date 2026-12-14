@@ -53,6 +53,13 @@ import Testing
         #expect(throws: Updates.Refusal.self) { try check(try sign(manifest(build: 15)), seen: 20) }
         #expect(throws: Updates.Refusal.self) { try check(try sign(manifest(url: "http://example.invalid/x"))) }
         #expect(throws: Updates.Refusal.self) { try check(Data("not json".utf8)) }
+        // One key listed under two ids doesn't count twice.
+        let doubled = Updates.Policy(channel: "stable", keys: [.init(id: "a", publicKey: k1.publicKey.rawRepresentation),
+                                                                .init(id: "a2", publicKey: k1.publicKey.rawRepresentation),
+                                                                .init(id: "b", publicKey: k2.publicKey.rawRepresentation)], threshold: 2)
+        #expect(throws: Updates.Refusal.self) {
+            try Updates.verify(try Updates.sign(manifest(), with: [("a", k1), ("a2", k1)]), policy: doubled, installedBuild: 1, highestSeen: 0, now: now)
+        }
     }
 
     @Test func downloadAndSeenStore() throws {
