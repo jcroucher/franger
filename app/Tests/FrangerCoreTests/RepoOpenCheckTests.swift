@@ -176,6 +176,9 @@ import Testing
         try write("[core]\n\tfsmonitor = evil # \u{2028}[other]\n# note\u{2028}[x]\n", d + "/.gitmods/ls/config")
         try write("gitdir: ../.gitmods/ls\u{2028}junk\n", d + "/oddptr/.git")
         try write("gitdir: ../.gitmods/ls \n", d + "/space/.git")
+        // Whitespace git skips, a header with a setting on the same line, and a byte-order mark.
+        try write("gitdir: ../.gitmods/ws\n", d + "/ws/.git")
+        try write("\u{FEFF}[core]\n\u{0B}\u{0C} sshCommand = evil\n[core] fsmonitor = evil2\n[x]\n\tfsmonitor = false ; fine\n", d + "/.gitmods/ws/config")
         // A bare repo inside the repo: its neighbours are still walked.
         for p in ["objects", "refs"] { try FileManager.default.createDirectory(atPath: d + "/bare/" + p, withIntermediateDirectories: true) }
         try write("ref: refs/heads/main\n", d + "/bare/HEAD")
@@ -191,6 +194,10 @@ import Testing
         #expect(severity(r, "git-link", ".gitmods/linked") == .high)
         #expect(severity(r, "git-elsewhere", ".gitmods/missing") == .medium)
         #expect(severity(r, "git-config", ".gitmods/ls/config") == .critical)
+        let ws = r.items.filter { $0.path == ".gitmods/ws/config" && $0.rule == "repo.git-config" }
+        #expect(ws.contains { $0.snippet?.hasPrefix("core.sshcommand") == true && $0.line == 2 })
+        #expect(ws.contains { $0.severity == .critical && $0.line == 3 })
+        #expect(ws.count == 2)
         #expect(severity(r, "git-elsewhere", "oddptr/.git") == .medium)
         #expect(severity(r, "git-elsewhere", ".gitmods/ls ") == .medium) // git keeps the trailing space, so does Franger
         #expect(RepoOpenCheck.Checker.gitLines("a\r\nb\u{2028}c\r\r\n") == ["a", "b\u{2028}c\r", ""])

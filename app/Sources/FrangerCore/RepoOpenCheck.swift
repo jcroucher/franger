@@ -703,21 +703,29 @@ extension RepoOpenCheck {
 
         mutating func gitConfig(_ path: String, _ text: String) {
             var section = ""
-            for (n, raw) in Checker.gitLines(text).enumerated() {
-                let line = raw.trimmingCharacters(in: .whitespaces)
+            // Git's isspace: space, tab, CR, vertical tab, form feed. A UTF-8 byte-order mark at the start is skipped.
+            let ws = CharacterSet(charactersIn: " \t\r\u{0B}\u{0C}")
+            let body = text.hasPrefix("\u{FEFF}") ? String(text.dropFirst()) : text
+            for (n, raw) in Checker.gitLines(body).enumerated() {
+                var line = raw.trimmingCharacters(in: ws)
                 if line.isEmpty || line.hasPrefix("#") || line.hasPrefix(";") { continue }
-                if line.hasPrefix("[") {
-                    let inner = line.dropFirst().prefix { $0 != "]" }
-                    let parts = inner.split(separator: " ", maxSplits: 1)
+                if line.hasPrefix("["), let close = line.firstIndex(of: "]") {
+                    let inner = line[line.index(after: line.startIndex)..<close]
+                    let parts = inner.split(maxSplits: 1, whereSeparator: { $0 == " " || $0 == "\t" })
                     let name = parts.first.map { $0.lowercased() } ?? ""
-                    let sub = parts.count > 1 ? parts[1].trimmingCharacters(in: CharacterSet(charactersIn: "\" ")) : nil
+                    let sub = parts.count > 1 ? parts[1].trimmingCharacters(in: CharacterSet(charactersIn: "\" \t")) : nil
                     section = sub.map { name + "." + $0 } ?? name
-                    continue
+                    // Git reads a setting on the same line as its header: "[core] fsmonitor = x".
+                    line = String(line[line.index(after: close)...]).trimmingCharacters(in: ws)
+                    if line.isEmpty || line.hasPrefix("#") || line.hasPrefix(";") { continue }
                 }
                 let kv = line.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
-                guard let name = kv.first?.trimmingCharacters(in: .whitespaces), !name.isEmpty else { continue }
+                guard let name = kv.first?.trimmingCharacters(in: ws), !name.isEmpty else { continue }
                 let key = section + "." + name.lowercased()
-                let value = kv.count > 1 ? kv[1].trimmingCharacters(in: .whitespaces) : "true"
+                var value = kv.count > 1 ? kv[1].trimmingCharacters(in: ws) : "true"
+                if !value.hasPrefix("\""), let c = value.firstIndex(where: { $0 == "#" || $0 == ";" }) {
+                    value = value[..<c].trimmingCharacters(in: ws) // an unquoted comment after the value
+                }
                 let lower = value.lowercased()
                 let ln = n + 1
                 func flag(_ s: Severity, _ why: String) { add("git-config", s, .git, path, line: ln, why, snippet: "\(key) = \(value)") }
