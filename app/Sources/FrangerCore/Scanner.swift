@@ -9,6 +9,8 @@ public struct ScanResult: Sendable {
     public var launchItems: [LaunchItem] = []
     public var credentials: [CredentialItem] = []
     public var ssh: SSHInventory.Report?
+    public var sshChanges: [SSHWatch.Change] = []   // since the accepted state (filled where history is recorded)
+    public var sshChangesSince: Date?
     public var auditSections: [AuditSection] = [] // persistence, privacy permissions, browsers (PLAN §5.4)
     public var projects: [Project] = []
     public var findings: [Finding] = []

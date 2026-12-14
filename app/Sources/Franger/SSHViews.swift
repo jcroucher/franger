@@ -9,6 +9,11 @@ struct SSHSection: View {
     @State private var selectedKey: SSHInventory.Key?
 
     var body: some View {
+        if let changes = model.result?.sshChanges, !changes.isEmpty {
+            SSHChangesCard(changes: changes, since: model.result?.sshChangesSince)
+        }
+        let rotations = SSHRotation.Store().all().filter { $0.finished == nil }
+        if !rotations.isEmpty { RotationsCard(rotations: rotations) }
         Card(title: "SSH keys", symbol: "key.horizontal") {
             if report.keys.isEmpty {
                 Text("No SSH keys found in ~/.ssh, in the files your SSH settings name, or in a running agent.")
@@ -196,6 +201,7 @@ struct SSHKeyDetail: View {
     let findings: [Finding]
     @Environment(\.dismiss) private var dismiss
     @State private var agentFix: [SSHRemediation.Plan]?
+    @State private var rotating = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -224,6 +230,10 @@ struct SSHKeyDetail: View {
                     ForEach(key.certificates, id: \.path) { c in
                         row("Certificate", "\(c.keyID) for \(c.principals.isEmpty ? "any principal" : c.principals.joined(separator: ", ")); "
                             + (c.validBefore.map { "valid until \($0.formatted(date: .abbreviated, time: .shortened))" } ?? "never expires"))
+                    }
+                    if key.storage == .softwareFile || key.storage == .securityKey, !key.privateFiles.isEmpty {
+                        Button("Replace This Key…") { rotating = true }
+                            .help("Create a new key, add it where this one is used, then retire this one.")
                     }
                     let loadedIn = agents.filter { key.agents[$0.id] == .loaded }
                     if !loadedIn.isEmpty {
@@ -263,6 +273,7 @@ struct SSHKeyDetail: View {
         .sheet(isPresented: Binding(get: { agentFix?.isEmpty == false }, set: { if !$0 { agentFix = nil } })) {
             if let agentFix { RemediationSheet(plans: agentFix).frame(width: 620) }
         }
+        .sheet(isPresented: $rotating) { RotationWizard(oldKey: key).frame(width: 680) }
     }
 
     func presence(_ p: SSHInventory.AgentPresence) -> String {

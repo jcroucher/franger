@@ -153,11 +153,16 @@ public enum SSHRemediation {
         guard line.line >= 1, line.line <= lines.count else { return nil }
         let old = lines[line.line - 1]
         guard let new = replacedLine(old, keyword: line.keyword, to: to) else { return nil }
-        let name = line.keyword == "forwardagent" ? "ForwardAgent" : "UseKeychain"
+        let name = ["forwardagent": "ForwardAgent", "usekeychain": "UseKeychain", "identityfile": "IdentityFile"][line.keyword] ?? line.keyword
         var impact = ["One line changes; comments and everything else stay as they are. The old file is kept in Franger's data folder."]
-        impact.append(name == "ForwardAgent"
-                      ? "Connections already open keep forwarding until they close. If you rely on forwarding for \(line.scope), turn it back on for just the hosts that need it."
-                      : "ssh will ask for the key's passphrase when it isn't already in an agent. The saved passphrase stays in the Keychain until you remove it.")
+        switch line.keyword {
+        case "forwardagent":
+            impact.append("Connections already open keep forwarding until they close. If you rely on forwarding for \(line.scope), turn it back on for just the hosts that need it.")
+        case "usekeychain":
+            impact.append("ssh will ask for the key's passphrase when it isn't already in an agent. The saved passphrase stays in the Keychain until you remove it.")
+        default:
+            impact.append("ssh uses the new key for \(line.scope) from the next connection. Make sure the new key has been added there first.")
+        }
         return Plan(kind: .setConfig(path: line.path, line: line.line, keyword: line.keyword, from: line.value, to: to),
                     title: "Set \(name) to \(to) for \(line.scope)",
                     summary: "Edits \(line.displayPath), line \(line.line).",
@@ -202,7 +207,21 @@ public enum SSHRemediation {
             outcome = setConfig(path: path, line: line, keyword: keyword, from: from, to: to, plan: plan, home: home, dataDirectory: dataDirectory)
         }
         log?.record(plan: plan, outcome: outcome)
+        // Franger's own change isn't news: accept just the files it touched into the change-tracking baseline.
+        if outcome.status == .verified || outcome.status == .partial, let paths = changedPaths(plan.kind) {
+            let store = SSHWatch.Store(directory: dataDirectory)
+            if store.load() != nil {
+                store.accept(SSHInventory.scan(home: home, environment: [:], systemConfig: nil, agents: .none), home: home, paths: paths)
+            }
+        }
         return outcome
+    }
+
+    static func changedPaths(_ kind: Kind) -> Set<String>? {
+        switch kind {
+        case .restrictMode(let path, _, _), .addPassphrase(let path), .setConfig(let path, _, _, _, _): [path]
+        case .unload, .reload: nil
+        }
     }
 
     /// The trusted binaries (overridable in tests only).

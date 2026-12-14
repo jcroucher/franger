@@ -920,7 +920,7 @@ public enum SSHInventory {
         s.allSatisfy { $0.isLetter || $0.isNumber || "._-/".contains($0) } ? s : "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 
-    static func display(_ s: String, limit: Int) -> String { DependencyScan.display(s, limit: limit) }
+    public static func display(_ s: String, limit: Int) -> String { DependencyScan.display(s, limit: limit) }
 
     /// SSH wire format: big-endian uint32 lengths.
     struct Wire {

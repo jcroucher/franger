@@ -6,6 +6,8 @@ let sshUsage = """
   frangerctl ssh fixes [--home DIR]                  list the guided fixes available now
   frangerctl ssh fix N [--home DIR] [--lifetime SECONDS] [--yes]   preview, then apply fix N and verify it
   frangerctl ssh log                                 the record of SSH fixes
+  frangerctl ssh changes [--accept]                  changes to ~/.ssh since the accepted state (--accept: accept them)
+  frangerctl ssh rotations                           key replacements and what's left to do (the wizard is in the app)
 """
 
 /// frangerctl ssh: the SSH inventory (docs/ssh/plan.md, phase 1). Prints public facts only: fingerprints, file
@@ -20,6 +22,26 @@ func runSSHCommand(_ args: [String]) -> Int32 {
     case "fix":
         guard args.count > 1, let n = Int(args[1]) else { print("usage:\n" + sshUsage); return 2 }
         return runSSHFixes(home: home, apply: n, args: args)
+    case "changes":
+        let report = SSHInventory.scan(home: home)
+        let store = SSHWatch.Store()
+        if args.contains("--accept") { store.accept(report, home: home); print("Accepted the SSH folder as it is now."); return 0 }
+        let (changes, since) = store.compare(report, home: home)
+        if changes.isEmpty { print("No changes since \(since.formatted(date: .abbreviated, time: .shortened))."); return 0 }
+        print("Changes since \(since.formatted(date: .abbreviated, time: .shortened)):")
+        for c in changes { print("  [\(c.severity.label)] \(c.title) — \(c.displayPath)" + (c.detail.isEmpty ? "" : "\n      \(c.detail)")) }
+        print("\nIf you made them: frangerctl ssh changes --accept")
+        return changes.contains { $0.severity >= .high } ? 1 : 0
+    case "rotations":
+        let all = SSHRotation.Store().all()
+        if all.isEmpty { print("No key replacements. Start one from a key in the app (Credentials → SSH → Replace This Key)."); return 0 }
+        for r in all {
+            print("\(CredentialInventory.tildePath(r.oldPath)) → \(CredentialInventory.tildePath(r.newPath)) (\(r.newFingerprint)), started \(r.started.formatted(date: .abbreviated, time: .omitted))"
+                  + (r.finished != nil ? " — done" : ""))
+            for d in r.destinations { print("    \(d.status.rawValue): \(d.name)" + (d.note.isEmpty ? "" : " — \(d.note)")) }
+            print("    old key: " + (r.retiredTo.map { "retired to " + CredentialInventory.tildePath($0) } ?? "still in place"))
+        }
+        return 0
     case "log":
         let entries = SSHRemediation.AuditLog().entries()
         if entries.isEmpty { print("No SSH fixes recorded.") }

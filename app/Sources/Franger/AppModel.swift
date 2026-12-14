@@ -78,6 +78,8 @@ final class AppModel {
         return heldKeys.filter { $0.projectPath == real }
     }
 
+    @ObservationIgnored private var sshLive: SSHLiveRefresh?
+
     init() {
         roots = Self.loadRoots()
     }
@@ -100,6 +102,7 @@ final class AppModel {
             self.history = h
             self.heldKeys = await Task.detached { KeyStore.heldEntries() }.value
             self.isScanning = false
+            if self.sshLive == nil { self.sshLive = SSHLiveRefresh(model: self); self.sshLive?.start() }
         }
     }
 
@@ -185,10 +188,20 @@ struct HistoryState: Sendable {
 
     /// Saves the scan, stamps each finding with when it was first seen, and reads the timeline back.
     /// Snapshot runs for screenshots never touch the real history unless given their own FRANGER_DATA_DIR.
+    /// Compares the SSH folder with its accepted state and adds a finding per change (docs/ssh/plan.md phase 3).
+    nonisolated static func applySSHChanges(_ r: inout ScanResult, _ ssh: SSHInventory.Report) {
+        let (changes, since) = SSHWatch.Store().compare(ssh, home: CredentialInventory.defaultHome)
+        r.sshChanges = changes
+        r.sshChangesSince = since
+        r.findings = (r.findings.filter { !$0.rule.hasPrefix("ssh.change.") } + SSHWatch.findings(from: changes, since: since))
+            .sorted { ($0.severity, $1.title) > ($1.severity, $0.title) }
+    }
+
     nonisolated static func record(_ r: inout ScanResult) -> HistoryState {
         let env = ProcessInfo.processInfo.environment
         if env["FRANGER_SNAPSHOT_DIR"] != nil && env["FRANGER_DATA_DIR"] == nil { return HistoryState(disabled: true) }
         var h = HistoryState()
+        if let ssh = r.ssh { applySSHChanges(&r, ssh) }
         do {
             let store = try HistoryStore()
             let outcome = try store.record(r)

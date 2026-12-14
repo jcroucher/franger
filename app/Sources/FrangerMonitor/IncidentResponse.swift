@@ -180,7 +180,7 @@ public enum IncidentResponse {
         let keys = paths(.sshKey)
         if !keys.isEmpty {
             steps.append(.init(id: "ssh", title: "Replace these SSH keys",
-                               detail: "A copied private key works until it's removed everywhere it's trusted. Create a new key (a security-key one can't be copied), add it to your Git hosts and servers, then remove the old public key from each.",
+                               detail: "A copied private key works until it's removed everywhere it's trusted. Create a new key (a security-key one can't be copied), add it to your Git hosts and servers, then remove the old public key from each. Franger's key replacement guide does this step by step: open the key in Credentials → SSH and choose Replace This Key.",
                                items: familiar(keys), commands: ["ssh-keygen -t ed25519-sk"],
                                links: [.init(title: "GitHub SSH keys", url: "https://github.com/settings/keys"),
                                        .init(title: "GitLab SSH keys", url: "https://gitlab.com/-/user_settings/ssh_keys")]))

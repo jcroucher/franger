@@ -507,6 +507,9 @@ public enum CredentialInventory {
         return (data, Int(st.st_size) > limit, nil)
     }
 
+    /// A path with ~ for the home folder, for display.
+    public static func tildePath(_ path: String, home: String = defaultHome) -> String { tilde(path, home: home) }
+
     static func tilde(_ path: String, home: String) -> String {
         path.hasPrefix(home + "/") ? "~" + path.dropFirst(home.count) : path
     }

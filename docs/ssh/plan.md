@@ -322,6 +322,12 @@ Use the installed binaries' manual pages and runtime capabilities as the source 
   - `SSHRemediation.swift` and `PTYProcess.swift`, the Fix sheets, and `frangerctl ssh fixes|fix|log`.
   - Tested in `SSHRemediationTests` with throwaway keys and a throwaway agent.
   - The MVP criterion is met in tests: an unencrypted key gets a passphrase through ssh-keygen's own prompts, then it is verified as encrypted with the same fingerprint, and its agent state is reported with an offer to unload.
+- **Phase 3 built (14 Dec 2026):**
+  - `SSHWatch.swift`, `SSHRotation.swift`, `SSHLive.swift`, and `RotationViews.swift`; tested in `SSHPhase3Tests`.
+  - Not done in phase 3:
+    - Targeted lockdown of external agents (this is unloading per key, already in phase 2).
+    - Provider adapters beyond listing Secretive and 1Password.
+    - Correlating the monitor's SSH key reads with signing (needs phase 4's agent).
 - **Decisions so far:**
   - The agent is queried natively (identity listing only), not through `ssh-add`.
   - 1Password's agent is only queried on request, because it may prompt.
@@ -330,3 +336,5 @@ Use the installed binaries' manual pages and runtime capabilities as the source 
   - Passphrases are changed on a copy, which is swapped in with a rename. ssh-keygen rewrites in place, and an interruption could otherwise corrupt the key.
   - `ssh-add -c` isn't offered: macOS ships no ssh-askpass, so every signature would fail.
   - The minimum passphrase length is 10.
+  - A rotation login test counts only when ssh's debug output shows the server accepted the new key's fingerprint. Otherwise a still-working old key, or a config IdentityFile, could make it pass.
+  - Change tracking stores no hash of private key files.
