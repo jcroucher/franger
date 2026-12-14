@@ -171,6 +171,11 @@ import Testing
         try FileManager.default.createSymbolicLink(atPath: d + "/.gitmods/linked", withDestinationPath: d + "/.gitmods/sub")
         try write("gitdir: ../.gitmods/linked\n", d + "/viaLink/.git")
         try write("gitdir: ../.gitmods/missing\n", d + "/missing/.git")
+        // Separators git doesn't split on can't fake a section; odd characters in a pointer are reported.
+        try write("gitdir: ../.gitmods/ls\n", d + "/ls/.git")
+        try write("[core]\n\tfsmonitor = evil # \u{2028}[other]\n# note\u{2028}[x]\n", d + "/.gitmods/ls/config")
+        try write("gitdir: ../.gitmods/ls\u{2028}junk\n", d + "/oddptr/.git")
+        try write("gitdir: ../.gitmods/ls \n", d + "/space/.git")
         // A bare repo inside the repo: its neighbours are still walked.
         for p in ["objects", "refs"] { try FileManager.default.createDirectory(atPath: d + "/bare/" + p, withIntermediateDirectories: true) }
         try write("ref: refs/heads/main\n", d + "/bare/HEAD")
@@ -185,6 +190,10 @@ import Testing
         #expect(severity(r, "git-config", ".gitmods/crlf/config") == .high)
         #expect(severity(r, "git-link", ".gitmods/linked") == .high)
         #expect(severity(r, "git-elsewhere", ".gitmods/missing") == .medium)
+        #expect(severity(r, "git-config", ".gitmods/ls/config") == .critical)
+        #expect(severity(r, "git-elsewhere", "oddptr/.git") == .medium)
+        #expect(severity(r, "git-elsewhere", ".gitmods/ls ") == .medium) // git keeps the trailing space, so does Franger
+        #expect(RepoOpenCheck.Checker.gitLines("a\r\nb\u{2028}c\r\r\n") == ["a", "b\u{2028}c\r", ""])
         #expect(r.truncated)
         #expect(severity(r, "hidden-text", "bare/CLAUDE.md") == .high)
         #expect(r.items.contains { $0.rule == "repo.trojan-source" })
