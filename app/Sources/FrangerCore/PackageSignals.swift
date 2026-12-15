@@ -28,7 +28,7 @@ public enum PackageSignals {
         var out: Set<String> = []
         for (key, value) in packages where !key.isEmpty {
             guard let v = value as? [String: Any], v["hasInstallScript"] as? Bool == true else { continue }
-            out.insert(key.components(separatedBy: "node_modules/").last ?? key)
+            out.insert(npmName(key, v))
         }
         return out
     }
@@ -66,7 +66,11 @@ public enum PackageSignals {
                   let root = try? JSONSerialization.jsonObject(with: Data(bytes)) as? [String: Any] else { return [] }
             var out: Set<String> = []
             for key in ["dependencies", "devDependencies", "optionalDependencies"] {
-                for name in (root[key] as? [String: Any] ?? [:]).keys { out.insert(name) }
+                for (name, spec) in root[key] as? [String: Any] ?? [:] {
+                    // "alias": "npm:real-package@^1" installs real-package under another name.
+                    if let s = spec as? String, s.hasPrefix("npm:") { out.insert(LockfileSources.packageName(fromSpec: String(s.dropFirst(4)))) }
+                    else { out.insert(name) }
+                }
             }
             return out
         case "Gemfile.lock", "gems.locked":
@@ -96,7 +100,7 @@ public enum PackageSignals {
             var out: Set<DependencyScan.Package> = []
             for (key, value) in packages where key.contains("node_modules/") {
                 guard let v = value as? [String: Any], !(v["link"] as? Bool ?? false), let version = v["version"] as? String else { continue }
-                out.insert(.init(name: key.components(separatedBy: "node_modules/").last ?? key, version: version))
+                out.insert(.init(name: npmName(key, v), version: version))
             }
             return out.sorted()
         case "Gemfile.lock", "gems.locked":
@@ -112,6 +116,66 @@ public enum PackageSignals {
                 if !n.isEmpty { out.insert(.init(name: n, version: String(v))) }
             }
             return out.sorted()
+        default:
+            return nil
+        }
+    }
+
+    /// A package-lock entry's real package name: its `name` field (set for aliases, `"x": "npm:real@1"`, which install
+    /// under node_modules/x), else the folder it installs into.
+    static func npmName(_ key: String, _ v: [String: Any]) -> String {
+        if let n = v["name"] as? String, !n.isEmpty { return n }
+        return key.components(separatedBy: "node_modules/").last ?? key
+    }
+
+    /// Names the lockfile itself shows downloading from a public default registry over HTTPS, read from each
+    /// package's download URL (so aliases give the real name). Nil when the format doesn't record where packages
+    /// come from (Yarn Berry, pnpm v9, bun, package-lock v1): then nothing is looked up, because a private package's
+    /// name must never be sent to the public registry.
+    public static func publicRegistryNames(lockfile path: String) -> Set<String>? {
+        let file = (path as NSString).lastPathComponent
+        guard let bytes = SSHRemediation.readNoFollow(path, limit: DependencyScan.maxLockfileBytes) else { return nil }
+        func fromURL(_ raw: String) -> String? {
+            guard let u = URL(string: raw.trimmingCharacters(in: CharacterSet(charactersIn: "\"' "))), u.scheme == "https",
+                  let h = u.host?.lowercased(), LockfileSources.defaultRegistries.contains(h), u.user == nil, u.port == nil,
+                  let r = u.path.range(of: "/-/") else { return nil }
+            let name = String(u.path[u.path.index(after: u.path.startIndex)..<r.lowerBound]).replacingOccurrences(of: "%2f", with: "/", options: .caseInsensitive)
+            return name.isEmpty ? nil : name
+        }
+        switch file {
+        case "package-lock.json", "npm-shrinkwrap.json":
+            guard let root = try? JSONSerialization.jsonObject(with: Data(bytes)) as? [String: Any],
+                  let packages = root["packages"] as? [String: Any] else { return nil }
+            var out: Set<String> = []
+            for (key, value) in packages where key.contains("node_modules/") {
+                guard let v = value as? [String: Any], let resolved = v["resolved"] as? String, let n = fromURL(resolved) else { continue }
+                if n == npmName(key, v) { out.insert(n) }
+            }
+            return out
+        case "yarn.lock":
+            let text = String(decoding: bytes, as: UTF8.self)
+            guard !text.contains("__metadata:") else { return nil } // Berry doesn't record the registry
+            var out: Set<String> = []
+            for line in text.split(separator: "\n") {
+                let t = line.trimmingCharacters(in: .whitespaces)
+                if t.hasPrefix("resolved "), let n = fromURL(String(t.dropFirst("resolved ".count))) { out.insert(n) }
+            }
+            return out
+        case "Gemfile.lock", "gems.locked":
+            var out: Set<String> = [], section = "", publicRemote = false, inSpecs = false
+            for line in String(decoding: bytes, as: UTF8.self).split(separator: "\n") {
+                if !line.hasPrefix(" ") { section = String(line); publicRemote = false; inSpecs = false; continue }
+                let t = line.trimmingCharacters(in: .whitespaces)
+                if t.hasPrefix("remote: ") {
+                    let u = URL(string: String(t.dropFirst("remote: ".count)))
+                    publicRemote = section == "GEM" && u?.scheme == "https" && u?.user == nil && u?.port == nil
+                        && LockfileSources.defaultRegistries.contains(u?.host?.lowercased() ?? "")
+                } else if t == "specs:" { inSpecs = true }
+                else if inSpecs, publicRemote, line.hasPrefix("    "), !line.hasPrefix("     "), let n = t.split(separator: " ").first {
+                    out.insert(String(n))
+                }
+            }
+            return out
         default:
             return nil
         }

@@ -28,17 +28,21 @@ public struct PackageChecks: Sendable {
             var lookalikes: [String: String] = [:]
             for name in direct { if let p = PackageSignals.lookalike(name, ecosystem: l.ecosystem) { lookalikes[name] = p } }
             var ask: [DependencyScan.Package] = []
-            let privateSource = !(sources[l.path]?.hosts ?? []).subtracting(LockfileSources.defaultRegistries).isEmpty
             if registry != nil, PackageRegistry.supportedEcosystems.contains(l.ecosystem) {
+                // Fail closed: only names the lockfile shows coming from the public registry are ever sent, and
+                // nothing at all when it also uses another registry, so a private package's name never leaves the Mac.
+                let privateSource = !(sources[l.path]?.hosts ?? []).subtracting(LockfileSources.defaultRegistries).isEmpty
                 if privateSource {
                     out.flags[l.path, default: []].append("Registry checks skipped: packages also come from a non-public source")
-                } else {
+                } else if let publicNames = PackageSignals.publicRegistryNames(lockfile: l.path) {
                     // Changed packages first, then lookalikes, then the other direct dependencies.
                     let order = changed.sorted() + lookalikes.keys.sorted() + direct.subtracting(changed).sorted()
                     var seen: Set<String> = []
-                    for name in order where seen.insert(name).inserted {
+                    for name in order where publicNames.contains(name) && seen.insert(name).inserted {
                         ask += packages.filter { $0.name == name }
                     }
+                } else {
+                    out.flags[l.path, default: []].append("Registry checks skipped: this lockfile doesn't record where packages come from")
                 }
             }
             plans.append((l, direct, changed, scripts, lookalikes, ask))

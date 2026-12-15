@@ -19,6 +19,26 @@ import Testing
         return f.string(from: now.addingTimeInterval(-daysAgo * 86400))
     }
 
+    @Test func onlyPublicNamesAreLookedUp() throws {
+        let d = try tempDir(); defer { try? FileManager.default.removeItem(atPath: d) }
+        // An alias installs evil-pkg under node_modules/nice: checks see the real name.
+        try write(#"{"lockfileVersion":3,"packages":{"":{},"node_modules/nice":{"name":"evil-pkg","version":"1.0.0","resolved":"https://registry.npmjs.org/evil-pkg/-/evil-pkg-1.0.0.tgz","hasInstallScript":true},"node_modules/@acme/secret":{"version":"2.0.0","resolved":"https://npm.acme.internal/@acme/secret/-/secret-2.0.0.tgz"},"node_modules/@types/node":{"version":"20.0.0","resolved":"https://registry.npmjs.org/@types/node/-/node-20.0.0.tgz"},"node_modules/plain":{"version":"1.0.0","resolved":"http://registry.npmjs.org/plain/-/plain-1.0.0.tgz"},"node_modules/nores":{"version":"1.0.0"}}}"#, d + "/a/package-lock.json")
+        try write(#"{"dependencies":{"nice":"npm:evil-pkg@^1.0.0","@acme/secret":"2"}}"#, d + "/a/package.json")
+        #expect(PackageSignals.publicRegistryNames(lockfile: d + "/a/package-lock.json") == ["evil-pkg", "@types/node"])
+        #expect(PackageSignals.npmInstallScripts(Array(try Data(contentsOf: URL(fileURLWithPath: d + "/a/package-lock.json")))) == ["evil-pkg"])
+        #expect(PackageSignals.lockedPackages(lockfile: d + "/a/package-lock.json")?.map(\.name).contains("evil-pkg") == true)
+        #expect(PackageSignals.directDependencies(lockfile: d + "/a/package-lock.json") == ["evil-pkg", "@acme/secret"])
+        // Formats that don't record the registry give nil: nothing is sent.
+        try write("__metadata:\n  version: 8\n\n\"left-pad@npm:^1.3.0\":\n  version: 1.3.0\n  resolution: \"left-pad@npm:1.3.0\"\n", d + "/b/yarn.lock")
+        #expect(PackageSignals.publicRegistryNames(lockfile: d + "/b/yarn.lock") == nil)
+        try write("lockfileVersion: '9.0'\n", d + "/c/pnpm-lock.yaml")
+        #expect(PackageSignals.publicRegistryNames(lockfile: d + "/c/pnpm-lock.yaml") == nil)
+        try write("left-pad@^1.3.0:\n  version \"1.3.0\"\n  resolved \"https://registry.yarnpkg.com/left-pad/-/left-pad-1.3.0.tgz#abc\"\n", d + "/e/yarn.lock")
+        #expect(PackageSignals.publicRegistryNames(lockfile: d + "/e/yarn.lock") == ["left-pad"])
+        try write("GEM\n  remote: https://gems.acme.internal/\n  specs:\n    acme-billing (1.0.0)\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    rack (3.0.0)\n      webrick (>= 0)\n", d + "/f/Gemfile.lock")
+        #expect(PackageSignals.publicRegistryNames(lockfile: d + "/f/Gemfile.lock") == ["rack"])
+    }
+
     @Test func lookalikes() {
         #expect(PackageSignals.lookalike("expres", ecosystem: "npm") == "express")
         #expect(PackageSignals.lookalike("crossenv", ecosystem: "npm") == "cross-env")
@@ -127,7 +147,7 @@ import Testing
         let d = try tempDir(); defer { try? FileManager.default.removeItem(atPath: d) }
         let lockPath = d + "/shop/package-lock.json"
         try write(#"{"dependencies":{"expres":"^1.0.0","left-pad":"^1.0.0"}}"#, d + "/shop/package.json")
-        try write(#"{"lockfileVersion":3,"packages":{"":{},"node_modules/expres":{"version":"1.0.1","hasInstallScript":true},"node_modules/left-pad":{"version":"1.0.1"}}}"#, lockPath)
+        try write(#"{"lockfileVersion":3,"packages":{"":{},"node_modules/expres":{"version":"1.0.1","resolved":"https://registry.npmjs.org/expres/-/expres-1.0.1.tgz","hasInstallScript":true},"node_modules/left-pad":{"version":"1.0.1","resolved":"https://registry.npmjs.org/left-pad/-/left-pad-1.0.1.tgz"}}}"#, lockPath)
         let lock = DependencyScan.Lockfile(project: d + "/shop", path: lockPath, ecosystem: "npm")
         var r = DependencyScan.Result()
         r.lockfiles = [lock]; r.checked = [lockPath]
