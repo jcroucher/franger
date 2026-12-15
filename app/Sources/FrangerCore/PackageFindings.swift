@@ -41,9 +41,21 @@ public struct PackageChecks: Sendable {
                     for name in order where publicNames.contains(name) && seen.insert(name).inserted {
                         ask += packages.filter { $0.name == name }
                     }
+                    let skipped = Set(order).subtracting(publicNames)
+                    if !skipped.isEmpty {
+                        out.flags[l.path, default: []].append("Registry checks skipped for \(CredentialInventory.plural(skipped.count, "package")): the lockfile doesn't show them coming from the public registry")
+                    }
                 } else {
                     out.flags[l.path, default: []].append("Registry checks skipped: this lockfile doesn't record where packages come from")
                 }
+            }
+            if let mismatched = PackageSignals.registrySources(lockfile: l.path)?.mismatched, !mismatched.isEmpty {
+                out.findings.append(Finding(rule: "deps.tarball-mismatch", title: "Lockfile entries download a different package in \((l.project as NSString).lastPathComponent)",
+                    severity: .high, confidence: .likely, category: .dependencies, asset: HomeDisplay.tilde(l.path),
+                    evidence: PackageChecks.list(mismatched) + " (entry → package actually downloaded, \(l.relativePath))",
+                    why: "Each lockfile entry names a package and the registry download for it. When the download is a different package, someone edited the lockfile so installing the familiar name fetches other code, which a pull request diff easily hides.",
+                    recommendation: "Don't install from this lockfile. Look at its recent changes (`git log -p -- \(SSHInventory.shellQuoted(l.relativePath))`), then regenerate it from package.json.",
+                    path: l.path))
             }
             plans.append((l, direct, changed, scripts, lookalikes, ask))
         }

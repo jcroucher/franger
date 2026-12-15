@@ -133,25 +133,37 @@ public enum PackageSignals {
     /// come from (Yarn Berry, pnpm v9, bun, package-lock v1): then nothing is looked up, because a private package's
     /// name must never be sent to the public registry.
     public static func publicRegistryNames(lockfile path: String) -> Set<String>? {
+        registrySources(lockfile: path)?.names
+    }
+
+    /// The package a default-registry tarball URL downloads ("/name/-/name-1.0.0.tgz", "/@scope%2fname/-/…"), or nil.
+    static func registryTarballName(_ raw: String) -> String? {
+        guard let u = URL(string: raw.trimmingCharacters(in: CharacterSet(charactersIn: "\"' "))), u.scheme == "https",
+              let h = u.host?.lowercased(), LockfileSources.defaultRegistries.contains(h), u.user == nil, u.port == nil || u.port == 443
+        else { return nil }
+        let path = u.path
+        guard let r = path.range(of: "/-/") else { return nil }
+        let name = String(path[..<r.lowerBound].dropFirst()).replacingOccurrences(of: "%2f", with: "/", options: .caseInsensitive)
+        return name.isEmpty ? nil : name
+    }
+
+    /// Public registry names, plus package-lock entries whose registry download is a different package from the
+    /// entry itself (aliases are already resolved, so a mismatch means the lockfile was edited to swap the code).
+    static func registrySources(lockfile path: String) -> (names: Set<String>, mismatched: [String])? {
         let file = (path as NSString).lastPathComponent
         guard let bytes = SSHRemediation.readNoFollow(path, limit: DependencyScan.maxLockfileBytes) else { return nil }
-        func fromURL(_ raw: String) -> String? {
-            guard let u = URL(string: raw.trimmingCharacters(in: CharacterSet(charactersIn: "\"' "))), u.scheme == "https",
-                  let h = u.host?.lowercased(), LockfileSources.defaultRegistries.contains(h), u.user == nil, u.port == nil,
-                  let r = u.path.range(of: "/-/") else { return nil }
-            let name = String(u.path[u.path.index(after: u.path.startIndex)..<r.lowerBound]).replacingOccurrences(of: "%2f", with: "/", options: .caseInsensitive)
-            return name.isEmpty ? nil : name
-        }
+        func fromURL(_ raw: String) -> String? { registryTarballName(raw) }
         switch file {
         case "package-lock.json", "npm-shrinkwrap.json":
             guard let root = try? JSONSerialization.jsonObject(with: Data(bytes)) as? [String: Any],
                   let packages = root["packages"] as? [String: Any] else { return nil }
-            var out: Set<String> = []
+            var out: Set<String> = [], mismatched: Set<String> = []
             for (key, value) in packages where key.contains("node_modules/") {
                 guard let v = value as? [String: Any], let resolved = v["resolved"] as? String, let n = fromURL(resolved) else { continue }
-                if n == npmName(key, v) { out.insert(n) }
+                let entry = npmName(key, v)
+                if n == entry { out.insert(n) } else { mismatched.insert(entry + " → " + n) }
             }
-            return out
+            return (out, mismatched.sorted())
         case "yarn.lock":
             let text = String(decoding: bytes, as: UTF8.self)
             guard !text.contains("__metadata:") else { return nil } // Berry doesn't record the registry
@@ -160,7 +172,7 @@ public enum PackageSignals {
                 let t = line.trimmingCharacters(in: .whitespaces)
                 if t.hasPrefix("resolved "), let n = fromURL(String(t.dropFirst("resolved ".count))) { out.insert(n) }
             }
-            return out
+            return (out, [])
         case "Gemfile.lock", "gems.locked":
             var out: Set<String> = [], section = "", publicRemote = false, inSpecs = false
             for line in String(decoding: bytes, as: UTF8.self).split(separator: "\n") {
@@ -168,14 +180,14 @@ public enum PackageSignals {
                 let t = line.trimmingCharacters(in: .whitespaces)
                 if t.hasPrefix("remote: ") {
                     let u = URL(string: String(t.dropFirst("remote: ".count)))
-                    publicRemote = section == "GEM" && u?.scheme == "https" && u?.user == nil && u?.port == nil
+                    publicRemote = section == "GEM" && u?.scheme == "https" && u?.user == nil && (u?.port == nil || u?.port == 443)
                         && LockfileSources.defaultRegistries.contains(u?.host?.lowercased() ?? "")
                 } else if t == "specs:" { inSpecs = true }
                 else if inSpecs, publicRemote, line.hasPrefix("    "), !line.hasPrefix("     "), let n = t.split(separator: " ").first {
                     out.insert(String(n))
                 }
             }
-            return out
+            return (out, [])
         default:
             return nil
         }

@@ -39,6 +39,26 @@ import Testing
         #expect(PackageSignals.publicRegistryNames(lockfile: d + "/f/Gemfile.lock") == ["rack"])
     }
 
+    @Test func hostileRegistryURLs() throws {
+        // No crash on a tarball path with no package name, and odd URLs aren't treated as the public registry.
+        for raw in ["https://registry.npmjs.org/-/x.tgz", "https://registry.npmjs.org/", "https://registry.npmjs.org/-/", "https://x@registry.npmjs.org/a/-/a.tgz",
+                    "https://registry.npmjs.org:8443/a/-/a.tgz", "http://registry.npmjs.org/a/-/a.tgz", "https://evil.example/a/-/a.tgz", "not a url", ""] {
+            #expect(PackageSignals.registryTarballName(raw) == nil, "\(raw)")
+        }
+        #expect(PackageSignals.registryTarballName("https://registry.npmjs.org:443/a/-/a-1.tgz") == "a")
+        #expect(PackageSignals.registryTarballName("https://registry.npmjs.org/@s%2Fb/-/b-1.tgz") == "@s/b")
+        let d = try tempDir(); defer { try? FileManager.default.removeItem(atPath: d) }
+        try write(#"{"lockfileVersion":3,"packages":{"":{},"node_modules/x":{"version":"1","resolved":"https://registry.npmjs.org/-/x.tgz"},"node_modules/left-pad":{"version":"1.3.0","resolved":"https://registry.npmjs.org/evil-pad/-/evil-pad-1.3.0.tgz"}}}"#, d + "/package-lock.json")
+        try write("x@1:\n  resolved \"https://registry.npmjs.org/-/x.tgz\"\n", d + "/y/yarn.lock")
+        #expect(PackageSignals.publicRegistryNames(lockfile: d + "/y/yarn.lock") == [])
+        let src = try #require(PackageSignals.registrySources(lockfile: d + "/package-lock.json"))
+        #expect(src.names.isEmpty && src.mismatched == ["left-pad → evil-pad"])
+        // The mismatch is reported offline, in every check.
+        let lock = DependencyScan.Lockfile(project: d, path: d + "/package-lock.json", ecosystem: "npm")
+        var r = DependencyScan.Result(); r.lockfiles = [lock]
+        #expect(PackageChecks.run(r, sources: [:], record: nil, registry: nil).findings.contains { $0.rule == "deps.tarball-mismatch" && $0.severity == .high })
+    }
+
     @Test func lookalikes() {
         #expect(PackageSignals.lookalike("expres", ecosystem: "npm") == "express")
         #expect(PackageSignals.lookalike("crossenv", ecosystem: "npm") == "cross-env")
