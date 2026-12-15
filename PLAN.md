@@ -406,6 +406,14 @@ Bundling GPL or AGPL code would impose its terms on Franger, so every licence is
   - **Built (Dec 2026):** `scripts/go-notices.swift` reads the module list Go embeds in the Gitleaks and OSV-Scanner binaries, downloads each module from the Go proxy at build time, checks it against the binary's own `h1:` checksum, and collects every top-level licence file (65 + 187 modules). It fails on any mismatch or missing licence. `scripts/sbom.swift` writes an SPDX 2.3 SBOM (`Contents/Resources/sbom.spdx.json`) covering bundled components with their shipped SHA-256, Swift packages and those Go modules. The swift-secp256k1, libsecp256k1 and swift-crypto licences are now bundled. Both run from `vendor.sh`.
 - Sign everything with Developer ID (CCFuse team), with the hardened runtime and notarisation.
 - Updates: authenticated metadata, expiry and anti-rollback. **Checks built (Dec 2026):** `Updates.verify` (threshold Ed25519 signatures, product and channel, expiry and maximum validity, anti-rollback and anti-freeze), `checkDownload` (exact size and SHA-256) and `checkSignature` (Developer ID team requirement). The fetcher and installer wait for the signed release. Design: `docs/m5/updates.md`.
+- No test switches in shipped builds. Several environment variables exist for tests and development, and anything that can set Franger's environment (`launchctl setenv`, a LaunchAgent, a shell profile) could use them against the user:
+  - `FRANGER_DATA_DIR` moves the data folder, including the key store (`KeyStore`), scan history and the monitor database;
+  - `FRANGER_INVENTORY_HOME` points the credential, SSH and startup checks at another folder, so a scan reports a clean home;
+  - `FRANGER_SSH_AUTH_SOCK` changes which SSH agent is checked;
+  - `FRANGER_OPENGREP` swaps in another Opengrep binary (already restricted: owned by root or the user, not writable by others, version-checked);
+  - `FRANGER_SNAPSHOT_DIR` renders screens to PNGs.
+
+  Before the signed release, compile these out of shipped builds the way demo mode already is (`FRANGER_DEMO` exists only in `build-app.sh --screenshots` builds), or ignore them unless the binary is an unsigned development build. Tests keep them through a test-only flag.
 - Watch upstream advisories and ship patch releases for security fixes. Bundling makes Franger responsible for its components' updates.
 
 ## 9. User experience
