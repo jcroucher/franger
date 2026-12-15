@@ -4,7 +4,9 @@ import FrangerMonitor
 
 /// Feeds the user's ignored files to the live monitor, and reports every change to what Franger ignores or checks.
 /// The last settings it saw are kept beside them (settings-seen.json), so a change made while the monitor wasn't
-/// running is reported when it next starts.
+/// running is reported when it next starts. That record is only as safe as the user's account: a program running as
+/// the user could rewrite both files while the monitor is stopped (while it runs, a write to Franger's data folder by
+/// anything other than Franger is itself an alert). A missing or damaged record reports the full current list.
 final class MonitorSettingsWatch {
     let directory: String
     var seen: ScanSettings
@@ -25,6 +27,11 @@ final class MonitorSettingsWatch {
         if let data = try? Data(contentsOf: URL(fileURLWithPath: seenFile)), let old = try? JSONDecoder().decode(ScanSettings.self, from: data) {
             changes = now.changes(from: old)
             if !changes.isEmpty { changes.insert("Changed while the monitor wasn't running", at: 0) }
+        } else {
+            // No record to compare with (first run, or it was deleted or damaged, which could be a way to hide a
+            // change): report everything that differs from the defaults, so nothing is ignored unseen.
+            changes = now.changes(from: ScanSettings())
+            if !changes.isEmpty { changes.insert("No record of the settings the monitor last saw, so listing all of them", at: 0) }
         }
         record(now)
         return (Self.ignores(now), changes)
