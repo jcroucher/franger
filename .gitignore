@@ -15,6 +15,12 @@ xcuserdata/
 .env.keys
 *.pem
 *.p12
+# Apple signing material — keep outside the repo (it's public)
+*.cer
+*.certSigningRequest
+*.provisionprofile
+*.mobileprovision
+*.p8
 
 # Spike output
 spikes/**/out/
