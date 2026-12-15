@@ -41,7 +41,7 @@ let package = Package(
         .target(name: "FrangerBroker", dependencies: ["FrangerAgent", "FrangerCore"]),
         // Secrets: Dotenvx-format encryption, key custody (recipients), migration and the scoped launcher.
         .target(name: "FrangerSecrets", dependencies: [.product(name: "P256K", package: "swift-secp256k1")]),
-        .testTarget(name: "FrangerCoreTests", dependencies: ["FrangerCore"]),
+        .testTarget(name: "FrangerCoreTests", dependencies: ["FrangerCore"], exclude: ["CodeRuleFixtures"]),
         .testTarget(name: "FrangerBrokerTests", dependencies: ["FrangerBroker", "FrangerAgent", "FrangerCore"]),
         .testTarget(name: "FrangerAgentTests", dependencies: ["FrangerAgent", "FrangerCore"]),
         .testTarget(name: "FrangerMonitorTests", dependencies: ["FrangerMonitor"]),

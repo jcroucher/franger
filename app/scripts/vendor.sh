@@ -7,6 +7,9 @@
 #   in this file. It's downloaded at BUILD time only (cached in app/.vendor); the app never downloads anything.
 # - OSV-Scanner: the official release binary for this architecture, SHA-256 pinned the same way, plus its licence
 #   from the same tag (also pinned). Its vulnerability databases are data, downloaded later only when the user asks.
+# - Opengrep (code-pattern checks with Franger's own rules): the official release binary, SHA-256 pinned, plus its
+#   LGPL-2.1 licence from the same tag. Unmodified; its source is the same tag. Large (~170 MB): set
+#   FRANGER_SKIP_OPENGREP=1 for a lighter development bundle (the app then reports code checks as unavailable).
 # - libfido2 (+ libcbor, OpenSSL's libcrypto), for YubiKeys: built from pinned sources by scripts/build-deps.sh when
 #   that has run (releases), else copied from Homebrew (development); either way relinked to load from the app's
 #   Frameworks folder.
@@ -39,6 +42,13 @@ typeset -A OSV_SHA256=(
   x86_64 b8420d5485ba792626315f1bf9a5a2046e971d38eea75bf9090c38852dbc3b1b
 )
 OSV_LICENSE_SHA256=cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30
+
+OPENGREP_VERSION=2.1.0
+typeset -A OPENGREP_SHA256=(  # the digests GitHub publishes for the release assets, checked on download 2026-12-15 (arm64)
+  arm64  0beb60121c3f1702c0aee34c0a7ca02599902f16676f54e4a95f317838f19bdd
+  x86_64 4009b6fa5c45e027835b54837eedf7aa5ea7d778c77a9f98f27cfbc463b2a0da
+)
+OPENGREP_LICENSE_SHA256=20c17d8b8c48a600800dfd14f95d5cb9ff47066a9641ddeab48dc54aec96e331
 
 sha() { shasum -a 256 "$1" | cut -d' ' -f1 }
 entries=()
@@ -94,6 +104,21 @@ install -m 755 $OSV_BIN $MACOS/osv-scanner
 cp $CACHE/osv-scanner-$OSV_VERSION-LICENSE $LIC/osv-scanner-LICENSE.txt
 entry OSV-Scanner $OSV_VERSION "github.com/google/osv-scanner release, SHA-256 pinned" Apache-2.0 $MACOS/osv-scanner ${OSV_SHA256[$ARCH]}
 swift scripts/go-notices.swift $MACOS/osv-scanner $CACHE/go-modules $LIC/osv-scanner-go-modules.txt $CACHE/osv-scanner-go-modules.json
+
+# --- Opengrep ---------------------------------------------------------------------------------------------------
+if [[ -z ${FRANGER_SKIP_OPENGREP:-} ]]; then
+  OG_ARCH=$([[ $ARCH == arm64 ]] && echo arm64 || echo x86)
+  OG_BIN=$CACHE/opengrep_${OPENGREP_VERSION}_osx_$OG_ARCH
+  fetch "https://github.com/opengrep/opengrep/releases/download/v$OPENGREP_VERSION/opengrep_osx_$OG_ARCH" $OG_BIN ${OPENGREP_SHA256[$ARCH]} \
+    "Opengrep $OPENGREP_VERSION ($OG_ARCH)"
+  fetch "https://raw.githubusercontent.com/opengrep/opengrep/v$OPENGREP_VERSION/LICENSE" $CACHE/opengrep-$OPENGREP_VERSION-LICENSE \
+    $OPENGREP_LICENSE_SHA256 "Opengrep's licence"
+  install -m 755 $OG_BIN $MACOS/opengrep
+  cp $CACHE/opengrep-$OPENGREP_VERSION-LICENSE $LIC/opengrep-LICENSE.txt
+  print "Opengrep $OPENGREP_VERSION is distributed unmodified under the LGPL-2.1. Source: https://github.com/opengrep/opengrep/tree/v$OPENGREP_VERSION" \
+    > $LIC/opengrep-SOURCE.txt
+  entry Opengrep $OPENGREP_VERSION "github.com/opengrep/opengrep release, SHA-256 pinned" LGPL-2.1 $MACOS/opengrep ${OPENGREP_SHA256[$ARCH]}
+fi
 
 # --- Swift packages compiled into Franger ---------------------------------------------------------------------
 SECP=.build/checkouts/swift-secp256k1

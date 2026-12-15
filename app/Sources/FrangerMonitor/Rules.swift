@@ -184,7 +184,7 @@ public struct TrustPolicy: Sendable {
     public var frangerBinaries: [String: String] = [:] // canonical path → lowercase hex cdhash
 
     /// The binaries Franger ships next to each other in Contents/MacOS (or a build folder).
-    public static let frangerBinaryNames = ["Franger", "frangerctl", "franger-es", "gitleaks", "osv-scanner"]
+    public static let frangerBinaryNames = ["Franger", "frangerctl", "franger-es", "gitleaks", "osv-scanner", "opengrep"]
 
     /// Records the cdhash of each Franger binary in `folder` that has a valid signature (ad hoc counts: on Apple
     /// silicon every binary is at least ad-hoc signed).

@@ -281,8 +281,13 @@ Full plan: `docs/supply-chain/plan.md`. The rule for all of it: the core stays d
     - actions not pinned to a commit (medium for third-party or branch refs, low for first-party tags);
     - `write-all` or unset token permissions, `secrets: inherit`, `ACTIONS_ALLOW_UNSECURE_COMMANDS`, and self-hosted runners on pull requests.
     Workflows are read with O_NOFOLLOW, plain files only, bounded. A small line reader handles keys, list items, block scalars, CRLF and comments, and YAML it doesn't follow is skipped.
+  - **Code patterns:** `CodePatternScan`, `frangerctl check-code REPO`, and a "Code patterns" area in every scan. It runs Opengrep 2.1.0 (LGPL-2.1, bundled unmodified by `scripts/vendor.sh`, SHA-256 pinned, about 170 MB) with 38 rules of Franger's own, compiled in. They cover command, code and SQL injection, unsafe deserialisation, TLS checks turned off, CSRF off, mass assignment, open redirects, unsigned JWTs, CORS with credentials, weak ciphers and debug mode, for Ruby/Rails, Python, JS/TS, PHP and Go. Each rule is checked by `opengrep --test` against annotated fixtures (`Tests/FrangerCoreTests/CodeRuleFixtures`).
+    - It runs under `sandbox-exec` (no network, private writes, no credential reads, starts nothing).
+    - The project can't steer it: `nosemgrep` comments and `.semgrepignore` are ignored, git isn't used, and links aren't followed.
+    - Vendored, build and test folders are skipped.
+    - The report is discarded if it names an unknown rule or a path outside the project.
 - **Next:**
-  - Opengrep with rules Franger ships; zizmor later if the built-in Actions rules prove too narrow.
+  - zizmor later if the built-in Actions rules prove too narrow; the rest of the plan (package heuristics, publish age, provenance).
   - Package heuristics, publish-age and provenance checks.
   - An optional, separate AI helper ("Assist") that can't change a verdict.
   - Credential-holder features: a short-lived credentials coach, shell-history secrets, a git config audit, network and admin settings.
@@ -370,6 +375,7 @@ Franger must work for three groups: users of the signed release once Apple grant
 **Bundled today** (`scripts/vendor.sh`, listed in the app's Trusted Components page):
 
 - **Gitleaks 8.30.1** (MIT): the official release, SHA-256 pinned.
+- **Opengrep 2.1.0** (LGPL-2.1): the official release, SHA-256 pinned and unmodified, with a pointer to its source tag. It's about 170 MB; `FRANGER_SKIP_OPENGREP=1` leaves it out of development bundles. Before release, the licences of the libraries compiled into it (OCaml runtime, tree-sitter grammars, PCRE) still need collecting into notices, as `go-notices.swift` does for the Go tools.
 - **libfido2** (BSD-2-Clause), **libcbor** (MIT) and **OpenSSL libcrypto** (Apache-2.0): currently Homebrew builds, relinked into the app.
 - **swift-secp256k1** (MIT): pinned exactly.
 
@@ -443,7 +449,7 @@ Explain each macOS permission at the moment it's needed.
 | M4 — monitoring | eslogger provider, asset rules, correlation, baseline, Live Monitor | Simulated access detected with provenance; resource limits met | Done; live run passed (`docs/m4`) |
 | M4.5 — infostealer defence, no entitlement | Credential inventory, safe installs, stealer rules as alerts, incident mode, the M4.5 audit areas (§5.4) | A simulated npm stealer finds nothing in a safe install; each behaviour is alerted; incident mode lists the right actions | Built (Dec 2026). Login items wait for M5 (root) |
 | SSH — credential security (`docs/ssh/plan.md`) | Phases 1–6: inventory, guided fixes, monitoring and rotation, signing agent, hardware keys, remote approval | MVP: an unencrypted key is found, fixed with a passphrase through a safe prompt, verified, and its agent state shown, with no terminal | Phases 1–5 built, phase 6 prototyped (Dec 2026) |
-| M4.6 — supply chain and project checks | Dependency inventory and change tracking, lockfile sources, live re-checks; then repo-open checks, canaries, Actions, history and code checks (§5.7) | A tampered lockfile (new host, HTTP, exec:, malicious package) is flagged on change; a hostile repo is flagged before it runs code | Started (Dec 2026): inventory, sources, watcher, daily refresh, the repo-open check, decoy credentials, the git history secret scan and GitHub Actions checks built |
+| M4.6 — supply chain and project checks | Dependency inventory and change tracking, lockfile sources, live re-checks; then repo-open checks, canaries, Actions, history and code checks (§5.7) | A tampered lockfile (new host, HTTP, exec:, malicious package) is flagged on change; a hostile repo is flagged before it runs code | Started (Dec 2026): inventory, sources, watcher, daily refresh, the repo-open check, decoy credentials, the git history secret scan, GitHub Actions checks and Opengrep code checks built |
 | M5 — release hardening | Developer ID signing and notarisation, broker and session agent, libraries built from source, licence notices, updates, security review | Signed, notarised release; independent review of privileged boundaries | Started (Dec 2026). Built:<br>• verified licence notices and an SBOM;<br>• libraries from pinned sources;<br>• update checks;<br>• the broker core;<br>• a first security review with fixes (`docs/m5/security-review.md`).<br>Waiting on certificates: Developer ID signing, notarisation, the broker's XPC service, the update installer. Waiting on an outside reviewer: the independent review. |
 | M6 — native Endpoint Security | Native client in all three modes' terms (§7.1): notifications first, then AUTH; system-extension packaging; stealer rules become blocking | Stable native monitoring in full and developer mode; tested blocking and safe failure; reduced mode unchanged | Started: notification client, `franger-es`, mode detection and UI built. Developer mode to be verified in a SIP-off VM; full mode needs the entitlement |
 | M7 — protected files | Vaults, file and folder modes, gatekeeper, protected-items list, Finder action | Real apps run unchanged on protected data; unapproved access denied and reported; lock, restore and crash recovery tested | After M6 |

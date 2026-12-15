@@ -16,6 +16,7 @@ public struct ScanResult: Sendable {
     public var findings: [Finding] = []
     public var secretScanner: SecretScan.Tool?
     public var dependencyScanner: DependencyScan.Tool?
+    public var codeScanner: CodePatternScan.Tool?
 
     public init() {}
 }
@@ -43,6 +44,8 @@ public enum Scanner {
         r.auditSections.append(DependencyInventory.check(projects: r.projects.map(\.path), tool: r.dependencyScanner).1)
         r.auditSections.append(RepoOpenCheck.section(projects: r.projects.map(\.path)))
         r.auditSections.append(ActionsCheck.section(projects: r.projects.map(\.path)))
+        r.codeScanner = CodePatternScan.locate()
+        r.auditSections.append(CodePatternScan.section(projects: r.projects.map(\.path), tool: r.codeScanner))
         r.auditSections.append(Canaries.section())
         let firewallOn: Bool? = r.auditChecks.first { $0.key == "firewall" }.map { $0.status == .pass }
         r.findings = (SystemAudit.findings(from: r.auditChecks)
