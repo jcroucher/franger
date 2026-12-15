@@ -36,6 +36,8 @@ struct CredentialsView: View {
                     if !exposed.isEmpty {
                         Card(title: "Stored in plain text", symbol: "exclamationmark.triangle") { rows(exposed, tappable: true) }
                     }
+                    let coach = ShortLivedCoach.advice(for: all)
+                    if !coach.isEmpty { ShortLivedCard(advice: coach) }
                     if !protected.isEmpty {
                         Card(title: "Protected", symbol: "checkmark.shield") { rows(protected, tappable: false) }
                     }
@@ -118,5 +120,37 @@ struct CredentialRow: View {
         }
         .padding(.vertical, 9)
         .contentShape(Rectangle())
+    }
+}
+
+/// The short-lived replacement for each long-lived credential found, with the steps to switch.
+struct ShortLivedCard: View {
+    let advice: [ShortLivedCoach.Advice]
+    @State private var open: Set<String> = []
+
+    var body: some View {
+        Card(title: "Switch to short-lived credentials", symbol: "timer") {
+            Text("A stolen long-lived key works until someone notices. These replacements expire on their own, so a stolen copy soon stops working.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            ForEach(advice) { a in
+                DisclosureGroup(isExpanded: Binding(get: { open.contains(a.id) }, set: { if $0 { open.insert(a.id) } else { open.remove(a.id) } })) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(Array(a.steps.enumerated()), id: \.offset) { n, step in
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                Text("\(n + 1).").font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+                                Text(LocalizedStringKey(step)).font(.callout).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        Text("Lasts: " + a.lasts).font(.caption).foregroundStyle(.secondary)
+                    }
+                    .padding(.top, 6)
+                } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(a.tool + " → " + a.instead).font(.body.weight(.medium))
+                        Text(verbatim: a.paths.joined(separator: ", ")).font(.caption.monospaced()).foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
     }
 }
