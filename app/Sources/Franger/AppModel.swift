@@ -89,8 +89,15 @@ final class AppModel {
     }
     /// Off by default: asks npm and RubyGems about new and direct dependencies (names only), see PackageRegistry.
     var registryChecks: Bool = UserDefaults.standard.bool(forKey: "frangerRegistryChecks") {
-        didSet { UserDefaults.standard.set(registryChecks, forKey: "frangerRegistryChecks") }
+        didSet {
+            UserDefaults.standard.set(registryChecks, forKey: "frangerRegistryChecks")
+            if registryChecks != oldValue { recheckDependencies() } // show the effect now, not at the next scan
+        }
     }
+    /// A dependency re-check (lockfile change or a settings change) is running.
+    var checkingDependencies = false
+    /// Increases with each re-check, so an older one that finishes late is dropped.
+    var dependencyRecheck = 0
     /// The registry client when registry checks are on and this run may write Franger's data folder.
     var registry: PackageRegistry? { registryChecks && DependencyInventory.enabled ? PackageRegistry() : nil }
     /// Franger's own SSH agent (off until the user turns it on).

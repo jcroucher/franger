@@ -223,8 +223,14 @@ struct VulnerabilityDataBar: View {
             bar
             Toggle("Refresh the data daily (sends only ecosystem names); lockfile changes are re-checked automatically", isOn: $model.dailyVulnerabilityData)
                 .toggleStyle(.checkbox).font(.caption).foregroundStyle(.secondary)
-            Toggle("Ask npm and RubyGems about new and direct dependencies: release age, takedowns, provenance (sends package names only)", isOn: $model.registryChecks)
-                .toggleStyle(.checkbox).font(.caption).foregroundStyle(.secondary)
+            HStack(spacing: 8) {
+                Toggle("Ask npm and RubyGems about new and direct dependencies: release age, takedowns, provenance (sends package names only)", isOn: $model.registryChecks)
+                    .toggleStyle(.checkbox).font(.caption).foregroundStyle(.secondary)
+                if model.checkingDependencies {
+                    ProgressView().controlSize(.mini)
+                    Text("Checking…").font(.caption).foregroundStyle(.secondary)
+                }
+            }
         }
     }
 
