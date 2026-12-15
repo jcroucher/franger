@@ -11,6 +11,7 @@ public enum HistoryScrub {
         public let entries: Int      // entries to remove
         public let lines: [Int]      // their first line numbers, 1-based
         public let kinds: [String]   // what was recognised, e.g. "GitHub token ×2"
+        public let problem: String?  // set when Franger can't remove everything safely: nothing is changed then
     }
 
     public enum Outcome: Sendable, Equatable {
@@ -22,12 +23,18 @@ public enum HistoryScrub {
     static let maxBytes = CredentialInventory.maxHistoryBytes
 
     /// Groups the file's lines into entries: (first line index, last line index), 0-based and inclusive.
+    ///
+    /// bash with timestamps (`#1700000000` lines) starts an entry at each timestamp line, so a multi-line command
+    /// stays whole; otherwise a line ending in "\\" continues onto the next.
     static func entries(_ lines: [ArraySlice<UInt8>], fish: Bool) -> [(Int, Int)] {
         var out: [(Int, Int)] = []
+        let stamped = !fish && lines.contains(where: isTimestamp)
         var i = 0
         while i < lines.count {
             var end = i
-            if fish {
+            if stamped {
+                while end + 1 < lines.count, !isTimestamp(lines[end + 1]) { end += 1 }
+            } else if fish {
                 // "- cmd: …" then indented "  when: …", "  paths:", "    - …" lines.
                 while end + 1 < lines.count, lines[end + 1].first == UInt8(ascii: " ") { end += 1 }
             } else {
@@ -39,6 +46,14 @@ public enum HistoryScrub {
         return out
     }
 
+    static func isTimestamp(_ line: ArraySlice<UInt8>) -> Bool {
+        line.count >= 10 && line.count <= 12 && line.first == UInt8(ascii: "#") && line.dropFirst().allSatisfy { $0 >= 0x30 && $0 <= 0x39 }
+    }
+
+    static let keyBegin = try! NSRegularExpression(pattern: "-----BEGIN [A-Z ]*PRIVATE KEY-----")
+    static let keyEnd = try! NSRegularExpression(pattern: "-----END [A-Z ]*PRIVATE KEY-----")
+    static func matches(_ r: NSRegularExpression, _ s: String) -> Bool { r.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil }
+
     static func split(_ bytes: [UInt8]) -> [ArraySlice<UInt8>] {
         var out: [ArraySlice<UInt8>] = [], start = 0
         for (i, b) in bytes.enumerated() where b == 0x0A { out.append(bytes[start..<i]); start = i + 1 }
@@ -47,14 +62,34 @@ public enum HistoryScrub {
     }
 
     /// The entries to remove from `bytes`, and the bytes without them.
-    static func scrub(_ bytes: [UInt8], fish: Bool) -> (plan: (entries: Int, lines: [Int], kinds: [String: Int]), output: [UInt8]) {
+    ///
+    /// A private key pasted into a command spans many lines that don't look like secrets on their own: removal
+    /// carries on to its END line. With no END line, `problem` is set and nothing should be changed.
+    static func scrub(_ bytes: [UInt8], fish: Bool) -> (plan: (entries: Int, lines: [Int], kinds: [String: Int], problem: String?), output: [UInt8]) {
         let lines = split(bytes)
         var keep: [UInt8] = [], removed = 0, firstLines: [Int] = [], kinds: [String: Int] = [:], keptLast = false
+        var problem: String?
         keep.reserveCapacity(bytes.count)
-        for (start, end) in entries(lines, fish: fish) {
+        let groups = entries(lines, fish: fish)
+        var g = 0
+        while g < groups.count {
+            let start = groups[g].0
+            var end = groups[g].1
             var text = ""
             for i in start...end { text += String(decoding: lines[i], as: UTF8.self) + "\n" }
-            let hits = CredentialInventory.tokenHits(in: text)
+            let hits = CredentialInventory.tokenHits(in: text, wholeLines: true)
+            if matches(keyBegin, text), !matches(keyEnd, text) {
+                // Take following entries until the key's END line.
+                var next = g + 1, found = false
+                while next < groups.count, !found {
+                    for i in groups[next].0...groups[next].1 where matches(keyEnd, String(decoding: lines[i], as: UTF8.self)) { found = true }
+                    end = groups[next].1
+                    next += 1
+                }
+                if !found { problem = "A private key starts on line \(start + 1) but has no END line. Remove it by hand." }
+                g = next - 1
+            }
+            g += 1
             if hits.lines.isEmpty {
                 for i in start...end { keep += lines[i]; keep.append(0x0A) }
                 keptLast = end == lines.count - 1
@@ -67,7 +102,7 @@ public enum HistoryScrub {
         }
         // A file that didn't end with a newline still doesn't, when its last line is kept.
         if let last = bytes.last, last != 0x0A, keptLast { keep.removeLast() }
-        return ((removed, firstLines, kinds), keep)
+        return ((removed, firstLines, kinds, problem), keep)
     }
 
     static func isFish(_ path: String) -> Bool { path.hasSuffix("/fish_history") }
@@ -82,7 +117,7 @@ public enum HistoryScrub {
         guard let bytes = readOwnRegular(path)?.bytes else { return nil }
         let p = scrub(bytes, fish: isFish(path)).plan
         return Plan(path: path, entries: p.entries, lines: p.lines,
-                    kinds: p.kinds.sorted { ($0.value, $1.key) > ($1.value, $0.key) }.map { "\($0.key) ×\($0.value)" })
+                    kinds: p.kinds.sorted { ($0.value, $1.key) > ($1.value, $0.key) }.map { "\($0.key) ×\($0.value)" }, problem: p.problem)
     }
 
     /// Rewrites the file without the entries that hold secrets: a new file with the same permissions, put in place
@@ -92,6 +127,7 @@ public enum HistoryScrub {
             return .refused("The file couldn't be read safely: it's missing, a link, too large, or not yours.")
         }
         let (plan, output) = scrub(bytes, fish: isFish(path))
+        if let problem = plan.problem { return .refused(problem) }
         guard plan.entries > 0 else { return .nothingToRemove }
         let dir = (path as NSString).deletingLastPathComponent
         let temp = dir + "/." + (path as NSString).lastPathComponent + ".franger-" + UUID().uuidString.prefix(8)

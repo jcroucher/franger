@@ -45,6 +45,33 @@ import Testing
         #expect(try String(contentsOfFile: path, encoding: .utf8) == "- cmd: gh auth status\n  when: 1700000000\n- cmd: ls\n  when: 1700000002\n")
     }
 
+    @Test func privateKeysBashTimestampsAndLongLines() throws {
+        let d = try dir()
+        let path = d + "/.bash_history"
+        // A multi-line command with timestamps, and a private key pasted over several lines.
+        let fakeKeyBody = String(repeating: "QUJD", count: 16)
+        try "#1700000000\nls\n#1700000001\nfor f in *; do\n  echo $f\ndone\n#1700000002\ncat > k <<EOF\n-----BEGIN OPENSSH PRIVATE KEY-----\n\(fakeKeyBody)\n\(fakeKeyBody)\n-----END OPENSSH PRIVATE KEY-----\nEOF\n#1700000003\npwd\n"
+            .write(toFile: path, atomically: true, encoding: .utf8)
+        #expect(HistoryScrub.remove(path: path) == .removed(entries: 1))
+        #expect(try String(contentsOfFile: path, encoding: .utf8) == "#1700000000\nls\n#1700000001\nfor f in *; do\n  echo $f\ndone\n#1700000003\npwd\n")
+
+        // Without timestamps, the key's lines are still removed up to its END line.
+        try "ls\necho '-----BEGIN RSA PRIVATE KEY-----\n\(fakeKeyBody)\n-----END RSA PRIVATE KEY-----' > k\npwd\n".write(toFile: path, atomically: true, encoding: .utf8)
+        #expect(HistoryScrub.remove(path: path) == .removed(entries: 1))
+        #expect(try String(contentsOfFile: path, encoding: .utf8) == "ls\npwd\n")
+
+        // A key with no END line: nothing changes.
+        try "ls\necho '-----BEGIN RSA PRIVATE KEY-----\n\(fakeKeyBody)\npwd\n".write(toFile: path, atomically: true, encoding: .utf8)
+        #expect(HistoryScrub.plan(path: path)?.problem != nil)
+        if case .refused = HistoryScrub.remove(path: path) {} else { Issue.record("an unterminated key must be refused") }
+        #expect(try String(contentsOfFile: path, encoding: .utf8).contains("BEGIN RSA"))
+
+        // A token past the first 16 KB of a very long line is still found.
+        try "ls\necho \(String(repeating: "x", count: 40_000)) \(fakeGitHub)\npwd\n".write(toFile: path, atomically: true, encoding: .utf8)
+        #expect(HistoryScrub.remove(path: path) == .removed(entries: 1))
+        #expect(try String(contentsOfFile: path, encoding: .utf8) == "ls\npwd\n")
+    }
+
     @Test func refusesLinks() throws {
         let d = try dir()
         try "export GITHUB_TOKEN=\(fakeGitHub)\n".write(toFile: d + "/real", atomically: true, encoding: .utf8)

@@ -64,10 +64,11 @@ import Testing
         #expect(!section.entries.map(\.id).joined().contains("tok3n"))
         #expect(GitConfigAudit.withoutLogin("https://bot:p@ss@w0rd@git.example/x?y#z") == "https://git.example/x?y#z")
         #expect(GitConfigAudit.withoutLogin("https://git.example/a@b") == "https://git.example/a@b")
-        #expect(GitConfigAudit.withoutLogin("https://u:p@h?q=@x") == "https://x") // over-trimmed, never leaked
+        #expect(GitConfigAudit.withoutLogin("https://u:p@h?q=@x") == "https://[unclear address]") // never leaked or misleading
+        #expect(GitConfigAudit.withoutLogin("https://evil.example?@github.com/r") == "https://[unclear address]/r")
         #expect(!GitConfigAudit.withoutLogin("https://bot:s3cr#et@git.example/").contains("et@") )
-        #expect(GitConfigAudit.withoutLogin("https://bot:s3cr?et@git.example/r") == "https://git.example/r")
-        #expect(GitConfigAudit.withoutLogin("https://bot:s3cr#et@git.example/r") == "https://git.example/r")
+        #expect(GitConfigAudit.withoutLogin("https://bot:s3cr?et@git.example/r") == "https://[unclear address]/r")
+        #expect(GitConfigAudit.withoutLogin("https://bot:s3cr#et@git.example/r") == "https://[unclear address]/r")
         #expect(section.findings.first { $0.rule == "gitconfig.credential-store" }?.category == .credentials)
     }
 

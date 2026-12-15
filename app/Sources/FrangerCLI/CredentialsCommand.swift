@@ -34,6 +34,7 @@ func scrubHistory(_ args: [String]) -> Int32 {
         return 2
     }
     guard let plan = HistoryScrub.plan(path: path) else { print("Couldn't read \(raw) safely (missing, a link, too large or not yours)."); return 1 }
+    if let problem = plan.problem { print("Not changed: " + problem); return 1 }
     guard plan.entries > 0 else { print("Nothing to remove: no tokens or passwords recognised in \(raw)."); return 0 }
     print("\(plan.entries) entr\(plan.entries == 1 ? "y holds" : "ies hold") secrets (\(plan.kinds.joined(separator: ", "))), starting on line"
           + (plan.lines.count == 1 ? " " : "s ") + plan.lines.prefix(12).map(String.init).joined(separator: ", ") + (plan.lines.count > 12 ? ", …" : "") + ".")

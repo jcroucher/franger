@@ -98,11 +98,17 @@ public enum GitConfigAudit {
     /// A URL or remote with any login removed: `https://user:token@host/x` → `https://host/x`.
     /// Removes everything up to the last "@" before the first "/" after the scheme. Fails closed: a password
     /// containing "@", "#" or "?" is removed whole, at the cost of over-trimming an odd query string.
+    ///
+    /// When an "@" comes after a "?" or "#" in that part, the address is ambiguous (the real host comes before the
+    /// "?", but a reader would take the text after the "@" for it): it's shown as "[unclear address]" instead, so
+    /// neither a password nor a misleading host is shown.
     static func withoutLogin(_ s: String) -> String {
         guard let r = s.range(of: "://") else { return s }
         let rest = s[r.upperBound...]
-        let end = rest.firstIndex(of: "/") ?? s.endIndex
-        guard let at = rest[..<end].lastIndex(of: "@") else { return s }
+        let slash = rest.firstIndex(of: "/") ?? s.endIndex
+        guard let at = rest[..<slash].lastIndex(of: "@") else { return s }
+        let authorityEnd = rest[..<slash].firstIndex { $0 == "?" || $0 == "#" } ?? slash
+        if at > authorityEnd { return String(s[..<r.upperBound]) + "[unclear address]" + s[slash...] }
         return String(s[..<r.upperBound]) + s[s.index(after: at)...]
     }
 
@@ -167,10 +173,12 @@ public enum GitConfigAudit {
                 add("url." + withoutLogin(base) + "." + withoutLogin(from), "Rewrites " + show(from), "to " + show(base) + (s.key == "pushinsteadof" ? " (pushes only)" : ""),
                     tag: "Remotes", flags: moves ? ["sends it to a different host"] : [])
                 if moves {
+                    let exact = withoutLogin(base) == base
                     finding("url-rewrite", "Git sends one host's repositories to another", .medium, asset: show(from) + " → " + show(base),
                             evidence: "url.\"\(show(base))\".\(s.key == "pushinsteadof" ? "pushInsteadOf" : "insteadOf") = \(show(from)) in \(where_(s)).",
                             why: "Every clone, pull" + (s.key == "pushinsteadof" ? " " : " and ") + "push for that address goes to the other host instead. Malware adds this to intercept code and logins.",
-                            fix: "If you didn't set this up (for a mirror or proxy), remove it: `git config --global --unset url.\"\(show(base))\".\(s.key)`.", file: s.file)
+                            fix: exact ? "If you didn't set this up (for a mirror or proxy), remove it: `git config --global --unset url.\"\(show(base))\".\(s.key)`."
+                                       : "If you didn't set this up, remove its `[url …]` section from \(where_(s)) in a text editor. The address holds a login (not shown here): change that password too.", file: s.file)
                 }
             case ("core", "hookspath"):
                 add("hookspath", "Hooks for every repository", show(s.value), tag: "Runs code", flags: ["runs in every repository"])

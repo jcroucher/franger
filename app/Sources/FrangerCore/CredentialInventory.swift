@@ -328,14 +328,31 @@ public enum CredentialInventory {
     }()
 
     /// Counts token-like strings per pattern and the line numbers they're on. Never returns the matches.
-    public static func tokenHits(in text: String) -> (counts: [String: Int], lines: [Int], specific: Bool) {
+    /// `wholeLines`: check every part of a long line, in overlapping 16 KB windows (for removing secrets, where
+    /// missing one matters); otherwise only a line's first 16 KB is checked (for the inventory, which must stay quick).
+    public static func tokenHits(in text: String, wholeLines: Bool = false) -> (counts: [String: Int], lines: [Int], specific: Bool) {
         var counts: [String: Int] = [:], lines: [Int] = [], specific = false
         var number = 0
         for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
             number += 1
             guard line.utf8.count >= 10 else { continue }
+            let max = StartupAudit.maxLineBytes
+            if wholeLines, line.utf8.count > max {
+                // Windows overlap by 4 KB, longer than any token the patterns need to see whole.
+                let bytes = Array(line.utf8)
+                var start = 0, hit = false
+                while start < bytes.count {
+                    let window = String(decoding: bytes[start..<Swift.min(start + max, bytes.count)], as: UTF8.self)
+                    let r = tokenHits(in: window)
+                    if !r.lines.isEmpty { hit = true; specific = specific || r.specific; for (k, n) in r.counts { counts[k, default: 0] += n } }
+                    if start + max >= bytes.count { break }
+                    start += max - 4096
+                }
+                if hit { lines.append(number) }
+                continue
+            }
             // At most 16 KB of a line: bounded regex work however long a history entry is.
-            let s = line.utf8.count > StartupAudit.maxLineBytes ? String(decoding: line.utf8.prefix(StartupAudit.maxLineBytes), as: UTF8.self) : String(line)
+            let s = line.utf8.count > max ? String(decoding: line.utf8.prefix(max), as: UTF8.self) : String(line)
             let range = NSRange(s.startIndex..., in: s)
             var hit = false
             for p in tokenPatterns {
