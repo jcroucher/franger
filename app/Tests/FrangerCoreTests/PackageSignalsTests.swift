@@ -82,6 +82,33 @@ import Testing
         let deep = (0...PackageSignals.maxNesting).map { "n\($0)" }.joined(separator: "/node_modules/")
         try write("{\"lockfileVersion\":3,\"packages\":{\"\":{},\"node_modules/\(deep)\":{\"version\":\"1\"}}}", d + "/t/package-lock.json")
         #expect(PackageSignals.registrySources(lockfile: d + "/t/package-lock.json")?.mismatched.first?.contains("too deeply") == true)
+        // Size caps: a huge entry key or dependency name is reported, not walked.
+        let longKey = "node_modules/" + String(repeating: "k", count: 3 << 20)
+        try write("{\"lockfileVersion\":3,\"packages\":{\"\":{},\"\(longKey)\":{\"version\":\"1\"}}}", d + "/t/package-lock.json")
+        #expect(PackageSignals.registrySources(lockfile: d + "/t/package-lock.json")?.mismatched.first?.contains("too large") == true)
+        let longName = String(repeating: "f", count: PackageSignals.maxFolderBytes + 1)
+        try write("{\"lockfileVersion\":3,\"packages\":{\"\":{},\"node_modules/a\":{\"version\":\"1\",\"dependencies\":{\"\(longName)\":\"1\"}}}}", d + "/t/package-lock.json")
+        #expect(PackageSignals.registrySources(lockfile: d + "/t/package-lock.json")?.mismatched.first?.contains("too large") == true)
+        // A workspace can't vouch for an alias its own package.json doesn't declare.
+        let selfVouch = #"{"lockfileVersion":3,"packages":{"":{},"packages/web":{"dependencies":{"lib":"npm:evil@1"}},"node_modules/lib":{"name":"evil","version":"1.0.0","resolved":"https://registry.npmjs.org/evil/-/evil-1.0.0.tgz"}}}"#
+        try write(selfVouch, d + "/w/package-lock.json")
+        var ws = try #require(PackageSignals.registrySources(lockfile: d + "/w/package-lock.json"))
+        #expect(ws.mismatched.contains("lib → evil (undeclared alias)"))
+        #expect(ws.mismatched.contains { $0.hasPrefix("workspace packages/web → its package.json can't be read") })
+        try write(#"{"dependencies":{"lib":"^2"}}"#, d + "/w/packages/web/package.json")
+        ws = try #require(PackageSignals.registrySources(lockfile: d + "/w/package-lock.json"))
+        #expect(ws.mismatched.contains("lib → evil (undeclared alias)"))
+        #expect(ws.mismatched.contains("workspace packages/web → the lockfile's alias for lib isn't in its package.json"))
+        // When the workspace's package.json declares it, the alias is accepted.
+        try write(#"{"dependencies":{"lib":"npm:evil@1"}}"#, d + "/w/packages/web/package.json")
+        ws = try #require(PackageSignals.registrySources(lockfile: d + "/w/package-lock.json"))
+        #expect(ws.mismatched.isEmpty && ws.names == ["evil"])
+        // A symlinked workspace folder or a path out of the project is never read.
+        try FileManager.default.createSymbolicLink(atPath: d + "/w/linked", withDestinationPath: d + "/w/packages/web")
+        #expect(PackageSignals.workspaceManifest(lockDir: d + "/w", key: "linked") == nil)
+        #expect(PackageSignals.workspaceManifest(lockDir: d + "/w", key: "packages/web") != nil)
+        #expect(PackageSignals.workspaceManifest(lockDir: d + "/w/packages", key: "../packages/web") == nil)
+        #expect(PackageSignals.workspaceManifest(lockDir: d + "/w", key: "/etc") == nil)
         try write(#"{"lockfileVersion":3,"packages":{"":{},"node_modules/v":{"resolved":"https://registry.npmjs.org/v/-/v-1.0.0.tgz"}}}"#, d + "/t/package-lock.json")
         #expect(PackageSignals.registrySources(lockfile: d + "/t/package-lock.json")?.mismatched == ["v → version 1.0.0 (no locked version)"])
         #expect(DependencyScan.gitLogHint("package-lock.json") == "`git log -p -- package-lock.json`")

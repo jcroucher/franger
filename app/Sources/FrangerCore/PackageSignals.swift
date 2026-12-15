@@ -169,34 +169,30 @@ public enum PackageSignals {
         return nil
     }
 
-    /// Aliases a lockfile declares: "folder|real" for every `"folder": "npm:real@range"` in any entry's dependencies
-    /// (the root "" entry carries package.json's).
-    static func declaredAliases(_ packages: [String: Any]) -> Set<String> {
-        var out: Set<String> = []
-        for case let v as [String: Any] in packages.values {
-            for key in ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"] {
-                for (folder, spec) in v[key] as? [String: Any] ?? [:] {
-                    if let s = spec as? String, s.hasPrefix("npm:") { out.insert(folder + "|" + LockfileSources.packageName(fromSpec: String(s.dropFirst(4)))) }
-                }
-            }
-        }
-        return out
-    }
-
     /// What each installed entry is asked for: entry key → the package names its dependents request (the alias target
     /// for "npm:" specs, else the folder name). Each dependent's request is resolved with node's lookup (its own
     /// node_modules, then each parent's, up to the top), so a declaration only vouches for the folder it reaches.
     /// The root entry is left out: package.json is the authority for the project's own dependencies.
     static let maxNesting = 64
     static let maxLookupSteps = 2_000_000
+    static let maxKeyBytes = 4096      // an entry key ("node_modules/a/node_modules/b")
+    static let maxFolderBytes = 512    // one dependency name
 
-    /// `tooComplex` when the lockfile nests deeper than `maxNesting` or needs more than `maxLookupSteps`: a hostile
-    /// file could otherwise make this slow, so it's reported rather than skipped.
-    static func dependencyRequests(_ packages: [String: Any]) -> (requests: [String: [String]], tooComplex: Bool) {
+    /// `tooComplex` when the lockfile nests deeper than `maxNesting`, has an entry key or dependency name longer than
+    /// the caps, or needs more than `maxLookupSteps`: a hostile file could otherwise make this slow, so it's reported
+    /// rather than skipped.
+    ///
+    /// `workspaces`: for entries without node_modules in their key (workspace packages), their dependencies as their
+    /// own package.json gives them (or, when that can't be read, the lockfile's copy with its aliases removed). The
+    /// lockfile's copy is written by whoever wrote the lockfile, so it can't vouch for an alias.
+    static func dependencyRequests(_ packages: [String: Any], workspaces: [String: [String: Any]] = [:])
+        -> (requests: [String: [String]], tooComplex: Bool) {
         var out: [String: [String]] = [:]
         var steps = 0
         for (dependent, value) in packages where !dependent.isEmpty {
-            guard let v = value as? [String: Any] else { continue }
+            guard dependent.utf8.count <= maxKeyBytes else { return (out, true) }
+            let workspace = !dependent.contains("node_modules/")
+            guard let v = workspace ? workspaces[dependent] : value as? [String: Any] else { continue }
             // The folders node searches, nearest first: …/b/node_modules, …/a/node_modules, then the top.
             let segments = dependent.components(separatedBy: "/node_modules/")
             guard segments.count <= maxNesting else { return (out, true) }
@@ -208,6 +204,7 @@ public enum PackageSignals {
                                                              : ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"]
             for field in fields {
                 for (folder, spec) in v[field] as? [String: Any] ?? [:] {
+                    guard folder.utf8.count <= maxFolderBytes else { return (out, true) }
                     let s = spec as? String ?? ""
                     let wanted = s.hasPrefix("npm:") ? LockfileSources.packageName(fromSpec: String(s.dropFirst(4))) : folder
                     for base in bases {
@@ -220,6 +217,43 @@ public enum PackageSignals {
             }
         }
         return (out, false)
+    }
+
+    static let dependencyFields = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"]
+
+    /// Dependency folders an entry or manifest maps to an "npm:" alias.
+    static func aliasFolders(_ v: [String: Any]) -> Set<String> {
+        var out: Set<String> = []
+        for field in dependencyFields {
+            for (folder, spec) in v[field] as? [String: Any] ?? [:] where (spec as? String)?.hasPrefix("npm:") == true { out.insert(folder) }
+        }
+        return out
+    }
+
+    /// The package `folder` is aliased to in an entry or manifest, or nil when it isn't an alias.
+    static func aliasTarget(_ v: [String: Any], _ folder: String) -> String? {
+        for field in dependencyFields {
+            if let s = (v[field] as? [String: Any])?[folder] as? String, s.hasPrefix("npm:") {
+                return LockfileSources.packageName(fromSpec: String(s.dropFirst(4)))
+            }
+        }
+        return nil
+    }
+
+    /// A workspace package's own package.json, read without following links: `key` must be a plain relative path
+    /// inside the project (no "/" at the start, no "." or ".." parts) and no folder along it may be a symlink.
+    static func workspaceManifest(lockDir: String, key: String) -> [String: Any]? {
+        guard key.utf8.count <= maxKeyBytes, !key.hasPrefix("/"), !key.contains("\\") else { return nil }
+        let parts = key.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        guard !parts.isEmpty, parts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else { return nil }
+        var dir = lockDir
+        for part in parts {
+            dir += "/" + part
+            var st = stat()
+            guard lstat(dir, &st) == 0, st.st_mode & S_IFMT == S_IFDIR else { return nil }
+        }
+        guard let bytes = SSHRemediation.readNoFollow(dir + "/package.json", limit: 4 << 20) else { return nil }
+        return try? JSONSerialization.jsonObject(with: Data(bytes)) as? [String: Any]
     }
 
     /// Public registry names, plus package-lock entries whose registry download isn't the package they're filed
@@ -243,10 +277,35 @@ public enum PackageSignals {
                     for (folder, spec) in mroot[key] as? [String: Any] ?? [:] { direct[folder] = spec as? String ?? "" }
                 }
             }
-            let (requests, tooComplex) = dependencyRequests(packages)
-            var out: Set<String> = [], mismatched: Set<String> = []
-            if tooComplex { mismatched.insert("the lockfile nests packages too deeply to check (possibly crafted)") }
             func show(_ s: String) -> String { DependencyScan.display(s, limit: 80) }
+            var out: Set<String> = [], mismatched: Set<String> = []
+            // Workspace packages: their aliases come from their own package.json, never the lockfile's copy.
+            var workspaces: [String: [String: Any]] = [:]
+            let lockDir = (path as NSString).deletingLastPathComponent
+            for (key, value) in packages where !key.isEmpty && !key.contains("node_modules/") {
+                guard let v = value as? [String: Any], !(v["link"] as? Bool ?? false) else { continue }
+                guard let m = workspaceManifest(lockDir: lockDir, key: key) else {
+                    if aliasFolders(v).isEmpty == false {
+                        mismatched.insert("workspace " + show(key) + " → its package.json can't be read to check the aliases the lockfile gives it")
+                    }
+                    // Its plain requests still count against an alias; its alias claims vouch for nothing.
+                    var plain = v
+                    for field in dependencyFields {
+                        if var deps = v[field] as? [String: Any] {
+                            for (folder, spec) in deps where (spec as? String)?.hasPrefix("npm:") == true { deps[folder] = "*" }
+                            plain[field] = deps
+                        }
+                    }
+                    workspaces[key] = plain
+                    continue
+                }
+                for folder in aliasFolders(v) where aliasTarget(v, folder) != aliasTarget(m, folder) {
+                    mismatched.insert("workspace " + show(key) + " → the lockfile's alias for " + show(folder) + " isn't in its package.json")
+                }
+                workspaces[key] = m
+            }
+            let (requests, tooComplex) = dependencyRequests(packages, workspaces: workspaces)
+            if tooComplex { mismatched.insert("the lockfile is too large or nests packages too deeply to check (possibly crafted)") }
             for (key, value) in packages where key.contains("node_modules/") {
                 guard let v = value as? [String: Any], !(v["link"] as? Bool ?? false) else { continue }
                 let folder = key.components(separatedBy: "node_modules/").last ?? key
