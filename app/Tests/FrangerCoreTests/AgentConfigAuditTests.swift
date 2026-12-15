@@ -121,6 +121,29 @@ import Testing
         #expect(s.uncheckedEntryPrefixes.contains("agents.permission.Codex CLI."))
     }
 
+    @Test func parserEdgeCases() throws {
+        // CRLF endings still read; a comment doesn't swallow the next line.
+        let crlf = AgentConfigAudit.codex("approval_policy = \"never\" # c\r\nsandbox_mode = \"danger-full-access\"\r\n[mcp_servers.a]\r\ncommand = \"npx\"\r\n", file: "f")
+        #expect(crlf.approval == "never" && crlf.sandbox == "danger-full-access" && crlf.servers.count == 1 && crlf.unreadable.isEmpty)
+        // Unsupported or unknown forms are reported, never read as safe.
+        #expect(!AgentConfigAudit.codex("approval_policy = \"\"\"never\"\"\"\n", file: "f").unreadable.isEmpty)
+        #expect(!AgentConfigAudit.codex("approval_policy = \"nev\\qer\"\n", file: "f").unreadable.isEmpty)
+        #expect(!AgentConfigAudit.codex("approval_policy = \"sometimes\"\n", file: "f").unreadable.isEmpty)
+        #expect(!AgentConfigAudit.codex("[mcp_servers]\ndocs = { command = \"npx\" }\n", file: "f").unreadable.isEmpty)
+        #expect(AgentConfigAudit.codex("approval_policy = \"\\u006Eever\"\n", file: "f").approval == "never")
+        // Deep nesting and junk end without hanging.
+        _ = AgentConfigAudit.codex("x = " + String(repeating: "[", count: 5000) + "\n[mcp_servers.a]\nargs = [ , , = ]\n", file: "f")
+        // Every package fetched must be pinned.
+        func pinned(_ args: [String]) -> Bool {
+            AgentConfigAudit.server(agent: "a", name: "n", scope: "global", file: "f", command: "uvx", args: args, env: nil, headers: nil, url: nil).pinned
+        }
+        #expect(pinned(["mcp-x==1.0.0"]))
+        #expect(!pinned(["--with", "helper", "mcp-x==1.0.0"]))
+        #expect(!pinned(["--with=ok==1.0,helper", "mcp-x==1.0.0"]))
+        #expect(!pinned(["--with-requirements", "r.txt", "mcp-x==1.0.0"]))
+        #expect(!pinned(["--from", "a==1.0", "--from", "b", "tool"]))
+    }
+
     @Test func nothingInstalled() throws {
         let s = AgentConfigAudit.run(home: try home())
         #expect(s.entries.isEmpty && s.findings.isEmpty && s.summary == "No AI agent settings found.")

@@ -65,7 +65,7 @@ public enum AgentConfigAudit {
 
     /// Removes // and /* */ comments and trailing commas outside strings.
     static func stripJSONC(_ text: String) -> String {
-        var out: [Character] = [], chars = Array(text), i = 0, inString = false
+        var out: [Character] = [], chars = Array(text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")), i = 0, inString = false
         while i < chars.count {
             let c = chars[i]
             if inString {
@@ -109,26 +109,43 @@ public enum AgentConfigAudit {
     /// still taken (and judged unpinned unless it is a clean exact version) but shown only if it reads as a package name.
     static func package(command: String, args: [String]) -> String? { packageRef(command: command, args: args)?.name }
 
-    static func packageRef(command: String, args: [String]) -> (name: String, afterUnknownOption: Bool)? {
+    /// What a runner fetches: the package it runs (`name`) and every package it installs (`all`, which --with adds to).
+    /// `unpinnable`: it also installs from a requirements file or a local folder, which no version pin covers.
+    struct PackageRef { var name: String; var all: [String]; var afterUnknownOption: Bool; var unpinnable: Bool }
+
+    static func packageRef(command: String, args: [String]) -> PackageRef? {
         guard runners.contains(command) else { return nil }
-        var i = 0, unknown = false
+        var i = 0, unknown = false, named: [String] = [], extra: [String] = [], unpinnable = false, positional: String?
+        func take(_ option: String, _ value: String) {
+            if packageOptions.contains(option) { named.append(value) }
+            else if option == "--with" { extra += value.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty } }
+            else if option == "--with-requirements" || option == "--with-editable" { unpinnable = true }
+        }
         while i < args.count {
             let a = args[i]
-            if packageOptions.contains(a) { return i + 1 < args.count ? (args[i + 1], unknown) : nil }
             if let eq = a.firstIndex(of: "="), a.hasPrefix("-") {
-                if packageOptions.contains(String(a[..<eq])) { return (String(a[a.index(after: eq)...]), unknown) }
+                take(String(a[..<eq]), String(a[a.index(after: eq)...]))
                 i += 1; continue
             }
-            if valueOptions.contains(a) { i += 2; continue }
+            if packageOptions.contains(a) || valueOptions.contains(a) {
+                if i + 1 < args.count { take(a, args[i + 1]) }
+                i += 2; continue
+            }
             if a.hasPrefix("-") {
                 if !flagOptions.contains(a) { unknown = true }
                 i += 1; continue
             }
             if a == "run" || a == "dlx" || a == "exec" { i += 1; continue }
-            return (a, unknown)
+            positional = a
+            break // the rest are the server's own arguments
         }
-        return nil
+        // With a package option, the positional word is the command it provides; without one, it is the package.
+        let main = named.first ?? positional
+        guard let name = main else { return nil }
+        let all = (named.isEmpty ? [name] : named) + extra
+        return PackageRef(name: name, all: all, afterUnknownOption: unknown, unpinnable: unpinnable)
     }
+
 
     static var npmExact: Regex<AnyRegexOutput> { try! Regex(#"^(@[a-z0-9][a-z0-9._~-]*/)?[a-z0-9][a-z0-9._~-]*@\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$"#) }
     static var pyExact: Regex<AnyRegexOutput> { try! Regex(#"^[A-Za-z0-9][A-Za-z0-9._-]*(\[[A-Za-z0-9_,.-]+\])?==\d+(\.\d+)*((a|b|rc|\.post|\.dev)\d+)?$"#) }
@@ -167,7 +184,7 @@ public enum AgentConfigAudit {
         let ref = packageRef(command: program, args: allArgs)
         return Server(agent: agent, name: name, scope: scope, command: program.isEmpty ? nil : shownProgram(program),
                       package: ref.map { $0.afterUnknownOption ? "[package not shown]" : shownPackage($0.name) },
-                      pinned: ref.map { isPinned($0.name) } ?? true, url: url.map(remote), plainSecrets: secrets, file: file)
+                      pinned: ref.map { !$0.unpinnable && $0.all.allSatisfy(isPinned) } ?? true, url: url.map(remote), plainSecrets: secrets, file: file)
     }
 
     static func serverList(in dict: [String: Any], agent: String, scope: String, file: String) -> [Server] {
@@ -217,20 +234,38 @@ public enum AgentConfigAudit {
         return parts.contains(where: \.isEmpty) ? nil : parts
     }
 
-    /// Reads one TOML value: a string, an array of strings, or an inline table of strings. nil when it can't be read.
-    static func tomlValue(_ text: Substring) -> (TOMLValue, rest: Substring)? {
-        let t = text.drop(while: \.isWhitespace)
+    /// Reads one TOML value: a string, an array of strings, or an inline table of strings (other values are skipped).
+    /// nil when it can't be read: multi-line strings, unknown escapes, nesting past 16 levels, or no progress.
+    static func tomlValue(_ text: Substring, depth: Int = 0) -> (TOMLValue, rest: Substring)? {
+        guard depth < 16 else { return nil }
+        let t = text.drop(while: { $0 == " " || $0 == "\t" || (depth > 0 && $0.isWhitespace) })
         guard let c = t.first else { return nil }
         if c == "\"" || c == "'" {
+            if t.hasPrefix(String(repeating: String(c), count: 3)) { return nil } // multi-line strings aren't read
             var out = "", i = t.index(after: t.startIndex)
             while i < t.endIndex {
                 let ch = t[i]
                 if ch == c { return (.string(out), t[t.index(after: i)...]) }
+                if ch.isNewline { return nil }
                 if ch == "\\", c == "\"" {
                     i = t.index(after: i)
                     guard i < t.endIndex else { return nil }
-                    switch t[i] { case "n": out.append("\n"); case "t": out.append("\t"); default: out.append(t[i]) }
-                } else if ch == "\n" { return nil } else { out.append(ch) }
+                    switch t[i] {
+                    case "n": out.append("\n")
+                    case "t": out.append("\t")
+                    case "r": out.append("\r")
+                    case "b": out.append("\u{8}")
+                    case "f": out.append("\u{c}")
+                    case "\"", "\\": out.append(t[i])
+                    case "u", "U":
+                        let n = t[i] == "u" ? 4 : 8
+                        guard let end = t.index(i, offsetBy: n + 1, limitedBy: t.endIndex),
+                              let code = UInt32(t[t.index(after: i)..<end], radix: 16), let scalar = Unicode.Scalar(code) else { return nil }
+                        out.unicodeScalars.append(scalar)
+                        i = t.index(before: end)
+                    default: return nil
+                    }
+                } else { out.append(ch) }
                 i = t.index(after: i)
             }
             return nil
@@ -240,28 +275,33 @@ public enum AgentConfigAudit {
             let close: Character = c == "[" ? "]" : "}"
             while true {
                 rest = rest.drop(while: { $0.isWhitespace || $0 == "," })
-                while rest.first == "#" { rest = rest.drop(while: { $0 != "\n" }).drop(while: { $0.isWhitespace || $0 == "," }) }
+                while rest.first == "#" { rest = rest.drop(while: { !$0.isNewline }).drop(while: { $0.isWhitespace || $0 == "," }) }
                 guard let f = rest.first else { return nil }
                 if f == close { return (c == "[" ? .array(items) : .table(table), rest.dropFirst()) }
+                let before = rest.startIndex
                 if c == "{" {
                     guard let eq = rest.firstIndex(of: "="), let key = keyPath(String(rest[..<eq]))?.joined(separator: "."),
-                          let (v, r) = tomlValue(rest[rest.index(after: eq)...]) else { return nil }
+                          let (v, r) = tomlValue(rest[rest.index(after: eq)...], depth: depth + 1) else { return nil }
                     if case .string(let sv) = v { table[key] = sv }
                     rest = r
                 } else {
-                    guard let (v, r) = tomlValue(rest) else { return nil }
+                    guard let (v, r) = tomlValue(rest, depth: depth + 1) else { return nil }
                     if case .string(let sv) = v { items.append(sv) }
                     rest = r
                 }
+                guard rest.startIndex > before else { return nil }
             }
         }
-        let end = t.firstIndex(where: { $0 == "\n" || $0 == "#" || $0 == "," || $0 == "]" || $0 == "}" }) ?? t.endIndex
+        let end = t.firstIndex(where: { $0.isNewline || $0 == "#" || $0 == "," || $0 == "]" || $0 == "}" }) ?? t.endIndex
+        guard end > t.startIndex else { return nil }
         return (.other, t[end...])
     }
 
     /// Codex keeps servers in TOML: `[mcp_servers.NAME]` tables (command, args, url, env, http_headers) and top-level
     /// `approval_policy` and `sandbox_mode`. `unreadable` lists settings it couldn't read, which are reported as gaps.
-    static func codex(_ text: String, file: String) -> (servers: [Server], approval: String?, sandbox: String?, unreadable: [String]) {
+    static func codex(_ raw: String, file: String) -> (servers: [Server], approval: String?, sandbox: String?, unreadable: [String]) {
+        // "\r\n" is one Character in Swift: compare against plain "\n" only after normalising.
+        let text = raw.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
         struct Pending { var command: String?; var args: [String] = []; var env: [String: String] = [:]; var headers: [String: String] = [:]; var url: String? }
         var servers: [String: Pending] = [:], order: [String] = []
         var approval: String?, sandbox: String?, unreadable: [String] = []
@@ -269,9 +309,15 @@ public enum AgentConfigAudit {
         func pending(_ name: String) -> Pending { servers[name] ?? Pending() }
         func set(_ path: [String], _ v: TOMLValue) {
             // path is the full key: [mcp_servers, NAME, key...] or a top-level key.
-            if path == ["approval_policy"] { if case .string(let s) = v { approval = s } else { unreadable.append("approval_policy") } }
-            if path == ["sandbox_mode"] { if case .string(let s) = v { sandbox = s } else { unreadable.append("sandbox_mode") } }
-            guard path.count >= 3, path[0] == "mcp_servers" else { return }
+            if path == ["approval_policy"] {
+                if case .string(let s) = v, ["untrusted", "on-failure", "on-request", "never"].contains(s) { approval = s } else { unreadable.append("approval_policy") }
+            }
+            if path == ["sandbox_mode"] {
+                if case .string(let s) = v, ["read-only", "workspace-write", "danger-full-access"].contains(s) { sandbox = s } else { unreadable.append("sandbox_mode") }
+            }
+            guard path.first == "mcp_servers" else { return }
+            // A whole server (or all of them) as one inline table isn't read: say so rather than miss it.
+            guard path.count >= 3 else { unreadable.append(path.joined(separator: ".")); return }
             let name = path[1]
             if servers[name] == nil { order.append(name) }
             var p = pending(name)
