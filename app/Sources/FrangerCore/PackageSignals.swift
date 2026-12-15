@@ -187,30 +187,39 @@ public enum PackageSignals {
     /// for "npm:" specs, else the folder name). Each dependent's request is resolved with node's lookup (its own
     /// node_modules, then each parent's, up to the top), so a declaration only vouches for the folder it reaches.
     /// The root entry is left out: package.json is the authority for the project's own dependencies.
-    static func dependencyRequests(_ packages: [String: Any]) -> [String: [String]] {
+    static let maxNesting = 64
+    static let maxLookupSteps = 2_000_000
+
+    /// `tooComplex` when the lockfile nests deeper than `maxNesting` or needs more than `maxLookupSteps`: a hostile
+    /// file could otherwise make this slow, so it's reported rather than skipped.
+    static func dependencyRequests(_ packages: [String: Any]) -> (requests: [String: [String]], tooComplex: Bool) {
         var out: [String: [String]] = [:]
+        var steps = 0
         for (dependent, value) in packages where !dependent.isEmpty {
             guard let v = value as? [String: Any] else { continue }
-            for field in ["dependencies", "optionalDependencies", "peerDependencies"] {
+            // The folders node searches, nearest first: …/b/node_modules, …/a/node_modules, then the top.
+            let segments = dependent.components(separatedBy: "/node_modules/")
+            guard segments.count <= maxNesting else { return (out, true) }
+            var bases: [String] = []
+            for i in stride(from: segments.count, to: 0, by: -1) { bases.append(segments[0..<i].joined(separator: "/node_modules/")) }
+            if !(bases.last ?? "").isEmpty { bases.append("") }
+            // Workspace entries (no node_modules in the key) install their devDependencies too.
+            let fields = dependent.contains("node_modules/") ? ["dependencies", "optionalDependencies", "peerDependencies"]
+                                                             : ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"]
+            for field in fields {
                 for (folder, spec) in v[field] as? [String: Any] ?? [:] {
                     let s = spec as? String ?? ""
                     let wanted = s.hasPrefix("npm:") ? LockfileSources.packageName(fromSpec: String(s.dropFirst(4))) : folder
-                    // node_modules/a/node_modules/b depending on f: try …/b/node_modules/f, …/a/node_modules/f, node_modules/f.
-                    var base = dependent
-                    while true {
+                    for base in bases {
+                        steps += 1
+                        if steps > maxLookupSteps { return (out, true) }
                         let candidate = (base.isEmpty ? "" : base + "/") + "node_modules/" + folder
                         if packages[candidate] != nil { out[candidate, default: []].append(wanted); break }
-                        guard let r = base.range(of: "/node_modules/", options: .backwards) else {
-                            if base.isEmpty { break }
-                            base = ""
-                            continue
-                        }
-                        base = String(base[..<r.lowerBound])
                     }
                 }
             }
         }
-        return out
+        return (out, false)
     }
 
     /// Public registry names, plus package-lock entries whose registry download isn't the package they're filed
@@ -234,8 +243,9 @@ public enum PackageSignals {
                     for (folder, spec) in mroot[key] as? [String: Any] ?? [:] { direct[folder] = spec as? String ?? "" }
                 }
             }
-            let requests = dependencyRequests(packages)
+            let (requests, tooComplex) = dependencyRequests(packages)
             var out: Set<String> = [], mismatched: Set<String> = []
+            if tooComplex { mismatched.insert("the lockfile nests packages too deeply to check (possibly crafted)") }
             func show(_ s: String) -> String { DependencyScan.display(s, limit: 80) }
             for (key, value) in packages where key.contains("node_modules/") {
                 guard let v = value as? [String: Any], !(v["link"] as? Bool ?? false) else { continue }

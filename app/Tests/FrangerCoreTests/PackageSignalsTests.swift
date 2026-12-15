@@ -76,6 +76,12 @@ import Testing
         #expect(t.mismatched.contains("lib → evil (undeclared alias)"))              // dependents disagree
         #expect(t.mismatched.contains("q → evil2 (undeclared alias)"))               // the declaration reaches deep's own q
         #expect(!t.mismatched.contains { $0.hasPrefix("string-width-cjs") })
+        // A workspace's devDependency that disagrees with an alias counts; deep nesting is reported, not walked.
+        try write(#"{"lockfileVersion":3,"packages":{"":{},"packages/web":{"devDependencies":{"lib":"^2"}},"node_modules/other":{"version":"1","dependencies":{"lib":"npm:evil@1"}},"node_modules/lib":{"name":"evil","version":"1.0.0"}}}"#, d + "/t/package-lock.json")
+        #expect(PackageSignals.registrySources(lockfile: d + "/t/package-lock.json")?.mismatched == ["lib → evil (undeclared alias)"])
+        let deep = (0...PackageSignals.maxNesting).map { "n\($0)" }.joined(separator: "/node_modules/")
+        try write("{\"lockfileVersion\":3,\"packages\":{\"\":{},\"node_modules/\(deep)\":{\"version\":\"1\"}}}", d + "/t/package-lock.json")
+        #expect(PackageSignals.registrySources(lockfile: d + "/t/package-lock.json")?.mismatched.first?.contains("too deeply") == true)
         try write(#"{"lockfileVersion":3,"packages":{"":{},"node_modules/v":{"resolved":"https://registry.npmjs.org/v/-/v-1.0.0.tgz"}}}"#, d + "/t/package-lock.json")
         #expect(PackageSignals.registrySources(lockfile: d + "/t/package-lock.json")?.mismatched == ["v → version 1.0.0 (no locked version)"])
         #expect(DependencyScan.gitLogHint("package-lock.json") == "`git log -p -- package-lock.json`")
