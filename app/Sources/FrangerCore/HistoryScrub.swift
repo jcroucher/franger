@@ -50,9 +50,16 @@ public enum HistoryScrub {
         line.count >= 10 && line.count <= 12 && line.first == UInt8(ascii: "#") && line.dropFirst().allSatisfy { $0 >= 0x30 && $0 <= 0x39 }
     }
 
-    static let keyBegin = try! NSRegularExpression(pattern: "-----BEGIN [A-Z ]*PRIVATE KEY-----")
-    static let keyEnd = try! NSRegularExpression(pattern: "-----END [A-Z ]*PRIVATE KEY-----")
-    static func matches(_ r: NSRegularExpression, _ s: String) -> Bool { r.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil }
+    static let keyMarker = try! NSRegularExpression(pattern: "-----(BEGIN|END) [A-Z ]*PRIVATE KEY-----")
+
+    /// Whether a private key is still open after `s`, given whether one was open before it: markers in order.
+    static func keyOpen(after s: String, wasOpen: Bool) -> Bool {
+        var open = wasOpen
+        for m in keyMarker.matches(in: s, range: NSRange(s.startIndex..., in: s)) {
+            open = (s as NSString).substring(with: m.range(at: 1)) == "BEGIN"
+        }
+        return open
+    }
 
     static func split(_ bytes: [UInt8]) -> [ArraySlice<UInt8>] {
         var out: [ArraySlice<UInt8>] = [], start = 0
@@ -78,15 +85,17 @@ public enum HistoryScrub {
             var text = ""
             for i in start...end { text += String(decoding: lines[i], as: UTF8.self) + "\n" }
             let hits = CredentialInventory.tokenHits(in: text, wholeLines: true)
-            if matches(keyBegin, text), !matches(keyEnd, text) {
-                // Take following entries until the key's END line.
-                var next = g + 1, found = false
-                while next < groups.count, !found {
-                    for i in groups[next].0...groups[next].1 where matches(keyEnd, String(decoding: lines[i], as: UTF8.self)) { found = true }
+            if keyOpen(after: text, wasOpen: false) {
+                // Take following entries until no key is open.
+                var next = g + 1, open = true
+                while next < groups.count, open {
+                    var more = ""
+                    for i in groups[next].0...groups[next].1 { more += String(decoding: lines[i], as: UTF8.self) + "\n" }
+                    open = keyOpen(after: more, wasOpen: true)
                     end = groups[next].1
                     next += 1
                 }
-                if !found { problem = "A private key starts on line \(start + 1) but has no END line. Remove it by hand." }
+                if open { problem = "A private key starts on or after line \(start + 1) but has no END line. Remove it by hand." }
                 g = next - 1
             }
             g += 1

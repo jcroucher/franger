@@ -60,6 +60,12 @@ import Testing
         #expect(HistoryScrub.remove(path: path) == .removed(entries: 1))
         #expect(try String(contentsOfFile: path, encoding: .utf8) == "ls\npwd\n")
 
+        // One key ends and another begins in the same entry: the second is followed to its own END line.
+        try "ls\necho '-----BEGIN RSA PRIVATE KEY-----\n\(fakeKeyBody)\n-----END RSA PRIVATE KEY----- -----BEGIN EC PRIVATE KEY-----\n\(fakeKeyBody)\n-----END EC PRIVATE KEY-----'\npwd\n"
+            .write(toFile: path, atomically: true, encoding: .utf8)
+        #expect(HistoryScrub.remove(path: path) == .removed(entries: 1))
+        #expect(try String(contentsOfFile: path, encoding: .utf8) == "ls\npwd\n")
+
         // A key with no END line: nothing changes.
         try "ls\necho '-----BEGIN RSA PRIVATE KEY-----\n\(fakeKeyBody)\npwd\n".write(toFile: path, atomically: true, encoding: .utf8)
         #expect(HistoryScrub.plan(path: path)?.problem != nil)
