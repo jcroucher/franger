@@ -602,7 +602,7 @@ extension DependencyScan {
     /// Packages that don't come from a default registry over HTTPS, one finding per lockfile and kind.
     static func sourceFindings(_ l: Lockfile, _ src: LockfileSources.Report, changes: DependencyInventory.Changes?) -> [Finding] {
         let project = (l.project as NSString).lastPathComponent
-        let asset = (l.path as NSString).abbreviatingWithTildeInPath
+        let asset = HomeDisplay.tilde(l.path)
         func names(_ list: [LockfileSources.Source]) -> String {
             let shown = list.prefix(5).map { $0.package.isEmpty ? "the gem source" : $0.package }
             return shown.joined(separator: ", ") + (list.count > 5 ? " and \(list.count - 5) more" : "")
@@ -650,7 +650,7 @@ extension DependencyScan {
         let ids = issue.advisories.map(\.id)
         let shown = ids.prefix(5).joined(separator: ", ") + (ids.count > 5 ? " and \(ids.count - 5) more" : "")
         // Shown under the title, and part of the finding's ID: the lockfile and the package (one name per lockfile).
-        let asset = (l.path as NSString).abbreviatingWithTildeInPath + " · " + issue.name
+        let asset = HomeDisplay.tilde(l.path) + " · " + issue.name
         // How long it has been there: one added an hour ago probably never ran; one that's been there for weeks likely has.
         var since = ""
         var longHeld = false

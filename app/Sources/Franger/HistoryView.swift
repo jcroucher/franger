@@ -152,7 +152,7 @@ struct ActivityCard: View {
                         .foregroundStyle(a.kind == .refused ? Color.red : a.kind == .protect ? .green : a.kind == .factors ? .orange : .blue).frame(width: 18)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(verbatim: a.detail).fontWeight(.medium).lineLimit(2)
-                        Text(verbatim: (a.project as NSString).abbreviatingWithTildeInPath).font(.caption).foregroundStyle(.secondary)
+                        Text(verbatim: HomeDisplay.tilde(a.project)).font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
                     Text(a.at.formatted(date: .abbreviated, time: .shortened)).font(.caption).foregroundStyle(.secondary)

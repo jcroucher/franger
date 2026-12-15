@@ -260,7 +260,15 @@ public struct Origin: Sendable, Hashable, Codable {
 
 /// Paths as people know them. The kernel reports resolved paths (`/private/tmp`, not `/tmp`).
 public enum PathDisplay {
-    public static func familiar(_ path: String, home: String = NSHomeDirectory()) -> String {
+    /// The home folder shown as "~": the synthetic one in a screenshot run (FRANGER_DEMO=1 with
+    /// FRANGER_INVENTORY_HOME), so documentation never shows the real account's home.
+    public static var displayHome: String {
+        let env = ProcessInfo.processInfo.environment
+        if env["FRANGER_DEMO"] == "1", let h = env["FRANGER_INVENTORY_HOME"], !h.isEmpty { return h.hasPrefix("/private/") ? String(h.dropFirst(8)) : h }
+        return NSHomeDirectory()
+    }
+
+    public static func familiar(_ path: String, home: String = displayHome) -> String {
         var p = path
         for prefix in ["/private/tmp/", "/private/var/", "/private/etc/"] where p.hasPrefix(prefix) {
             p = String(p.dropFirst("/private".count))

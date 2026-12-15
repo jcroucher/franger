@@ -99,7 +99,7 @@ struct ProjectDetail: View {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(project.name).font(.title.weight(.semibold))
-                    Text((project.path as NSString).abbreviatingWithTildeInPath).foregroundStyle(.secondary).textSelection(.enabled)
+                    Text(HomeDisplay.tilde(project.path)).foregroundStyle(.secondary).textSelection(.enabled)
                     HStack(spacing: 6) {
                         Label(st.text, systemImage: st.symbol).foregroundStyle(st.color).font(.callout)
                         ForEach(project.frameworks, id: \.self) { Tag(text: $0, color: .accentColor) }

@@ -56,7 +56,7 @@ public enum IncidentResponse {
         }
     }
 
-    public static func plan(for incident: Incident, all: [Incident], home: String = NSHomeDirectory(), now: Date = Date()) -> ResponsePlan {
+    public static func plan(for incident: Incident, all: [Incident], home: String = PathDisplay.displayHome, now: Date = Date()) -> ResponsePlan {
         let group = related(to: incident, in: all)
         let origin = group.compactMap(\.origin).first { $0.package != nil } ?? group.compactMap(\.origin).first
         let behaviours = Set(group.compactMap(\.behaviour))
@@ -260,7 +260,7 @@ public enum IncidentResponse {
     }
 
     /// Redacted export: paths, programs and times only.
-    public static func markdown(_ p: ResponsePlan, home: String = NSHomeDirectory()) -> String {
+    public static func markdown(_ p: ResponsePlan, home: String = PathDisplay.displayHome) -> String {
         // Values go in code spans fenced with more backticks than they contain, padded, so none can close the span.
         func code(_ s: String) -> String {
             let v = visible(s)

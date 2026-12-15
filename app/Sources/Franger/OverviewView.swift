@@ -263,7 +263,7 @@ struct OnboardingCard: View {
                         .foregroundStyle(.secondary)
                     HStack {
                         if let s = model.suggestedRoot {
-                            Button("Add \((s as NSString).abbreviatingWithTildeInPath)") { model.addRoots([URL(fileURLWithPath: s)]) }
+                            Button("Add \(HomeDisplay.tilde(s))") { model.addRoots([URL(fileURLWithPath: s)]) }
                                 .buttonStyle(PillButtonStyle(colors: Section.projects.colors))
                         }
                         Button("Choose Folder…") { picking = true }

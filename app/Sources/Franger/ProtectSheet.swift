@@ -30,7 +30,7 @@ struct ProtectSheet: View {
                 IconTile(symbol: "lock.shield.fill", colors: Section.policies.colors, size: 42)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Protect \(project.name)").font(.system(size: 22, weight: .bold, design: .rounded))
-                    Text(verbatim: (project.path as NSString).abbreviatingWithTildeInPath).foregroundStyle(.secondary)
+                    Text(verbatim: HomeDisplay.tilde(project.path)).foregroundStyle(.secondary)
                 }
             }
             Divider()

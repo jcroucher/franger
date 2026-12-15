@@ -247,7 +247,7 @@ struct SettingsView: View {
                     ForEach(model.roots, id: \.self) { root in
                         HStack {
                             Image(systemName: "folder.fill").foregroundStyle(.tint)
-                            Text((root as NSString).abbreviatingWithTildeInPath)
+                            Text(HomeDisplay.tilde(root))
                             Spacer()
                             Button { model.removeRoot(root) } label: { Image(systemName: "minus.circle") }
                                 .buttonStyle(.borderless).help("Stop scanning this folder")

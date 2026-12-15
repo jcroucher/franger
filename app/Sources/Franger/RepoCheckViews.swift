@@ -50,7 +50,7 @@ struct RepoCheckSheet: View {
                 Image(systemName: symbol).font(.system(size: 34)).foregroundStyle(color)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(report.verdict).font(.title2.weight(.semibold))
-                    Text(verbatim: (report.root as NSString).abbreviatingWithTildeInPath).foregroundStyle(.secondary)
+                    Text(verbatim: HomeDisplay.tilde(report.root)).foregroundStyle(.secondary)
                         .lineLimit(1).truncationMode(.middle)
                     Text(headline).font(.callout).fixedSize(horizontal: false, vertical: true)
                 }

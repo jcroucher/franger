@@ -26,9 +26,10 @@ public enum Scanner {
     public static func run(roots: [String]) -> ScanResult {
         var r = ScanResult()
         r.roots = roots.map { ($0 as NSString).resolvingSymlinksInPath }
-        r.auditChecks = SystemAudit.run()
-        r.listeners = Network.listeners()
-        r.launchItems = Persistence.launchItems()
+        let demo = ScanDemo.isOn // screenshots: made-up Mac-level results, never the real Mac's
+        r.auditChecks = demo ? ScanDemo.auditChecks() : SystemAudit.run()
+        r.listeners = demo ? ScanDemo.listeners : Network.listeners()
+        r.launchItems = demo ? ScanDemo.launchItems(home: CredentialInventory.defaultHome) : Persistence.launchItems()
         r.credentials = CredentialInventory.scan(home: CredentialInventory.defaultHome)
         r.ssh = SSHInventory.scan()
         let remoteLogin = r.auditChecks.first { $0.key == "ssh" }.flatMap { $0.status == .unknown ? nil : $0.status == .warning }

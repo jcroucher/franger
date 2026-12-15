@@ -227,7 +227,7 @@ public enum CodePatternScan {
             case .partial(let why): flags.append(why); gaps += 1
             case .failed(let why): flags.append(why); gaps += 1
             }
-            entries.append(AuditEntry(id: "code:" + p, title: (p as NSString).lastPathComponent, detail: (p as NSString).abbreviatingWithTildeInPath,
+            entries.append(AuditEntry(id: "code:" + p, title: (p as NSString).lastPathComponent, detail: HomeDisplay.tilde(p),
                                       tag: notable.contains { $0.severity >= .high } ? "fix" : notable.isEmpty ? "ok" : "review", flags: flags))
             findings += self.findings(project: p, scan: s)
         }

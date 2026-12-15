@@ -82,7 +82,7 @@ public enum RepoOpenCheck {
             if r.holdUp { holdUps += 1 } else if r.needsReview { reviews += 1 }
             let notable = r.items.filter { $0.severity >= .medium }
             entries.append(AuditEntry(id: "repo:" + p, title: (p as NSString).lastPathComponent,
-                                      detail: (p as NSString).abbreviatingWithTildeInPath,
+                                      detail: HomeDisplay.tilde(p),
                                       tag: r.holdUp ? "hold up" : r.needsReview ? "review" : "clear",
                                       flags: notable.prefix(6).map { "\($0.location): \($0.summary)" }
                                         + (notable.count > 6 ? ["and \(notable.count - 6) more"] : [])))
@@ -117,7 +117,7 @@ public enum RepoOpenCheck {
             }.joined(separator: "\n") + (items.count > 4 ? "\nand \(items.count - 4) more in this file" : "")
             return Finding(rule: top.rule, title: "\(name): \(top.summary)", severity: top.severity,
                            confidence: top.severity >= .high ? .likely : .possible, category: .projects,
-                           asset: r.root + "/" + top.path, evidence: evidence, why: why(top),
+                           asset: name + "/" + top.displayPath, evidence: evidence, why: why(top),
                            recommendation: recommendation(top),
                            limitations: "Franger reads these files without running anything. It can't tell whether you added this yourself.",
                            path: r.root + "/" + top.path)
