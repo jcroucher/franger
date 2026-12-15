@@ -263,8 +263,10 @@ public enum PathDisplay {
     /// The home folder shown as "~": the synthetic one in a screenshot run (FRANGER_DEMO=1 with
     /// FRANGER_INVENTORY_HOME), so documentation never shows the real account's home.
     public static var displayHome: String {
+        #if FRANGER_SCREENSHOTS // only in screenshot builds (scripts/build-app.sh --screenshots)
         let env = ProcessInfo.processInfo.environment
         if env["FRANGER_DEMO"] == "1", let h = env["FRANGER_INVENTORY_HOME"], !h.isEmpty { return h.hasPrefix("/private/") ? String(h.dropFirst(8)) : h }
+        #endif
         return NSHomeDirectory()
     }
 

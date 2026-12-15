@@ -1,6 +1,9 @@
 #!/bin/zsh
 # Builds Franger.app from the SwiftPM package (no Xcode project needed).
 #   scripts/build-app.sh [debug|release] [--developer-mode] [--ship]   → app/build/Franger.app
+#   scripts/build-app.sh --screenshots                                → app/build/Franger-Screenshots.app
+# --screenshots: compiles in demo mode (FRANGER_DEMO=1 then shows made-up Mac-level results), for README
+# screenshots only. It's built separately, and normal builds don't contain demo mode at all.
 # --ship: a build meant for others: the YubiKey libraries must come from pinned sources (scripts/build-deps.sh),
 # never Homebrew.
 # Ad-hoc signed for local use. Developer ID signing + notarisation come with M5.
@@ -12,31 +15,41 @@ set -euo pipefail
 cd "${0:A:h}/.."
 CONFIG=release
 DEVELOPER_MODE=0
+SCREENSHOTS=0
+SHIP=0
 for a in "$@"; do
   case $a in
     debug|release) CONFIG=$a ;;
     --developer-mode) DEVELOPER_MODE=1 ;;
-    --ship) export FRANGER_REQUIRE_SOURCE_LIBS=1 ;;
+    --ship) export FRANGER_REQUIRE_SOURCE_LIBS=1; SHIP=1 ;;
+    --screenshots) SCREENSHOTS=1 ;;
     *) print -u2 "unknown option $a"; exit 2 ;;
   esac
 done
 
-swift build -c $CONFIG --product Franger
-swift build -c $CONFIG --product frangerctl
-swift build -c $CONFIG --product franger-es
-BIN=$(swift build -c $CONFIG --show-bin-path)/Franger
-CTL=$(swift build -c $CONFIG --show-bin-path)/frangerctl
-
+FLAGS=()
 APP=build/Franger.app
+if (( SCREENSHOTS )); then
+  (( SHIP || DEVELOPER_MODE )) && { print -u2 "--screenshots builds are for README screenshots only"; exit 2 }
+  FLAGS=(-Xswiftc -DFRANGER_SCREENSHOTS --scratch-path .build/screenshots)
+  APP=build/Franger-Screenshots.app
+fi
+swift build -c $CONFIG $FLAGS --product Franger
+swift build -c $CONFIG $FLAGS --product frangerctl
+swift build -c $CONFIG $FLAGS --product franger-es
+BINDIR=$(swift build -c $CONFIG $FLAGS --show-bin-path)
+BIN=$BINDIR/Franger
+CTL=$BINDIR/frangerctl
+
 mkdir -p build
 [[ -d $APP ]] && /bin/rm -r $APP
 mkdir -p $APP/Contents/MacOS $APP/Contents/Resources
 cp $BIN $APP/Contents/MacOS/Franger
 cp $CTL $APP/Contents/MacOS/frangerctl
-cp $(swift build -c $CONFIG --show-bin-path)/franger-es $APP/Contents/MacOS/franger-es
+cp $BINDIR/franger-es $APP/Contents/MacOS/franger-es
 [[ -f Resources/AppIcon.icns ]] && cp Resources/AppIcon.icns $APP/Contents/Resources/
 # Brand images (SwiftPM resource bundle; Bundle.module finds it in Contents/Resources).
-cp -R $(swift build -c $CONFIG --show-bin-path)/Franger_Franger.bundle $APP/Contents/Resources/
+cp -R $BINDIR/Franger_Franger.bundle $APP/Contents/Resources/
 
 VERSION=$(git describe --tags --always 2>/dev/null || echo dev)
 cat > $APP/Contents/Info.plist <<PLIST

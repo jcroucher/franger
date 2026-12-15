@@ -10,9 +10,10 @@
 set -euo pipefail
 cd "${0:A:h}/.."
 OUT=${1:-$PWD/../docs/screenshots}
-APP=$PWD/build/Franger.app
+# Demo mode exists only in the separate screenshot build, never in build/Franger.app.
+scripts/build-app.sh --screenshots >/dev/null
+APP=$PWD/build/Franger-Screenshots.app
 CTL=$APP/Contents/MacOS/frangerctl
-[[ -x $APP/Contents/MacOS/Franger ]] || { print -u2 "build the app first: scripts/build-app.sh"; exit 1 }
 
 DEMO=$(mktemp -d "${TMPDIR:-/tmp}/franger-demo.XXXXXX")
 H=$DEMO/home

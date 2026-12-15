@@ -4,9 +4,15 @@ import Foundation
 /// FRANGER_INVENTORY_HOME points at a synthetic home, so a screenshot run never shows the real Mac's settings,
 /// listening programs or launch agents. Everything home-based already follows FRANGER_INVENTORY_HOME.
 enum ScanDemo {
+    /// Only screenshot builds (scripts/build-app.sh --screenshots) contain demo mode. In every other build the
+    /// environment can't swap real audit results for made-up ones.
     static var isOn: Bool {
+        #if FRANGER_SCREENSHOTS
         let env = ProcessInfo.processInfo.environment
         return env["FRANGER_DEMO"] == "1" && !(env["FRANGER_INVENTORY_HOME"] ?? "").isEmpty
+        #else
+        return false
+        #endif
     }
 
     /// The real checks' wording, with demo states: firewall off, stealth mode off, everything else fine.
