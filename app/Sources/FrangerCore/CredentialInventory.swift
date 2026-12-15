@@ -298,7 +298,7 @@ public enum CredentialInventory {
 
     // MARK: Shell history
 
-    static let historyFiles = [".zsh_history", ".bash_history", ".local/share/fish/fish_history", ".sh_history",
+    public static let historyFiles = [".zsh_history", ".bash_history", ".local/share/fish/fish_history", ".sh_history",
                                ".python_history", ".node_repl_history", ".psql_history", ".mysql_history", ".irb_history",
                                ".sqlite_history", ".rediscli_history"]
 

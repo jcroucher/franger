@@ -49,6 +49,9 @@ struct FindingDetail: View {
                     Button("Show in Finder") { model.reveal(path) }
                 }
                 Spacer()
+                if finding.rule == "credentials.shell-history", let path = finding.path, HistoryScrub.isHistoryFile(path) {
+                    HistoryScrubButton(path: path)
+                }
                 FixButton(finding: finding)
                 Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
             }
@@ -114,6 +117,53 @@ struct FindingsView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .sheet(item: Binding(get: { model.selectedFinding }, set: { model.selectedFinding = $0 })) { f in
             FindingDetail(finding: f).frame(width: 560).padding(4)
+        }
+    }
+}
+
+/// Removes the history entries holding secrets, after showing how many and asking.
+struct HistoryScrubButton: View {
+    @Environment(AppModel.self) private var model
+    let path: String
+    @State private var plan: HistoryScrub.Plan?
+    @State private var outcome: HistoryScrub.Outcome?
+    @State private var working = false
+
+    var body: some View {
+        Group {
+            if let outcome {
+                switch outcome {
+                case .removed(let n): Label("Removed \(n) entr\(n == 1 ? "y" : "ies"). Now rotate those credentials.", systemImage: "checkmark.circle").foregroundStyle(.green)
+                case .nothingToRemove: Text("Nothing left to remove.").foregroundStyle(.secondary)
+                case .refused(let why): Text(verbatim: "Not changed: " + why).foregroundStyle(.orange)
+                }
+            } else {
+                Button(working ? "Checking…" : "Remove These Entries…") {
+                    working = true
+                    Task {
+                        let p = path
+                        plan = await Task.detached { HistoryScrub.plan(path: p) }.value
+                        working = false
+                        if plan == nil { outcome = .refused("The file couldn't be read safely.") }
+                    }
+                }
+                .disabled(working)
+            }
+        }
+        .confirmationDialog(plan.map { "Remove \($0.entries) history entr\($0.entries == 1 ? "y" : "ies")?" } ?? "",
+                            isPresented: Binding(get: { plan != nil && outcome == nil }, set: { if !$0 { plan = nil } })) {
+            Button("Remove", role: .destructive) {
+                let p = path
+                Task {
+                    outcome = await Task.detached { HistoryScrub.remove(path: p) }.value
+                    plan = nil
+                    if case .removed = outcome { model.scan() }
+                }
+            }
+        } message: {
+            if let plan {
+                Text(verbatim: plan.kinds.joined(separator: ", ") + ". No copy is kept. Close your other terminal windows first: an open shell can write its history back when it exits.")
+            }
         }
     }
 }
