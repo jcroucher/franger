@@ -242,7 +242,12 @@ public enum PackageSignals {
 
     /// A workspace package's own package.json, read without following links: `key` must be a plain relative path
     /// inside the project (no "/" at the start, no "." or ".." parts) and no folder along it may be a symlink.
-    static func workspaceManifest(lockDir: String, key: String) -> [String: Any]? {
+    static let maxWorkspaces = 500
+    static let maxWorkspaceBytes = 32 << 20   // all workspace package.json files read for one lockfile
+
+    /// Only the dependency fields are kept. `budget` is the bytes left to read; it goes to zero or below when a read
+    /// would take more than remains (and that read is refused).
+    static func workspaceManifest(lockDir: String, key: String, budget: inout Int) -> [String: Any]? {
         guard key.utf8.count <= maxKeyBytes, !key.hasPrefix("/"), !key.contains("\\") else { return nil }
         let parts = key.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
         guard !parts.isEmpty, parts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else { return nil }
@@ -252,8 +257,14 @@ public enum PackageSignals {
             var st = stat()
             guard lstat(dir, &st) == 0, st.st_mode & S_IFMT == S_IFDIR else { return nil }
         }
-        guard let bytes = SSHRemediation.readNoFollow(dir + "/package.json", limit: 4 << 20) else { return nil }
-        return try? JSONSerialization.jsonObject(with: Data(bytes)) as? [String: Any]
+        guard budget > 0, let bytes = SSHRemediation.readNoFollow(dir + "/package.json", limit: min(4 << 20, budget)) else {
+            var st = stat() // refused for size: spend the rest of the budget so the caller reports it
+            if lstat(dir + "/package.json", &st) == 0, Int(st.st_size) > min(4 << 20, budget) { budget = min(budget, 0) }
+            return nil
+        }
+        budget -= bytes.count
+        guard let m = try? JSONSerialization.jsonObject(with: Data(bytes)) as? [String: Any] else { return nil }
+        return m.filter { dependencyFields.contains($0.key) }
     }
 
     /// Public registry names, plus package-lock entries whose registry download isn't the package they're filed
@@ -280,11 +291,16 @@ public enum PackageSignals {
             func show(_ s: String) -> String { DependencyScan.display(s, limit: 80) }
             var out: Set<String> = [], mismatched: Set<String> = []
             // Workspace packages: their aliases come from their own package.json, never the lockfile's copy.
+            // A `link` flag isn't honoured here: it would only drop the entry's requests, which can expose a swap.
             var workspaces: [String: [String: Any]] = [:]
             let lockDir = (path as NSString).deletingLastPathComponent
-            for (key, value) in packages where !key.isEmpty && !key.contains("node_modules/") {
-                guard let v = value as? [String: Any], !(v["link"] as? Bool ?? false) else { continue }
-                guard let m = workspaceManifest(lockDir: lockDir, key: key) else {
+            var manifestBudget = maxWorkspaceBytes
+            let workspaceKeys = packages.keys.filter { !$0.isEmpty && !$0.contains("node_modules/") }
+            var tooManyWorkspaces = workspaceKeys.count > maxWorkspaces
+            for key in workspaceKeys.sorted().prefix(maxWorkspaces) {
+                guard let v = packages[key] as? [String: Any] else { continue }
+                guard let m = workspaceManifest(lockDir: lockDir, key: key, budget: &manifestBudget) else {
+                    if manifestBudget <= 0 { tooManyWorkspaces = true; break }
                     if aliasFolders(v).isEmpty == false {
                         mismatched.insert("workspace " + show(key) + " → its package.json can't be read to check the aliases the lockfile gives it")
                     }
@@ -305,6 +321,7 @@ public enum PackageSignals {
                 workspaces[key] = m
             }
             let (requests, tooComplex) = dependencyRequests(packages, workspaces: workspaces)
+            if tooManyWorkspaces { mismatched.insert("the lockfile lists too many workspace packages to check (possibly crafted)") }
             if tooComplex { mismatched.insert("the lockfile is too large or nests packages too deeply to check (possibly crafted)") }
             for (key, value) in packages where key.contains("node_modules/") {
                 guard let v = value as? [String: Any], !(v["link"] as? Bool ?? false) else { continue }

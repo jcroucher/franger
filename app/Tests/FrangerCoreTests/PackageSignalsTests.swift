@@ -104,11 +104,18 @@ import Testing
         ws = try #require(PackageSignals.registrySources(lockfile: d + "/w/package-lock.json"))
         #expect(ws.mismatched.isEmpty && ws.names == ["evil"])
         // A symlinked workspace folder or a path out of the project is never read.
+        var budget = PackageSignals.maxWorkspaceBytes
         try FileManager.default.createSymbolicLink(atPath: d + "/w/linked", withDestinationPath: d + "/w/packages/web")
-        #expect(PackageSignals.workspaceManifest(lockDir: d + "/w", key: "linked") == nil)
-        #expect(PackageSignals.workspaceManifest(lockDir: d + "/w", key: "packages/web") != nil)
-        #expect(PackageSignals.workspaceManifest(lockDir: d + "/w/packages", key: "../packages/web") == nil)
-        #expect(PackageSignals.workspaceManifest(lockDir: d + "/w", key: "/etc") == nil)
+        #expect(PackageSignals.workspaceManifest(lockDir: d + "/w", key: "linked", budget: &budget) == nil)
+        #expect(PackageSignals.workspaceManifest(lockDir: d + "/w", key: "packages/web", budget: &budget) != nil)
+        #expect(PackageSignals.workspaceManifest(lockDir: d + "/w/packages", key: "../packages/web", budget: &budget) == nil)
+        #expect(PackageSignals.workspaceManifest(lockDir: d + "/w", key: "/etc", budget: &budget) == nil)
+        var none = 0
+        #expect(PackageSignals.workspaceManifest(lockDir: d + "/w", key: "packages/web", budget: &none) == nil)
+        // Too many workspace packages are reported, not all read.
+        let many = (0...PackageSignals.maxWorkspaces).map { "\"ws\($0)\":{}" }.joined(separator: ",")
+        try write("{\"lockfileVersion\":3,\"packages\":{\"\":{},\(many)}}", d + "/m/package-lock.json")
+        #expect(PackageSignals.registrySources(lockfile: d + "/m/package-lock.json")?.mismatched.contains { $0.contains("too many workspace") } == true)
         try write(#"{"lockfileVersion":3,"packages":{"":{},"node_modules/v":{"resolved":"https://registry.npmjs.org/v/-/v-1.0.0.tgz"}}}"#, d + "/t/package-lock.json")
         #expect(PackageSignals.registrySources(lockfile: d + "/t/package-lock.json")?.mismatched == ["v → version 1.0.0 (no locked version)"])
         #expect(DependencyScan.gitLogHint("package-lock.json") == "`git log -p -- package-lock.json`")
