@@ -78,18 +78,30 @@ final class DependencyLiveRefresh {
 extension AppModel {
     /// Runs only the dependency check again (OSV, sources, changes) and replaces its section and findings,
     /// without a full scan.
-    func recheckDependencies() {
+    ///
+    /// `recordChanges` false (a settings change): compares nothing and keeps the inventory baseline where it is, so
+    /// the changes already shown stay. Re-checks run one at a time; one asked for meanwhile runs afterwards.
+    func recheckDependencies(recordChanges: Bool = true) {
         guard let projects = result?.projects.map(\.path), !isScanning else { return }
+        guard !checkingDependencies else {
+            queuedRecheck = (queuedRecheck ?? false) || recordChanges
+            return
+        }
         let tool = result?.dependencyScanner
         let registry = self.registry
+        let previous = result?.dependencyRecord
+        let inventory = recordChanges && DependencyInventory.enabled ? DependencyInventory() : nil
         checkingDependencies = true
-        dependencyRecheck += 1
-        let generation = dependencyRecheck
         Task {
-            let section = await Task.detached(priority: .utility) { DependencyInventory.check(projects: projects, tool: tool, registry: registry).1 }.value
-            guard generation == dependencyRecheck else { return } // a newer re-check is running
+            let (_, section, record) = await Task.detached(priority: .utility) {
+                DependencyInventory.check(projects: projects, tool: tool, inventory: inventory, registry: registry, previous: previous)
+            }.value
             checkingDependencies = false
+            defer {
+                if let again = queuedRecheck { queuedRecheck = nil; recheckDependencies(recordChanges: again) }
+            }
             guard var r = result, !isScanning else { return }
+            r.dependencyRecord = record
             let firstSeen = Dictionary(r.findings.map { ($0.id, $0.firstSeen) }, uniquingKeysWith: { a, _ in a })
             let old = Set(r.auditSections.first { $0.key == "deps" }?.findings.map(\.id) ?? [])
             r.auditSections = r.auditSections.filter { $0.key != "deps" } + [section]

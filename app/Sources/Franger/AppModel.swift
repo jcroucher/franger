@@ -91,13 +91,14 @@ final class AppModel {
     var registryChecks: Bool = UserDefaults.standard.bool(forKey: "frangerRegistryChecks") {
         didSet {
             UserDefaults.standard.set(registryChecks, forKey: "frangerRegistryChecks")
-            if registryChecks != oldValue { recheckDependencies() } // show the effect now, not at the next scan
+            // Show the effect now, not at the next scan; the inventory baseline stays where it is.
+            if registryChecks != oldValue { recheckDependencies(recordChanges: false) }
         }
     }
     /// A dependency re-check (lockfile change or a settings change) is running.
     var checkingDependencies = false
-    /// Increases with each re-check, so an older one that finishes late is dropped.
-    var dependencyRecheck = 0
+    /// A re-check asked for while one runs (true when it should record changes).
+    var queuedRecheck: Bool?
     /// The registry client when registry checks are on and this run may write Franger's data folder.
     var registry: PackageRegistry? { registryChecks && DependencyInventory.enabled ? PackageRegistry() : nil }
     /// Franger's own SSH agent (off until the user turns it on).

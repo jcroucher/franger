@@ -151,6 +151,12 @@ import Testing
         let third = inv.record(result([("left-pad", "1.3.1"), ("@scope/x", "1.0.0"), ("new-thing", "0.1.0")]),
                                sources: src(["registry.npmjs.org", "npm.evil.example"]), now: t1)
         #expect(third.changes[lockPath]?.isEmpty == true)
+        // A re-check with nothing new keeps showing the changes found before (until the lockfile changes again).
+        let kept = third.keepingChanges(from: second)
+        #expect(kept.changes[lockPath] == c)
+        let fourth = inv.record(result([("left-pad", "1.3.2"), ("@scope/x", "1.0.0"), ("new-thing", "0.1.0")]),
+                                sources: src(["registry.npmjs.org", "npm.evil.example"]), now: t1)
+        #expect(fourth.keepingChanges(from: second).changes[lockPath]?.updated == [.init(name: "left-pad", from: "1.3.1", to: "1.3.2")])
     }
 
     @Test func findingsForSourcesChangesAndLongHeldMalware() throws {

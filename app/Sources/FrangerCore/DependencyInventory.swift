@@ -21,12 +21,16 @@ public struct DependencyInventory: Sendable {
     /// `registry` (opt-in) asks the public registries about new and direct dependencies: see PackageRegistry.
     public static func check(projects: [String], tool: DependencyScan.Tool?, database: OSVDatabase = OSVDatabase(),
                              inventory: DependencyInventory? = DependencyInventory.enabled ? DependencyInventory() : nil,
-                             registry: PackageRegistry? = nil) -> (DependencyScan.Result, AuditSection) {
+                             registry: PackageRegistry? = nil, previous: Record? = nil)
+        -> (DependencyScan.Result, AuditSection, Record?) {
         let r = DependencyScan.scan(projects: projects, tool: tool, database: database)
         let sources = LockfileSources.check(r.lockfiles)
-        let record = inventory?.record(r, sources: sources)
+        // `previous`: the changes shown so far. With no inventory (a re-check that mustn't move the baseline) they're
+        // reused as they are; otherwise a lockfile with no new changes keeps the ones not yet replaced.
+        var record = inventory?.record(r, sources: sources)
+        if let previous { record = record.map { $0.keepingChanges(from: previous) } ?? previous }
         let packages = PackageChecks.run(r, sources: sources, record: record, registry: registry)
-        return (r, DependencyScan.section(from: r, toolAvailable: tool != nil, sources: sources, inventory: record, packages: packages))
+        return (r, DependencyScan.section(from: r, toolAvailable: tool != nil, sources: sources, inventory: record, packages: packages), record)
     }
 
     struct Stored: Codable {
@@ -57,6 +61,13 @@ public struct DependencyInventory: Sendable {
         var firstSeen: [String: [String: Double]] = [:]          // lockfile path → package key → time
         public func firstSeen(_ lockfile: String, _ package: DependencyScan.Package) -> Date? {
             firstSeen[lockfile]?[package.key].map { Date(timeIntervalSince1970: $0) }
+        }
+        /// This record, with `earlier`'s changes for lockfiles that have none now (or weren't checked this time).
+        public func keepingChanges(from earlier: Record) -> Record {
+            var out = self
+            for (path, c) in earlier.changes where !c.isEmpty && (out.changes[path]?.isEmpty ?? true) { out.changes[path] = c }
+            for (path, f) in earlier.firstSeen where out.firstSeen[path] == nil { out.firstSeen[path] = f }
+            return out
         }
     }
 

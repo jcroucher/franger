@@ -17,6 +17,8 @@ public struct ScanResult: Sendable {
     public var secretScanner: SecretScan.Tool?
     public var dependencyScanner: DependencyScan.Tool?
     public var codeScanner: CodePatternScan.Tool?
+    /// The dependency changes this scan found, so a later re-check can keep showing them.
+    public var dependencyRecord: DependencyInventory.Record?
 
     public init() {}
 }
@@ -101,7 +103,9 @@ public enum Scanner {
         // registry lookups use the network.
         report.step(steps[8], detail: registry == nil ? nil : "including registry checks", projects: r.projects)
         r.dependencyScanner = DependencyScan.locate()
-        r.auditSections.append(DependencyInventory.check(projects: paths, tool: r.dependencyScanner, registry: registry).1)
+        let deps = DependencyInventory.check(projects: paths, tool: r.dependencyScanner, registry: registry)
+        r.auditSections.append(deps.1)
+        r.dependencyRecord = deps.2
         report.step(steps[9])
         r.auditSections.append(RepoOpenCheck.section(projects: paths))
         report.step(steps[10])

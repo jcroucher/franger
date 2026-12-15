@@ -38,7 +38,7 @@ func runDepsCommand(_ args: [String]) -> Int32 {
     if useRegistry {
         print("Asking registry.npmjs.org and rubygems.org about new and direct dependencies (package names only)\n")
     }
-    let (r, section) = DependencyInventory.check(projects: projects, tool: tool, database: database,
+    let (r, section, _) = DependencyInventory.check(projects: projects, tool: tool, database: database,
                                                  registry: useRegistry ? PackageRegistry() : nil)
     print("Dependencies: \(section.summary)" + (tool.map { " (OSV-Scanner \($0.version))" } ?? ""))
     for e in section.entries {
