@@ -225,21 +225,25 @@ struct Lineage {
                           agent: agent ?? old?.agent ?? AgentRules.agent(executable: exe))
     }
 
-    /// The AI agent this process is, or that ran it, when no other script runtime is involved: one between them (a
-    /// package's install script the agent ran) or above the agent (a program named like an agent, started by a
-    /// package's script) makes it the runtime's doing, reported as such. Returns the agent and its pid.
+    /// The AI agent this process is, or that ran it. nil when a script runtime sits between them (a package's install
+    /// script the agent ran: the package's doing, reported as such). `runtimeAbove`: a runtime started the agent, as
+    /// it may have started a program merely named like one, so the access is reported as that runtime's too.
     /// Runtimes are judged by the program each process runs now, not the one it was forked from.
-    mutating func agent(of pid: Int, live: Bool) -> (name: String, pid: Int)? {
+    mutating func agent(of pid: Int, live: Bool) -> (name: String, pid: Int, runtimeAbove: Bool)? {
         var current: Int? = pid
         var seen: Set<Int> = []
-        var found: (name: String, pid: Int)?
+        var found: (name: String, pid: Int, runtimeAbove: Bool)?
         for _ in 0..<32 {
             guard let p = current, p > 1, !seen.contains(p) else { break }
             seen.insert(p)
             if nodes[p] == nil, live, let exe = Self.path(of: p) { record(pid: p, exe: exe, ppid: Self.parent(of: p)) }
             guard let node = nodes[p] else { break }
-            if found == nil, let a = node.agent { found = (a, p) }
-            else if p != pid, node.agent == nil, StealerRules.runtime(forExecutable: node.exe) != nil { return nil }
+            if found == nil, let a = node.agent { found = (a, p, false) }
+            else if p != pid, node.agent == nil, StealerRules.runtime(forExecutable: node.exe) != nil {
+                guard found != nil else { return nil }
+                found?.runtimeAbove = true
+                break
+            }
             current = node.ppid
         }
         return found

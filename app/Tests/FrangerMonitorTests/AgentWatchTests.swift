@@ -83,8 +83,8 @@ struct AgentWatchTests {
         #expect(!incidents.contains { $0.kind == .packageScript })
     }
 
-    @Test func agentNamedProgramUnderAPackageScriptIsThePackages() throws {
-        // An install script starts a program it named "claude": a package script, not an agent.
+    @Test func agentNamedProgramUnderAPackageScriptIsAlsoThePackages() throws {
+        // An install script starts a program it named "claude": reported as the package's, and as an agent's.
         let npm = Fixture.Proc(path: "/bin/zsh", signingID: "com.apple.zsh", pid: 200, ppid: 100)
         let fake = Fixture.Proc(path: "/private/tmp/x/claude", signingID: nil, platform: false, flags: 0x2, pid: 400, ppid: 200)
         let lines = [Fixture.exec("/opt/homebrew/bin/node", args: ["node", "/opt/homebrew/bin/npm", "install"], proc: npm, seq: 1, global: 1),
@@ -93,6 +93,17 @@ struct AgentWatchTests {
         let (_, engine) = try Fixture.run(lines)
         let incidents = engine.drain().incidents
         #expect(incidents.contains { $0.kind == .packageScript && $0.categories == [.sshKey] })
-        #expect(!incidents.contains { $0.kind == .agentRead })
+        #expect(incidents.contains { $0.kind == .agentRead && $0.categories == [.sshKey] })
+    }
+
+    @Test func agentStartedByAScriptRuntimeIsStillWatched() throws {
+        // python (200) starts Claude (300), which runs cat (400) on a project's .env: still reported.
+        let py = Fixture.Proc(path: "/bin/zsh", signingID: "com.apple.zsh", pid: 200, ppid: 100)
+        let claudeProc = Fixture.Proc(path: "/usr/bin/python3", signingID: "com.apple.python3", pid: 300, ppid: 200)
+        let lines = [Fixture.exec("/usr/bin/python3", args: ["python3", "wrap.py"], proc: py, seq: 1, global: 1),
+                     Fixture.exec("/opt/homebrew/bin/claude", args: ["claude"], proc: claudeProc, seq: 2, global: 2),
+                     Fixture.open("\(h)/Projects/app/.env", proc: cmd(400, ppid: 300), seq: 3, global: 3)]
+        let (_, engine) = try Fixture.run(lines)
+        #expect(engine.drain().incidents.contains { $0.kind == .agentRead && $0.categories == [.dotenv] })
     }
 }

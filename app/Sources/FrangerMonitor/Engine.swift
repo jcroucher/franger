@@ -144,6 +144,7 @@ public final class MonitorEngine {
         }
         if let agent = lineage.agent(of: e.process.pid, live: config.liveProcessLookup) {
             agentRead(access, agent: agent.name, agentPid: agent.pid)
+            if agent.runtimeAbove, let origin { fromRuntime(access, origin: origin) }
         } else if let origin {
             fromRuntime(access, origin: origin)
         } else if top.category == .startupItem, e.process.isUnattributed, !t.isExpected,
