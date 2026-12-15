@@ -1,4 +1,5 @@
 import Foundation
+import FrangerCore
 import FrangerMonitor
 import FrangerSecrets
 
@@ -101,7 +102,7 @@ struct MonitorOptions {
 func monitorRules(_ o: MonitorOptions) -> RuleSet {
     let protected = KeyStore.heldEntries().map { PathDisplay.canonical($0.projectPath) + "/" + $0.fileName }
     var rules = RuleSet.defaults(frangerData: PathDisplay.canonical(MonitorStore.defaultDirectory), protectedEnvFiles: protected,
-                                 watched: o.watch)
+                                 watched: o.watch, canaries: Canaries.load().map { PathDisplay.canonical($0.path) })
     if let sim = o.simHome { rules = rules.merged(with: .defaults(home: sim, frangerData: nil)) }
     return rules
 }

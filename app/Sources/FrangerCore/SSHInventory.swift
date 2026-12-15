@@ -168,7 +168,8 @@ public enum SSHInventory {
     }
 
     public static func scan(home: String = CredentialInventory.defaultHome, environment: [String: String] = defaultEnvironment,
-                            systemConfig: String? = defaultSystemConfig, agents query: AgentQuery = .safe) -> Report {
+                            systemConfig: String? = defaultSystemConfig, agents query: AgentQuery = .safe,
+                            decoys: @autoclosure () -> Set<String> = Canaries.intactPaths()) -> Report {
         var r = Report()
         let sshDir = home + "/.ssh"
         r.sshDirectory = facts(sshDir, home: home)
@@ -188,6 +189,9 @@ public enum SSHInventory {
         var paths: [String] = []
         if let names = try? FileManager.default.contentsOfDirectory(atPath: sshDir) {
             paths = names.sorted().filter { !skippedNames.contains($0) && !$0.hasPrefix(".") }.map { sshDir + "/" + $0 }
+            // Franger's own decoy key (still exactly as written) isn't one of your keys: never offer to fix or rotate it.
+            let decoys = decoys()
+            if !decoys.isEmpty { paths.removeAll { decoys.contains($0) } }
         }
         for e in cfg.entries where e.keyword == "identityfile" || e.keyword == "certificatefile" {
             guard let p = e.args.first.flatMap({ expand($0, home: home, environment: [:]) }) else { continue }

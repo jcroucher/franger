@@ -136,6 +136,10 @@ public final class MonitorEngine {
         accesses.append(access)
         pending.append(access)
         let origin = lineage.origin(of: e.process.pid, live: config.liveProcessLookup)
+        if top.category == .canary {
+            canaryTouched(access, origin: origin)
+            return
+        }
         if let origin {
             fromRuntime(access, origin: origin)
         } else if top.category == .startupItem, e.process.isUnattributed, !t.isExpected,
@@ -225,6 +229,35 @@ public final class MonitorEngine {
         incidents.append(i)
         pendingIncidents.append((i, "stealer-behaviour|" + key))
         stats.incidents += 1
+    }
+
+    /// A decoy credential was opened, changed, copied or removed. Nothing legitimate touches one, so this is the
+    /// strongest signal the monitor has; it fires during the learning period too. Only Franger, Apple's indexers
+    /// and known backup or security software are expected (an "owner" app doesn't exist for a decoy).
+    func canaryTouched(_ a: SensitiveAccess, origin: Origin?) {
+        switch a.trust {
+        case .franger, .platformIndexer, .securitySoftware: return
+        case .owner, .none: break
+        }
+        // Only an exclusion made for decoys silences this; a program excluded for "everything" still alerts here.
+        if a.time.timeIntervalSince(exclusionsLoadedAt) > 60 { try? reloadExclusions(now: a.time) }
+        guard !exclusions.contains(where: { $0.category == .canary && $0.covers(accessor: a.process.accessorKey, category: .canary, at: a.time) })
+        else { return }
+        let who = a.process.signingID ?? a.process.displayName
+        let path = PathDisplay.familiar(a.path)
+        let verb: String
+        switch a.kind {
+        case .unlink: verb = "deleted"
+        case .rename: verb = "moved"
+        case .clone, .copyfile: verb = "copied"
+        default: verb = a.write ? "changed" : "opened"
+        }
+        let via = origin.map { " It descends from \($0.runtime)" + ($0.package.map { " (package \($0))" } ?? "") + "." } ?? ""
+        raise(.canary, .high, "\(who) \(verb) a decoy credential",
+              "Franger planted \(path) as a decoy: it looks like a real credential, but nothing you use ever opens it. "
+                + "A program that does is very likely searching for credentials to steal.\(via) "
+                + "Find out what \(a.process.displayName) is and how it got here, and check the other credential files it touched.",
+              a, dedupeKey: "\(a.process.accessorKey)|\(a.path)", origin: origin)
     }
 
     /// Code started by a script runtime (an npm install script, say) touching credentials or startup items.

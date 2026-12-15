@@ -79,8 +79,9 @@ public struct RuleSet: Sendable {
     /// - frangerData: Franger's data folder (key store, history, monitor database).
     /// - protectedEnvFiles: env files whose keys Franger holds.
     /// - watched: extra folders to watch (tests and the live check use these).
+    /// - canaries: decoy credential files Franger planted (any access is an alert).
     public static func defaults(home: String = NSHomeDirectory(), frangerData: String?, protectedEnvFiles: [String] = [],
-                                watched: [String] = []) -> RuleSet {
+                                watched: [String] = [], canaries: [String] = []) -> RuleSet {
         let h = home
         let appSupport = h + "/Library/Application Support/"
         func rule(_ id: String, _ c: AssetCategory, _ priority: Int, under dir: String) -> AssetRule {
@@ -136,6 +137,10 @@ public struct RuleSet: Sendable {
         let protected = Set(protectedEnvFiles)
         if !protected.isEmpty {
             rules.append(AssetRule(id: "protected-env", category: .protectedEnv, priority: 90, scope: .under(Array(protected))) { protected.contains($0) })
+        }
+        let decoys = Set(canaries)
+        if !decoys.isEmpty {
+            rules.append(AssetRule(id: "canary", category: .canary, priority: 95, scope: .under(Array(decoys))) { decoys.contains($0) })
         }
         for w in watched {
             rules.append(rule("watch:" + PathDisplay.familiar(w, home: h), .watched, 10, under: w.hasSuffix("/") ? String(w.dropLast()) : w))

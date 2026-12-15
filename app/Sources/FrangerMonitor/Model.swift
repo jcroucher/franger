@@ -105,9 +105,11 @@ public enum AssetCategory: String, Sendable, Codable, CaseIterable {
     case passwordManager = "password-manager"
     case startupItem = "startup-item"
     case watched
+    case canary                                  // a decoy credential Franger planted: nothing legitimate opens it
 
     public var label: String {
         switch self {
+        case .canary: "Decoy credential"
         case .frangerData: "Franger key store"
         case .protectedEnv: "Protected env file"
         case .envKeys: ".env.keys file"
@@ -198,6 +200,7 @@ public struct Incident: Sendable, Hashable, Identifiable {
         case stealerBehaviour = "stealer-behaviour" // a launch that matches what infostealers do (PLAN §5.5)
         case packageScript = "package-script"   // code started by a script runtime opened a credential store
         case newPersistence = "new-persistence" // code started by a script runtime added a startup item
+        case canary                             // something other than Franger, an indexer or backup software touched a decoy
     }
     public enum Severity: Int, Sendable, Codable, Comparable {
         case low = 1, medium, high

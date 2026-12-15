@@ -421,13 +421,15 @@ public enum CredentialInventory {
         return (String(decoding: cipher, as: UTF8.self) == "none" ? .none : .passphrase, type)
     }
 
-    static func sshKeys(home: String) -> [CredentialItem] {
+    static func sshKeys(home: String, decoys: @autoclosure () -> Set<String> = Canaries.intactPaths()) -> [CredentialItem] {
         let dir = home + "/.ssh"
         guard let names = try? FileManager.default.contentsOfDirectory(atPath: dir) else { return [] }
         let fix = "Add a passphrase with `ssh-keygen -p -f <key>` and store it in the Keychain with `ssh-add --apple-use-keychain <key>`. Better: a key that can't be copied at all, in the Secure Enclave (Secretive) or on a security key (`ssh-keygen -t ed25519-sk`). If the key may have been exposed, replace it everywhere it's authorised."
         var items: [CredentialItem] = []
+        let decoys = decoys()
         for name in names.sorted() where !name.hasSuffix(".pub") && !["known_hosts", "known_hosts.old", "config", "authorized_keys"].contains(name) {
             let path = dir + "/" + name
+            if decoys.contains(path) { continue } // Franger's own decoy, listed under "Decoy credentials"
             guard let info = lstatInfo(path), info.isRegular, !info.isSymlink, info.size > 0, info.size < 64 << 10,
                   let data = FileManager.default.contents(atPath: path) else { continue }
             let text = String(decoding: data, as: UTF8.self)

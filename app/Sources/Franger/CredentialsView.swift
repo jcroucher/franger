@@ -43,6 +43,7 @@ struct CredentialsView: View {
                     }
                     if let ssh = model.result?.ssh { SSHSection(report: ssh).id("ssh") }
                 }
+                DecoyCard()
                 Label("Franger reads these files to count what's in them and never stores or shows a value. It checks well-known locations only, doesn't test whether a credential still works, and can't see copies made before. A protected file can still be read by any program running as you: moving secrets to the Keychain, a helper or a hardware key is what stops a stealer.",
                       systemImage: "info.circle")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
