@@ -13,9 +13,10 @@ if args.first == "deps" { exit(runDepsCommand(Array(args.dropFirst()))) }
 if args.first == "install" { exit(runInstallCommand(Array(args.dropFirst()))) }
 if args.first == "check-repo" { exit(runRepoCheckCommand(Array(args.dropFirst()))) }
 if args.first == "scan-history" { exit(runHistoryScanCommand(Array(args.dropFirst()))) }
+if args.first == "check-actions" { exit(runActionsCommand(Array(args.dropFirst()))) }
 if args.first == "canary" { exit(runCanaryCommand(Array(args.dropFirst()))) }
 guard args.first == "scan" else {
-    print("usage:\n  frangerctl scan [--record] [PROJECT_ROOT ...]\n  frangerctl credentials [--home DIR]\n" + sshUsage + "\n" + agentUsage + "\n" + depsUsage + "\n" + repoCheckUsage + "\n" + historyScanUsage + "\n" + canaryUsage + "\n" + installUsage + "\n" + secretsUsage + "\n" + monitorUsage)
+    print("usage:\n  frangerctl scan [--record] [PROJECT_ROOT ...]\n  frangerctl credentials [--home DIR]\n" + sshUsage + "\n" + agentUsage + "\n" + depsUsage + "\n" + repoCheckUsage + "\n" + actionsUsage + "\n" + historyScanUsage + "\n" + canaryUsage + "\n" + installUsage + "\n" + secretsUsage + "\n" + monitorUsage)
     exit(2)
 }
 args.removeFirst()
