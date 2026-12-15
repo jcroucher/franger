@@ -26,7 +26,8 @@ public struct CodeScan: Sendable, Hashable {
 /// - pinned Franger config (`-c`), so a `.gitleaks.toml` in the project is never used;
 /// - `--ignore-gitleaks-allow`, `--redact`, size and decode limits, no symlink following;
 /// - clean environment, private empty cwd/HOME/TMPDIR, Franger's own deadline;
-/// - working tree only: git history needs `git`, which must not run in a hostile repo outside a sandbox;
+/// - working tree only: git history needs `git`, which must not run in a hostile repo outside a sandbox (the opt-in
+///   history scan, `SecretHistoryScan`, runs it sandboxed);
 /// - output is parsed strictly and discarded completely if any value is not redacted.
 ///
 /// Known gap: the upstream build always applies a `.gitleaksignore` in the project root. Franger flags
@@ -92,11 +93,16 @@ public enum SecretScan {
     static func scanOne(_ project: String, tool: Tool, ws: Workspace) -> CodeScan {
         // Gitleaks scans nothing (and reports clean) if the root is a symlink, so pass the real path.
         guard let root = realpath(project) else { return CodeScan(state: .incomplete("The project folder could not be resolved")) }
+        return run(target: root, root: root, tool: tool, ws: ws)
+    }
+
+    /// Scans `target` (the project folder, or one file in it) and reports paths relative to `root`.
+    static func run(target: String, root: String, tool: Tool, ws: Workspace) -> CodeScan {
         let suppression = FileManager.default.fileExists(atPath: root + "/.gitleaksignore")
         let args = ["dir", "--config", ws.config, "--gitleaks-ignore-path", ws.ignoreDir, "--ignore-gitleaks-allow",
                     "--redact", "--no-banner", "--no-color", "--log-level", "error",
                     "--report-format", "json", "--report-path", "-", "--exit-code", "2",
-                    "--max-target-megabytes", "10", "--max-decode-depth", "3", "--max-archive-depth", "0", root]
+                    "--max-target-megabytes", "10", "--max-decode-depth", "3", "--max-archive-depth", "0", target]
         let env = ["PATH": "/usr/bin:/bin", "HOME": ws.home, "TMPDIR": ws.tmp, "LANG": "C", "LC_ALL": "C"]
         let r = Subprocess.run(tool.path, args, timeout: perProjectTimeout, maxOutput: maxOutput,
                                environment: env, currentDirectory: ws.cwd)
@@ -263,7 +269,7 @@ public enum SecretScan {
                         : "Malware and malicious dependencies search project folders for keys. Files outside .env are also easy to commit by accident.",
                     recommendation: committed ? "Move the value to an env file or secret store, rotate it, and remove it from the repository's history."
                         : "Move the value to an env file (encrypted in Franger M2) or a secret store, and make sure this file is not committed.",
-                    limitations: "Pattern match by Gitleaks; some matches are test or example values. Values are never shown or checked. Only current files are scanned; git history is not scanned yet.",
+                    limitations: "Pattern match by Gitleaks; some matches are test or example values. Values are never shown or checked. Only current files are scanned here; `frangerctl scan-history` checks git history.",
                     path: p.path + "/" + rel))
             }
             if scan.hasSuppressionFile {

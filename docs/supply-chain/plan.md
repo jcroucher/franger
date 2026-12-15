@@ -9,6 +9,8 @@ Status: **A1 and A2 built (Dec 2026)**:
 
 **B1 built (Dec 2026):** the repo-open check (`RepoOpenCheck.swift`, `frangerctl check-repo`, the Projects page button, and the "Before you open" scan area). See PLAN §5.7.
 
+**B2, first part, built (Dec 2026):** secrets in git history (`SecretHistoryScan.swift`, `frangerctl scan-history`), with git sandboxed. See PLAN §5.7.
+
 **D1 built (Dec 2026):** decoy credentials (`Canaries.swift`, `frangerctl canary`, the Credentials page card, the monitor's `canary` rule and alert). Decoys are separate files rather than a fake profile inside the real `~/.aws/credentials`: with no external service, only a file nothing else opens gives a distinct local signal. See PLAN §5.7.
 
 The rest is planned.
