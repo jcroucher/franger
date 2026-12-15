@@ -15,7 +15,7 @@ import Testing
 
     @Test func packagesAndPins() {
         #expect(AgentConfigAudit.package(command: "npx", args: ["-y", "@modelcontextprotocol/server-github"]) == "@modelcontextprotocol/server-github")
-        #expect(AgentConfigAudit.package(command: "uvx", args: ["--from", "x", "mcp-server-git"]) == "mcp-server-git")
+        #expect(AgentConfigAudit.package(command: "uvx", args: ["--from", "x", "mcp-server-git"]) == "x")
         #expect(AgentConfigAudit.package(command: "node", args: ["server.js"]) == nil)
         #expect(AgentConfigAudit.isPinned("@scope/pkg@1.2.3") && AgentConfigAudit.isPinned("pkg@0.4.0") && AgentConfigAudit.isPinned("pkg==1.0"))
         #expect(!AgentConfigAudit.isPinned("@scope/pkg") && !AgentConfigAudit.isPinned("pkg@latest") && !AgentConfigAudit.isPinned("pkg@^1.2.0"))
@@ -53,6 +53,72 @@ import Testing
         let all = (s.findings.map { $0.asset + $0.evidence + $0.recommendation } + s.entries.map { $0.title + $0.detail + ($0.state ?? "") }
                    + [s.summary]).joined()
         for secret in ["fakeTokenValue", "fakeBearerValue", "fakeDocsKey", "secretpathpart"] { #expect(!all.contains(secret)) }
+    }
+
+    @Test func strictPinsAndHiddenArguments() throws {
+        for p in ["pkg@1.2", "pkg@1.2.3 || 2", "pkg@>=1.2.3", "pkg==1.*", "pkg==1.0,<2", "pkg@1.2.3x", "pkg"] { #expect(!AgentConfigAudit.isPinned(p), "\(p)") }
+        for p in ["pkg@1.2.3", "@s/p@1.2.3-beta.1", "p==1.2.3", "p[cli]==2.0"] { #expect(AgentConfigAudit.isPinned(p), "\(p)") }
+        let h = try home()
+        try write("""
+        {"mcpServers": {
+          "oneString": {"command": "npx -y pkg-in-string@1.0.0 --token fakeOneStringValue123"},
+          "unknownOpt": {"command": "npx", "args": ["--fake-option", "fakeOptionValue123", "real-pkg"]}
+        }}
+        """, h + "/.cursor/mcp.json")
+        let s = AgentConfigAudit.run(home: h)
+        let one = s.entries.first { $0.id.hasSuffix(".oneString") }
+        #expect(one?.detail.contains("npx pkg-in-string@1.0.0") == true && one?.flags.isEmpty == true)
+        let unknown = s.entries.first { $0.id.hasSuffix(".unknownOpt") }
+        #expect(unknown?.detail.contains("[package not shown]") == true && unknown?.flags.contains("fetches the latest version each start") == true)
+        let all = (s.findings.map { $0.asset + $0.evidence } + s.entries.map { $0.detail + ($0.state ?? "") }).joined()
+        #expect(!all.contains("fakeOneString") && !all.contains("fakeOptionValue"))
+    }
+
+    @Test func readsTOMLAndJSONCCarefully() throws {
+        let h = try home()
+        try write("""
+        approval_policy = "never" # trailing comment
+        sandbox_mode = 'danger-full-access'
+        [mcp_servers."docs.v2"]  # header comment
+        command = "uvx"
+        args = [
+          "--from", # the package
+          "docs-mcp==1.4.0",
+          "docs-mcp",
+        ]
+        env = { DOCS_API_KEY = "fakeTomlKeyValue12345", HOME_DIR = "x" }
+        [mcp_servers.remote]
+        url = "https://mcp.example.com/fakepathtoken/x"
+        [mcp_servers.remote.http_headers]
+        Authorization = "Bearer fakeHeaderValue12345"
+        """, h + "/.codex/config.toml")
+        try FileManager.default.createDirectory(atPath: h + "/Library/Application Support/Code/User", withIntermediateDirectories: true)
+        try write("""
+        {
+          // VS Code allows comments
+          "servers": { "gh": { "command": "npx", "args": ["-y", "@x/gh-mcp@2.0.0",], }, /* block */ },
+        }
+        """, h + "/Library/Application Support/Code/User/mcp.json")
+        let s = AgentConfigAudit.run(home: h)
+        #expect(s.findings.contains { $0.rule == "agents.no-prompts" && $0.severity == .high })
+        let docs = s.entries.first { $0.id == "agents.Codex CLI.global.docs.v2" }
+        #expect(docs?.detail.contains("uvx docs-mcp==1.4.0") == true && docs?.flags == ["1 key in plain text"])
+        #expect(s.entries.first { $0.id == "agents.Codex CLI.global.remote" }?.flags == ["1 key in plain text"])
+        #expect(s.entries.contains { $0.id == "agents.VS Code.global.gh" && $0.flags.isEmpty })
+        #expect(s.uncheckedRules.isEmpty)
+        let all = (s.findings.map { $0.asset + $0.evidence } + s.entries.map { $0.detail + ($0.state ?? "") }).joined()
+        for secret in ["fakeTomlKey", "fakepathtoken", "fakeHeaderValue"] { #expect(!all.contains(secret)) }
+    }
+
+    @Test func unreadableSettingsAreGapsNotClean() throws {
+        let h = try home()
+        try write("{ not json", h + "/.claude/settings.json")
+        try write("approval_policy = [unterminated\n", h + "/.codex/config.toml")
+        let s = AgentConfigAudit.run(home: h)
+        #expect(s.summary != "No AI agent settings found.")
+        #expect(s.entries.filter { $0.tag == "Couldn't check" }.count == 2)
+        #expect(s.uncheckedRules.contains("agents.no-prompts"))
+        #expect(s.uncheckedEntryPrefixes.contains("agents.permission.Codex CLI."))
     }
 
     @Test func nothingInstalled() throws {
