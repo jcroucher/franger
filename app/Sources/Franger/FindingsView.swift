@@ -49,7 +49,7 @@ struct FindingDetail: View {
                     Button("Show in Finder") { model.reveal(path) }
                 }
                 Spacer()
-                if let path = finding.path {
+                if let path = finding.path, ScanSettings.canIgnoreFile(of: finding) {
                     IgnoreMenu(path: path) { model.selectedFinding = nil; dismiss() }
                 }
                 if finding.rule == "credentials.shell-history", let path = finding.path, HistoryScrub.isHistoryFile(path) {

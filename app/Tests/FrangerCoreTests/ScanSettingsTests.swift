@@ -64,6 +64,32 @@ struct ScanSettingsTests {
         #expect(!r.projects[0].envFiles[0].ignored && r.projects[0].codeScan?.state == .found && r.projects[0].codeScan?.secrets.count == 1)
     }
 
+    @Test func fileIgnoresAreNarrowAndLiteral() {
+        let s = ScanSettings(ignoredFileNames: [ScanSettings.literalPattern("x[1]*.env")], ignoredFiles: ["\(root)/app/package-lock.json"])
+        #expect(s.ignores(path: "\(root)/a/x[1]*.env") && !s.ignores(path: "\(root)/a/x1abc.env"))
+        let slash = ScanSettings(ignoredFileNames: [ScanSettings.literalPattern("a\\*b")])
+        #expect(slash.ignores(path: "\(root)/a\\*b") && !slash.ignores(path: "\(root)/a\\xb"))
+        // A file ignore never hides a malicious package, a decoy or a startup item about that file.
+        let lock = "\(root)/app/package-lock.json"
+        var r = ScanResult()
+        r.findings = [finding("deps.malicious", "app/evil", path: lock, category: .dependencies),
+                      finding("canaries.touched", "decoy", path: lock), finding("secrets.code-secret", "app/package-lock.json", path: lock)]
+        s.apply(to: &r)
+        #expect(r.findings.map(\.rule).sorted() == ["canaries.touched", "deps.malicious"])
+        #expect(!ScanSettings.canIgnoreFile(of: finding("credentials.ssh-no-passphrase", "k", path: "/k")))
+    }
+
+    @Test func truncatedSecretListIsNotClean() {
+        var r = ScanResult()
+        var p = Project(path: "\(root)/app", name: "app", frameworks: [], isGitRepo: false, envFiles: [])
+        p.codeScan = CodeScan(state: .found, secrets: [CodeSecret(relativePath: ".env.test", rule: "g", line: 1, keyName: nil, decoded: false)], truncated: true)
+        r.projects = [p]
+        ScanSettings(ignoredFileNames: [".env.test"]).apply(to: &r)
+        #expect(r.projects[0].codeScan?.state == .incomplete(ScanSettings.truncatedNote))
+        ScanSettings().apply(to: &r)
+        #expect(r.projects[0].codeScan?.state == .found)
+    }
+
     @Test func savesAndLoads() throws {
         let dir = temp("store")
         #expect(ScanSettings.load(directory: dir) == ScanSettings())   // none yet: defaults

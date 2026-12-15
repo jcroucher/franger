@@ -98,8 +98,9 @@ struct IgnoreMenu: View {
     var body: some View {
         Menu("Ignore") {
             Button("Ignore This File") { model.settings.addFile(path); done() }
-            if ScanSettings.problem(withPattern: name) == nil {
-                Button("Ignore Every \u{201C}\(name)\u{201D} File") { model.settings.addPattern(name); done() }
+            if ScanSettings.problem(withPattern: ScanSettings.literalPattern(name)) == nil {
+                // The file's own name, matched as written: a name holding * or [ mustn't widen into a wildcard.
+                Button("Ignore Every \u{201C}\(name)\u{201D} File") { model.settings.addPattern(ScanSettings.literalPattern(name)); done() }
             }
             Divider()
             Button("Manage Ignored Files…") { model.section = .settings; done() }

@@ -178,14 +178,44 @@ public struct ScanSettings: Codable, Sendable, Equatable {
                                         let every = scan.secrets + scan.ignoredSecrets
                                         s.secrets = every.filter { !ignores(path: p.path + "/" + $0.relativePath) }
                                         s.ignoredSecrets = every.filter { ignores(path: p.path + "/" + $0.relativePath) }
-                                        if s.state == .found, s.secrets.isEmpty { s.state = .clean }
-                                        if s.state == .clean, !s.secrets.isEmpty { s.state = .found }
+                                        if s.truncated {
+                                            // The kept matches are all in ignored files, but the list was cut short:
+                                            // others may be in files that aren't ignored, so this isn't clean.
+                                            s.state = s.secrets.isEmpty ? .incomplete(Self.truncatedNote) : .found
+                                        } else {
+                                            if s.state == .found, s.secrets.isEmpty { s.state = .clean }
+                                            if s.state == .clean, !s.secrets.isEmpty { s.state = .found }
+                                        }
                                         return s
                                     })
         }
     }
 
+    static let truncatedNote = "More secret-like values than Franger lists; the ones listed are all in ignored files, so others may not be"
+
+    /// Rules a file ignore can hide: secrets and credential findings about the file's own contents. Never malicious
+    /// packages, decoys, startup items or SSH changes, where "this file is fine" isn't the question.
+    static let ignorablePrefixes = ["secrets.", "credentials.", "code."]
+    static let neverIgnored = ["credentials.ssh"]
+
+    public static func canIgnoreFile(of f: Finding) -> Bool {
+        f.path != nil && ignorablePrefixes.contains { f.rule.hasPrefix($0) } && !neverIgnored.contains { f.rule.hasPrefix($0) }
+    }
+
+    /// A pattern matching exactly this file name: wildcard characters in the name are matched literally.
+    public static func literalPattern(_ name: String) -> String {
+        var out = ""
+        for c in name {
+            switch c {
+            case "*", "?", "[": out += "[" + String(c) + "]"
+            case "\\": out += "\\\\"
+            default: out.append(c)
+            }
+        }
+        return out
+    }
+
     func hides(_ f: Finding) -> Bool {
-        turnedOff(rule: f.rule) || f.path.map(ignores(path:)) == true
+        turnedOff(rule: f.rule) || (Self.canIgnoreFile(of: f) && f.path.map(ignores(path:)) == true)
     }
 }

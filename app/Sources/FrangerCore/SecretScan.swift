@@ -19,6 +19,8 @@ public struct CodeScan: Sendable, Hashable {
     public var secrets: [CodeSecret] = []
     /// Matches in files the user's settings ignore.
     public var ignoredSecrets: [CodeSecret] = []
+    /// More matches than Franger keeps: files with matches past the cap aren't listed.
+    public var truncated = false
     public var hasSuppressionFile = false
 }
 
@@ -132,7 +134,8 @@ public enum SecretScan {
             if r.status == 2 && secrets.isEmpty { return CodeScan(state: .incomplete("The scanner's exit status did not match its report")) }
             let kept = secrets.filter { !coveredByEnvScan($0.relativePath) }
             let sorted = kept.sorted { ($0.relativePath, $0.line, $0.rule) < ($1.relativePath, $1.line, $1.rule) }
-            return CodeScan(state: sorted.isEmpty ? .clean : .found, secrets: Array(sorted.prefix(maxSecretsPerProject)))
+            return CodeScan(state: sorted.isEmpty ? .clean : .found, secrets: Array(sorted.prefix(maxSecretsPerProject)),
+                            truncated: sorted.count > maxSecretsPerProject)
         }
     }
 
