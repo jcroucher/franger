@@ -33,5 +33,9 @@ import Testing
         #expect(r.appeared.map(\.title).sorted() == ["Firewall", "com.example.agent"])
         #expect(r.fixFirst.map(\.rule) == ["crit", "sure-high", "old-high"])         // severity, then certainty, then oldest
         #expect(r.text.contains("Fix first\n  1. [Critical] crit"))
+        // Control characters from scanned names never reach the terminal.
+        let hostile = ExposureReport.make(scans: [HistoryScan(id: 9, startedAt: now, isBaseline: false, openFindings: 0,
+                                                              events: [event(.added, "launch-item", "evil\u{1b}[2J\u{202e}name")])], findings: [], now: now)
+        #expect(!hostile.text.contains("\u{1b}") && !hostile.text.contains("\u{202e}"))
     }
 }

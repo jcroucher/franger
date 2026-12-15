@@ -41,18 +41,20 @@ public struct ExposureReport: Sendable, Equatable {
         }.prefix(count))
     }
 
-    /// Plain text, for frangerctl and for copying.
+    /// Plain text, for frangerctl and for copying. Stored names come from scanned files and settings: each is cleaned
+    /// of control and direction characters before it's printed.
     public var text: String {
+        func clean(_ s: String) -> String { DependencyScan.display(s, limit: 200) }
         var out = "Franger: the week since \(since.formatted(date: .abbreviated, time: .omitted))\n"
         out += "\(scans) scan\(scans == 1 ? "" : "s") · \(newFindings.count) new finding\(newFindings.count == 1 ? "" : "s") · \(resolved) resolved · \(openFindings) open\n"
         if !newFindings.isEmpty {
-            out += "\nNew\n" + newFindings.prefix(10).map { "  [\($0.severity.label)] \($0.title) — \($0.detail)" }.joined(separator: "\n") + "\n"
+            out += "\nNew\n" + newFindings.prefix(10).map { "  [\($0.severity.label)] \(clean($0.title)) — \(clean($0.detail))" }.joined(separator: "\n") + "\n"
         }
         if !appeared.isEmpty {
-            out += "\nAppeared or changed\n" + appeared.prefix(10).map { "  \($0.title) — \($0.detail)" }.joined(separator: "\n") + "\n"
+            out += "\nAppeared or changed\n" + appeared.prefix(10).map { "  \(clean($0.title)) — \(clean($0.detail))" }.joined(separator: "\n") + "\n"
         }
         out += "\nFix first\n" + (fixFirst.isEmpty ? "  Nothing medium or above is open."
-            : fixFirst.enumerated().map { "  \($0.offset + 1). [\($0.element.severity.label)] \($0.element.title) — \($0.element.asset)" }.joined(separator: "\n")) + "\n"
+            : fixFirst.enumerated().map { "  \($0.offset + 1). [\($0.element.severity.label)] \(clean($0.element.title)) — \(clean($0.element.asset))" }.joined(separator: "\n")) + "\n"
         return out
     }
 }
