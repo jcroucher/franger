@@ -286,9 +286,20 @@ Full plan: `docs/supply-chain/plan.md`. The rule for all of it: the core stays d
     - The project can't steer it: `nosemgrep` comments and `.semgrepignore` are ignored, git isn't used, and links aren't followed.
     - Vendored, build and test folders are skipped.
     - The report is discarded if it names an unknown rule or a path outside the project.
+  - **Package signals (offline):** `PackageSignals`, part of every dependency check.
+    - New dependencies that run install scripts (`hasInstallScript` in package-lock v2/v3, `requiresBuild` in pnpm v6–v8 lockfiles; Yarn and Bundler don't record it).
+    - Direct dependencies (package.json, the Gemfile.lock DEPENDENCIES section) whose names are one edit, or only punctuation, away from a built-in list of about 270 npm and 170 RubyGems names (`crossenv`, `expres`, `rials`). Names on the list are exempt, so `preact` isn't a lookalike of `react`.
+  - **Registry checks (opt-in, A4–A5):** `PackageRegistry`, `frangerctl deps --registry`, and a checkbox under the vulnerability data bar (off by default). It asks registry.npmjs.org and rubygems.org about packages added or updated since the last check, lookalikes and direct dependencies: package names only, at most 300 a check, answers cached for three days. Lockfiles that also use a private registry are skipped. Names must pass each registry's naming rules before they go into a URL, and responses are size-capped JSON. It reports:
+    - a package npm took down (security placeholder or unpublished; critical);
+    - a locked version that isn't on the registry (high);
+    - a release without provenance when the previous release in the same major line had it (high: the stolen-token sign);
+    - a release by an account that hadn't published or maintained any earlier release, only when the package had been dormant for a year or the release runs an install script (medium);
+    - versions released in the last week (medium under 48 hours, else low) and packages created in the last 30 days (medium);
+    - a lookalike name becomes high when the registry says the package is new.
+    A live check against the real registries found `crossenv` (the 2017 typosquat) taken down. A first version of the publisher check flagged express 4.21.2, a new maintainer's first release, which is why it now needs a dormant package or an install script.
 - **Next:**
-  - zizmor later if the built-in Actions rules prove too narrow; the rest of the plan (package heuristics, publish age, provenance).
-  - Package heuristics, publish-age and provenance checks.
+  - zizmor later if the built-in Actions rules prove too narrow.
+  - Registry checks for PyPI, crates.io and Go; RubyGems attestations.
   - An optional, separate AI helper ("Assist") that can't change a verdict.
   - Credential-holder features: a short-lived credentials coach, shell-history secrets, a git config audit, network and admin settings.
 

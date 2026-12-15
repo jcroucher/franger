@@ -162,7 +162,7 @@ The verdict is one screen: "This repo will run code when you open it in VS Code:
 2. **B1**, the "hold up" check when opening a repo. Effort: medium. It has unique value, and it needs only Franger's own rules, no new tools.
 3. **D1**, canary credentials. Effort: small. It reuses the monitor, and the signal is very strong.
 4. **B2 sidecars:** zizmor and git-history Gitleaks first, then Opengrep with a curated rule set.
-5. **A3–A5**, the heuristics and provenance checks.
+5. **A3–A5**, the heuristics and provenance checks. *(Built Dec 2026: `PackageSignals`, `PackageRegistry`; see PLAN §5.7.)*
 6. **C, Assist:** last, as an opt-in component. Agent watch can come earlier, because it reuses the monitor.
 
 ## Files to extend (when built)

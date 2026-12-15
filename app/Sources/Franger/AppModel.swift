@@ -85,6 +85,12 @@ final class AppModel {
     var dailyVulnerabilityData: Bool = UserDefaults.standard.bool(forKey: DependencyLiveRefresh.dailyKey) {
         didSet { UserDefaults.standard.set(dailyVulnerabilityData, forKey: DependencyLiveRefresh.dailyKey) }
     }
+    /// Off by default: asks npm and RubyGems about new and direct dependencies (names only), see PackageRegistry.
+    var registryChecks: Bool = UserDefaults.standard.bool(forKey: "frangerRegistryChecks") {
+        didSet { UserDefaults.standard.set(registryChecks, forKey: "frangerRegistryChecks") }
+    }
+    /// The registry client when registry checks are on and this run may write Franger's data folder.
+    var registry: PackageRegistry? { registryChecks && DependencyInventory.enabled ? PackageRegistry() : nil }
     /// Franger's own SSH agent (off until the user turns it on).
     let agentHost = AgentHost()
 
@@ -100,9 +106,10 @@ final class AppModel {
         guard !isScanning else { return }
         isScanning = true
         let roots = self.roots
+        let registry = self.registry
         Task {
             let (r, h) = await Task.detached(priority: .userInitiated) { () -> (ScanResult, HistoryState) in
-                var r = Scanner.run(roots: roots)
+                var r = Scanner.run(roots: roots, registry: registry)
                 let h = HistoryState.record(&r)
                 return (r, h)
             }.value

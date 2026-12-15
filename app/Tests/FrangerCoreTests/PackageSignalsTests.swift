@@ -1,0 +1,168 @@
+import Foundation
+import Testing
+@testable import FrangerCore
+
+/// Package heuristics (A3) and registry answers (A4–A5). The registry is always a fake here: no test touches the network.
+@Suite struct PackageSignalsTests {
+    func tempDir() throws -> String {
+        let d = FileManager.default.temporaryDirectory.appendingPathComponent("frps-\(UUID().uuidString.prefix(8))").path
+        try FileManager.default.createDirectory(atPath: d, withIntermediateDirectories: true)
+        return d
+    }
+    func write(_ text: String, _ path: String) throws {
+        try FileManager.default.createDirectory(atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+        try text.write(toFile: path, atomically: true, encoding: .utf8)
+    }
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+    func iso(_ daysAgo: Double) -> String {
+        let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f.string(from: now.addingTimeInterval(-daysAgo * 86400))
+    }
+
+    @Test func lookalikes() {
+        #expect(PackageSignals.lookalike("expres", ecosystem: "npm") == "express")
+        #expect(PackageSignals.lookalike("crossenv", ecosystem: "npm") == "cross-env")
+        #expect(PackageSignals.lookalike("loadsh", ecosystem: "npm") == "lodash")
+        #expect(PackageSignals.lookalike("axioss", ecosystem: "npm") == "axios")
+        #expect(PackageSignals.lookalike("rials", ecosystem: "RubyGems") == "rails")
+        #expect(PackageSignals.lookalike("nokogirl", ecosystem: "RubyGems") == "nokogiri")
+        // Known packages, scoped names, short names and unrelated names aren't lookalikes.
+        for n in ["react", "preact", "express", "lodash", "colors", "my-app-utils", "pq", "@acme/expres"] {
+            #expect(PackageSignals.lookalike(n, ecosystem: "npm") == nil, "\(n)")
+        }
+        #expect(PackageSignals.lookalike("expres", ecosystem: "PyPI") == nil)
+        #expect(PackageSignals.popularNPM.allSatisfy { $0 == $0.lowercased() && !$0.hasPrefix("@") })
+    }
+
+    @Test func installScriptsFromLockfiles() throws {
+        let npm = #"{"lockfileVersion":3,"packages":{"":{"name":"app"},"node_modules/esbuild":{"version":"0.20.0","hasInstallScript":true},"node_modules/a/node_modules/@x/evil":{"version":"1.0.0","hasInstallScript":true},"node_modules/lodash":{"version":"4.17.21"}}}"#
+        #expect(PackageSignals.npmInstallScripts(Array(npm.utf8)) == ["esbuild", "@x/evil"])
+        #expect(PackageSignals.npmInstallScripts(Array(#"{"lockfileVersion":1,"dependencies":{}}"#.utf8)) == nil)
+        let pnpm6 = "lockfileVersion: '6.0'\n\npackages:\n\n  /esbuild@0.20.0:\n    resolution: {integrity: sha512-x}\n    requiresBuild: true\n\n  /lodash@4.17.21:\n    resolution: {integrity: sha512-y}\n"
+        #expect(PackageSignals.pnpmBuilds(pnpm6) == ["esbuild"])
+        #expect(PackageSignals.pnpmBuilds("lockfileVersion: '9.0'\n\npackages:\n\n  esbuild@0.20.0:\n    resolution: {integrity: sha512-x}\n") == nil)
+    }
+
+    @Test func directDependencies() throws {
+        let d = try tempDir(); defer { try? FileManager.default.removeItem(atPath: d) }
+        try write(#"{"dependencies":{"expres":"^4.0.0"},"devDependencies":{"jest":"29"}}"#, d + "/web/package.json")
+        try write("{}", d + "/web/package-lock.json")
+        #expect(PackageSignals.directDependencies(lockfile: d + "/web/package-lock.json") == ["expres", "jest"])
+        try write("GEM\n  remote: https://rubygems.org/\n  specs:\n    rack (3.0.0)\n\nPLATFORMS\n  ruby\n\nDEPENDENCIES\n  rails (~> 7.1)\n  rials!\n  pg\n\nBUNDLED WITH\n   2.5.0\n",
+                  d + "/api/Gemfile.lock")
+        #expect(PackageSignals.directDependencies(lockfile: d + "/api/Gemfile.lock") == ["rails", "rials", "pg"])
+        #expect(PackageSignals.lockedPackages(lockfile: d + "/api/Gemfile.lock") == [.init(name: "rack", version: "3.0.0")])
+        try write(#"{"lockfileVersion":3,"packages":{"":{},"node_modules/a":{"version":"1.0.0"},"node_modules/a/node_modules/@s/b":{"version":"2.0.0"},"node_modules/l":{"link":true}}}"#, d + "/web/package-lock.json")
+        #expect(PackageSignals.lockedPackages(lockfile: d + "/web/package-lock.json") == [.init(name: "@s/b", version: "2.0.0"), .init(name: "a", version: "1.0.0")])
+    }
+
+    func packument(latest: String = "1.0.1", newAttested: Bool = false, newUser: String = "mallory") -> Data {
+        let doc: [String: Any] = [
+            "dist-tags": ["latest": latest],
+            "time": ["created": iso(900), "1.0.0": iso(500), "1.0.1-beta.1": iso(50), "1.0.1": iso(1)],
+            "versions": [
+                "1.0.0": ["dist": ["attestations": ["url": "x"]], "_npmUser": ["name": "alice"], "maintainers": [["name": "alice"], ["name": "bob"]]],
+                "1.0.1-beta.1": ["dist": [:], "_npmUser": ["name": "zed"], "maintainers": [["name": "zed"]]],
+                "1.0.1": ["dist": newAttested ? ["attestations": ["url": "y"]] : [:], "_npmUser": ["name": newUser], "maintainers": [["name": newUser]]],
+            ],
+        ]
+        return try! JSONSerialization.data(withJSONObject: doc)
+    }
+
+    @Test func npmRegistryAnswers() throws {
+        let i = try #require(PackageRegistry.npm(packument(), version: "1.0.1", now: now))
+        #expect(i.exists && i.versionExists && !i.takenDown)
+        #expect(i.attested == false && i.previousAttested == true)          // pre-release skipped as "previous"
+        #expect(i.publisher == "mallory" && i.previousPublisher == "alice" && i.previousMaintainers == ["alice", "bob", "zed"])
+        #expect(abs(i.published!.timeIntervalSince(now) + 86400) < 1)
+        #expect(abs(i.previousPublished!.timeIntervalSince(now) + 500 * 86400) < 1)
+        #expect(PackageRegistry.npm(packument(latest: "0.0.1-security"), version: "1.0.1", now: now)?.takenDown == true)
+        #expect(PackageRegistry.npm(packument(), version: "9.9.9", now: now)?.versionExists == false)
+        #expect(PackageRegistry.npm(Data("not json".utf8), version: "1", now: now) == nil)
+    }
+
+    @Test func rubygemsAnswers() throws {
+        let list = #"[{"number":"1.16.0","platform":"arm64-darwin","created_at":"2026-12-14T00:00:00.000Z"},{"number":"1.16.0","platform":"ruby","created_at":"2026-12-13T00:00:00.000Z"},{"number":"1.0.0","platform":"ruby","created_at":"2020-01-01T00:00:00.000Z"}]"#
+        let i = try #require(PackageRegistry.rubygems(Data(list.utf8), version: "1.16.0-arm64-darwin", now: now))
+        #expect(i.versionExists && i.created == PackageRegistry.date("2020-01-01T00:00:00.000Z"))
+        #expect(i.published == PackageRegistry.date("2026-12-14T00:00:00.000Z"))
+        #expect(PackageRegistry.rubygems(Data(list.utf8), version: "2.0.0", now: now)?.versionExists == false)
+    }
+
+    @Test func registryURLsOnlyForValidNames() {
+        #expect(PackageRegistry.url(ecosystem: "npm", name: "@types/node")?.absoluteString == "https://registry.npmjs.org/@types%2Fnode")
+        #expect(PackageRegistry.url(ecosystem: "RubyGems", name: "rails")?.absoluteString == "https://rubygems.org/api/v1/versions/rails.json")
+        for bad in ["../x", "a b", "x?y", "x#y", "..", ".hidden", "a/b/c", "x%2F..", ""] {
+            #expect(PackageRegistry.url(ecosystem: "npm", name: bad) == nil, "\(bad)")
+            #expect(PackageRegistry.url(ecosystem: "RubyGems", name: bad) == nil, "\(bad)")
+        }
+        #expect(PackageRegistry.url(ecosystem: "PyPI", name: "requests") == nil)
+    }
+
+    @Test func lookupCachesAndCaps() throws {
+        let d = try tempDir(); defer { try? FileManager.default.removeItem(atPath: d) }
+        final class Count: @unchecked Sendable { var n = 0 }
+        let count = Count()
+        let doc = packument()
+        let reg = PackageRegistry(directory: d) { url in
+            count.n += 1
+            return url.path.hasSuffix("/ghost") ? .notFound : .found(doc)
+        }
+        let a = reg.lookup([("npm", .init(name: "left-pad", version: "1.0.1")), ("npm", .init(name: "left-pad", version: "1.0.0")),
+                            ("npm", .init(name: "ghost", version: "1.0.0")), ("npm", .init(name: "../bad", version: "1"))], now: now)
+        #expect(count.n == 2)                                   // one request per name; invalid names never sent
+        #expect(a["npm|ghost@1.0.0"]?.exists == false)
+        #expect(a["npm|left-pad@1.0.0"]?.attested == true)
+        _ = reg.lookup([("npm", .init(name: "left-pad", version: "1.0.1"))], now: now.addingTimeInterval(3600))
+        #expect(count.n == 2)                                   // cached
+        _ = reg.lookup([("npm", .init(name: "left-pad", version: "1.0.1"))], now: now.addingTimeInterval(4 * 86400))
+        #expect(count.n == 3)                                   // expired
+        let many = (0..<(PackageRegistry.maxLookups + 20)).map { (ecosystem: "npm", package: DependencyScan.Package(name: "p\($0)", version: "1")) }
+        count.n = 0
+        _ = PackageRegistry(directory: d + "/b") { _ in count.n += 1; return .failed("offline") }.lookup(many, now: now)
+        #expect(count.n == PackageRegistry.maxLookups)
+    }
+
+    @Test func findingsEndToEnd() throws {
+        let d = try tempDir(); defer { try? FileManager.default.removeItem(atPath: d) }
+        let lockPath = d + "/shop/package-lock.json"
+        try write(#"{"dependencies":{"expres":"^1.0.0","left-pad":"^1.0.0"}}"#, d + "/shop/package.json")
+        try write(#"{"lockfileVersion":3,"packages":{"":{},"node_modules/expres":{"version":"1.0.1","hasInstallScript":true},"node_modules/left-pad":{"version":"1.0.1"}}}"#, lockPath)
+        let lock = DependencyScan.Lockfile(project: d + "/shop", path: lockPath, ecosystem: "npm")
+        var r = DependencyScan.Result()
+        r.lockfiles = [lock]; r.checked = [lockPath]
+        r.packages = [lockPath: [.init(name: "expres", version: "1.0.1"), .init(name: "left-pad", version: "1.0.1")]]
+        let inv = DependencyInventory(directory: d + "/data")
+        var first = r; first.packages = [lockPath: [.init(name: "left-pad", version: "1.0.0")]]
+        var hosts = LockfileSources.Report(); hosts.hosts = ["registry.npmjs.org"]
+        _ = inv.record(first, sources: [lockPath: hosts], now: now.addingTimeInterval(-86400))
+        let record = inv.record(r, sources: [lockPath: hosts], now: now)
+
+        // Offline: lookalike and new install script, no registry.
+        let offline = PackageChecks.run(r, sources: [lockPath: hosts], record: record, registry: nil, now: now)
+        #expect(Set(offline.findings.map(\.rule)) == ["deps.lookalike", "deps.install-script-new"])
+        #expect(offline.findings.first { $0.rule == "deps.lookalike" }?.severity == .medium)
+
+        // With the registry: expres is new (created days ago), left-pad's release lost provenance and changed hands.
+        let young = try JSONSerialization.data(withJSONObject: ["time": ["created": iso(3), "1.0.1": iso(3)],
+                                                                 "versions": ["1.0.1": ["dist": [:], "_npmUser": ["name": "x"]]]])
+        let reg = PackageRegistry(directory: d + "/data") { url in url.path.hasSuffix("/expres") ? .found(young) : .found(packument()) }
+        let online = PackageChecks.run(r, sources: [lockPath: hosts], record: record, registry: reg, now: now)
+        let rules = Set(online.findings.map(\.rule))
+        #expect(rules.isSuperset(of: ["deps.lookalike", "deps.install-script-new", "deps.provenance-dropped", "deps.new-publisher", "deps.fresh-release"]))
+        #expect(!rules.contains("deps.new-package"))           // expres is reported once, as a lookalike
+        #expect(online.findings.first { $0.rule == "deps.lookalike" }?.severity == .high)
+        #expect(online.flags[lockPath]?.contains("Registry: 2 of 2 packages checked") == true)
+
+        // A lockfile that also uses a private registry isn't looked up.
+        var priv = hosts; priv.hosts.insert("npm.internal.example")
+        let skipped = PackageChecks.run(r, sources: [lockPath: priv], record: record, registry: reg, now: now)
+        #expect(!skipped.findings.contains { $0.rule == "deps.provenance-dropped" })
+        #expect(skipped.flags[lockPath]?.first?.hasPrefix("Registry checks skipped") == true)
+
+        // A taken-down package.
+        let down = PackageRegistry(directory: d + "/data2") { _ in .found(packument(latest: "0.0.1-security")) }
+        #expect(PackageChecks.run(r, sources: [lockPath: hosts], record: record, registry: down, now: now)
+            .findings.contains { $0.rule == "deps.taken-down" && $0.severity == .critical })
+    }
+}

@@ -23,7 +23,8 @@ public struct ScanResult: Sendable {
 
 /// Runs the read-only scan: system audit, network listeners, persistence, credentials, projects and env files.
 public enum Scanner {
-    public static func run(roots: [String]) -> ScanResult {
+    /// `registry`: the opt-in registry lookups for new and direct dependencies (PackageRegistry); nil keeps the scan offline.
+    public static func run(roots: [String], registry: PackageRegistry? = nil) -> ScanResult {
         var r = ScanResult()
         r.roots = roots.map { ($0 as NSString).resolvingSymlinksInPath }
         let demo = ScanDemo.isOn // screenshots: made-up Mac-level results, never the real Mac's
@@ -40,9 +41,10 @@ public enum Scanner {
             let scans = SecretScan.scan(projects: r.projects.map(\.path), tool: tool)
             for i in r.projects.indices { r.projects[i].codeScan = scans[r.projects[i].path] }
         }
-        // Offline: uses the vulnerability data already downloaded, and never downloads it here.
+        // Offline: uses the vulnerability data already downloaded, and never downloads it here. Only the opt-in
+        // registry lookups use the network.
         r.dependencyScanner = DependencyScan.locate()
-        r.auditSections.append(DependencyInventory.check(projects: r.projects.map(\.path), tool: r.dependencyScanner).1)
+        r.auditSections.append(DependencyInventory.check(projects: r.projects.map(\.path), tool: r.dependencyScanner, registry: registry).1)
         r.auditSections.append(RepoOpenCheck.section(projects: r.projects.map(\.path)))
         r.auditSections.append(ActionsCheck.section(projects: r.projects.map(\.path)))
         r.codeScanner = CodePatternScan.locate()

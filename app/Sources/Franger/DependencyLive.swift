@@ -81,8 +81,9 @@ extension AppModel {
     func recheckDependencies() {
         guard let projects = result?.projects.map(\.path), !isScanning else { return }
         let tool = result?.dependencyScanner
+        let registry = self.registry
         Task {
-            let section = await Task.detached(priority: .utility) { DependencyInventory.check(projects: projects, tool: tool).1 }.value
+            let section = await Task.detached(priority: .utility) { DependencyInventory.check(projects: projects, tool: tool, registry: registry).1 }.value
             guard var r = result, !isScanning else { return }
             let firstSeen = Dictionary(r.findings.map { ($0.id, $0.firstSeen) }, uniquingKeysWith: { a, _ in a })
             let old = Set(r.auditSections.first { $0.key == "deps" }?.findings.map(\.id) ?? [])

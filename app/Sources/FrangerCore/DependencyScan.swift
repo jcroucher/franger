@@ -505,7 +505,7 @@ extension DependencyScan {
     static let staleAfter: TimeInterval = 7 * 86400
 
     public static func section(from r: Result, toolAvailable: Bool, sources: [String: LockfileSources.Report] = [:],
-                               inventory: DependencyInventory.Record? = nil, now: Date = Date()) -> AuditSection {
+                               inventory: DependencyInventory.Record? = nil, packages: PackageChecks? = nil, now: Date = Date()) -> AuditSection {
         var findings: [Finding] = []
         var entries: [AuditEntry] = []
         var unchecked: Set<String> = []
@@ -541,8 +541,10 @@ extension DependencyScan {
                 if !registries.isEmpty { flags.append("Downloads from " + registries.sorted().prefix(4).joined(separator: ", ")) }
                 findings += sourceFindings(l, src, changes: inventory?.changes[l.path])
             }
+            flags += packages?.flags[l.path] ?? []
             entries.append(AuditEntry(id: "deps:" + l.path, title: where_, detail: detail, tag: l.ecosystem, flags: flags))
         }
+        findings += packages?.findings ?? []
         findings += r.issues.map { i in
             finding(for: i, firstSeen: inventory?.firstSeen(i.lockfile.path, Package(name: i.name, version: i.version)), now: now)
         }

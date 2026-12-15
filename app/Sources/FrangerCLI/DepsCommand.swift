@@ -1,14 +1,15 @@
 import Foundation
 import FrangerCore
 
-let depsUsage = "  frangerctl deps [--update] PROJECT_ROOT ...   check lockfiles against OSV, offline (--update downloads the data first)"
+let depsUsage = "  frangerctl deps [--update] [--registry] PROJECT_ROOT ...   check lockfiles against OSV, offline (--update downloads the data first;\n      --registry asks npm and RubyGems about new and direct dependencies, sending package names only)"
 
 /// frangerctl deps [--update] ROOT ...
 /// Checks the projects' lockfiles for known-vulnerable and malicious versions against OSV's downloaded databases.
 /// `--update` first downloads the databases for the ecosystems found: only ecosystem names are sent, never packages.
 func runDepsCommand(_ args: [String]) -> Int32 {
     let update = args.contains("--update")
-    let roots = args.filter { $0 != "--update" }
+    let useRegistry = args.contains("--registry")
+    let roots = args.filter { $0 != "--update" && $0 != "--registry" }
     guard !roots.isEmpty, !roots.contains(where: { $0.hasPrefix("-") }) else {
         FileHandle.standardError.write(Data("usage:\n\(depsUsage)\n".utf8))
         return 2
@@ -34,7 +35,11 @@ func runDepsCommand(_ args: [String]) -> Int32 {
         print("")
     }
     let tool = DependencyScan.locate()
-    let (r, section) = DependencyInventory.check(projects: projects, tool: tool, database: database)
+    if useRegistry {
+        print("Asking registry.npmjs.org and rubygems.org about new and direct dependencies (package names only)\n")
+    }
+    let (r, section) = DependencyInventory.check(projects: projects, tool: tool, database: database,
+                                                 registry: useRegistry ? PackageRegistry() : nil)
     print("Dependencies: \(section.summary)" + (tool.map { " (OSV-Scanner \($0.version))" } ?? ""))
     for e in section.entries {
         print("  [\(e.tag)] \(e.title) — \(e.detail)")

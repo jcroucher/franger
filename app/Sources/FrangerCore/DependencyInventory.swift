@@ -18,12 +18,15 @@ public struct DependencyInventory: Sendable {
     }
 
     /// The whole dependency check as the app and CLI run it: OSV, where packages come from, and what changed.
+    /// `registry` (opt-in) asks the public registries about new and direct dependencies: see PackageRegistry.
     public static func check(projects: [String], tool: DependencyScan.Tool?, database: OSVDatabase = OSVDatabase(),
-                             inventory: DependencyInventory? = DependencyInventory.enabled ? DependencyInventory() : nil) -> (DependencyScan.Result, AuditSection) {
+                             inventory: DependencyInventory? = DependencyInventory.enabled ? DependencyInventory() : nil,
+                             registry: PackageRegistry? = nil) -> (DependencyScan.Result, AuditSection) {
         let r = DependencyScan.scan(projects: projects, tool: tool, database: database)
         let sources = LockfileSources.check(r.lockfiles)
         let record = inventory?.record(r, sources: sources)
-        return (r, DependencyScan.section(from: r, toolAvailable: tool != nil, sources: sources, inventory: record))
+        let packages = PackageChecks.run(r, sources: sources, record: record, registry: registry)
+        return (r, DependencyScan.section(from: r, toolAvailable: tool != nil, sources: sources, inventory: record, packages: packages))
     }
 
     struct Stored: Codable {

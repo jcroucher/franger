@@ -32,7 +32,7 @@ Fake "take-home tests" and poisoned repos run code the moment you open them. **C
 - hidden text in AI agent instruction files (`CLAUDE.md`, `AGENTS.md`, `.cursorrules`).
 
 It also checks:
-- **dependencies** against OSV, offline, including known-malicious packages;
+- **dependencies** against OSV, offline, including known-malicious packages, plus new packages that run install scripts and names one typo away from popular ones. Optionally, npm and RubyGems are asked about new packages: takedowns, release age, and releases that lost their provenance;
 - **GitHub Actions** workflows: pull request code run with secrets, script injection, unpinned actions;
 - **risky code patterns** such as SQL injection, unsafe deserialisation and TLS checks turned off, using Opengrep and Franger's own rules.
 
