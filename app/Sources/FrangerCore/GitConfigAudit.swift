@@ -96,10 +96,14 @@ public enum GitConfigAudit {
     static func isFalse(_ v: String) -> Bool { ["false", "no", "off", "0", ""].contains(v.lowercased()) }
 
     /// A URL or remote with any login removed: `https://user:token@host/x` → `https://host/x`.
+    /// The login is everything before the last "@" in the authority (which ends at the first "/", "?" or "#"), so
+    /// a password containing "@" is removed whole.
     static func withoutLogin(_ s: String) -> String {
-        guard let r = s.range(of: "://"), let at = s[r.upperBound...].firstIndex(of: "@") else { return s }
-        let slash = s[r.upperBound...].firstIndex(of: "/") ?? s.endIndex
-        return at < slash ? String(s[..<r.upperBound]) + s[s.index(after: at)...] : s
+        guard let r = s.range(of: "://") else { return s }
+        let rest = s[r.upperBound...]
+        let end = rest.firstIndex { $0 == "/" || $0 == "?" || $0 == "#" } ?? s.endIndex
+        guard let at = rest[..<end].lastIndex(of: "@") else { return s }
+        return String(s[..<r.upperBound]) + s[s.index(after: at)...]
     }
 
     /// The host a URL or scp-style remote (`git@host:path`) points at.
@@ -115,8 +119,9 @@ public enum GitConfigAudit {
         var entries: [AuditEntry] = [], findings: [Finding] = []
         func show(_ s: String) -> String { DependencyScan.display(withoutLogin(s), limit: 120) }
         func where_(_ s: Setting) -> String { CredentialInventory.tildePath(s.file, home: home) }
+        // Entry IDs are saved in history: build them from redacted values only.
         func add(_ id: String, _ title: String, _ detail: String, tag: String, flags: [String] = []) {
-            entries.append(AuditEntry(id: "gitconfig." + id, title: title, detail: detail, tag: tag, flags: flags))
+            entries.append(AuditEntry(id: "gitconfig." + withoutLogin(id), title: title, detail: detail, tag: tag, flags: flags))
         }
         func finding(_ rule: String, _ title: String, _ severity: Severity, asset: String, evidence: String, why: String, fix: String, file: String) {
             findings.append(Finding(rule: "gitconfig." + rule, title: title, severity: severity, confidence: .confirmed,
@@ -130,7 +135,7 @@ public enum GitConfigAudit {
                 if v.isEmpty { continue } // resets the list
                 if v.hasPrefix("!") {
                     let secret = v.range(of: #"(?i)password\s*=\s*[^\s$'"]"#, options: .regularExpression) != nil
-                    add("helper.\(s.subsection ?? "")", "Credential helper" + scope, "a shell command (not shown)", tag: "Credentials",
+                    add("helper." + withoutLogin(s.subsection ?? ""), "Credential helper" + scope, "a shell command (not shown)", tag: "Credentials",
                         flags: secret ? ["the command contains a password"] : [])
                     if secret {
                         finding("helper-inline-secret", "Git credential helper contains a password", .high, asset: "credential.helper" + scope,
@@ -141,7 +146,7 @@ public enum GitConfigAudit {
                     continue
                 }
                 let name = v.split(separator: " ").first.map(String.init) ?? v
-                add("helper.\(s.subsection ?? "")", "Credential helper" + scope, name, tag: "Credentials",
+                add("helper." + withoutLogin(s.subsection ?? ""), "Credential helper" + scope, name, tag: "Credentials",
                     flags: name == "store" ? ["saves logins in plain text"] : [])
                 if name == "store" {
                     finding("credential-store", "Git saves logins in plain text", .high, asset: "credential.helper" + scope,
@@ -150,7 +155,7 @@ public enum GitConfigAudit {
                             fix: "Run `git config --global credential.helper osxkeychain`, delete ~/.git-credentials, and revoke the tokens it held.", file: s.file)
                 }
             case ("http", "sslverify") where isFalse(s.value):
-                add("sslverify.\(s.subsection ?? "")", "TLS certificate checks" + scope, "off", tag: "Network", flags: ["sslVerify = false"])
+                add("sslverify." + withoutLogin(s.subsection ?? ""), "TLS certificate checks" + scope, "off", tag: "Network", flags: ["sslVerify = false"])
                 finding("ssl-off", "Git doesn't check TLS certificates" + scope, .high, asset: "http.sslVerify" + scope,
                         evidence: "http.sslVerify = false in \(where_(s)).",
                         why: "Anyone on the network path can pose as the server: read what you push, and change what you clone or pull.",
@@ -159,7 +164,7 @@ public enum GitConfigAudit {
                 guard let base = s.subsection else { continue }
                 let from = s.value
                 let moves = host(base) != nil && host(from) != nil && host(base) != host(from)
-                add("url.\(base).\(from)", "Rewrites " + show(from), "to " + show(base) + (s.key == "pushinsteadof" ? " (pushes only)" : ""),
+                add("url." + withoutLogin(base) + "." + withoutLogin(from), "Rewrites " + show(from), "to " + show(base) + (s.key == "pushinsteadof" ? " (pushes only)" : ""),
                     tag: "Remotes", flags: moves ? ["sends it to a different host"] : [])
                 if moves {
                     finding("url-rewrite", "Git sends one host's repositories to another", .medium, asset: show(from) + " → " + show(base),

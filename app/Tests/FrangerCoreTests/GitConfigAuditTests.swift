@@ -60,6 +60,11 @@ import Testing
         // Nothing secret is shown: not the helper's password, not the login in the rewrite URL.
         let text = section.findings.map { $0.evidence + $0.asset + $0.recommendation }.joined() + section.entries.map { $0.title + $0.detail }.joined()
         #expect(!text.contains("hunter2") && !text.contains("tok3n") && !text.contains("user:"))
+        // Entry IDs are saved in history: no logins there either.
+        #expect(!section.entries.map(\.id).joined().contains("tok3n"))
+        #expect(GitConfigAudit.withoutLogin("https://bot:p@ss@w0rd@git.example/x?y#z") == "https://git.example/x?y#z")
+        #expect(GitConfigAudit.withoutLogin("https://git.example/a@b") == "https://git.example/a@b")
+        #expect(GitConfigAudit.withoutLogin("https://u:p@h?q=@x") == "https://h?q=@x")
         #expect(section.findings.first { $0.rule == "gitconfig.credential-store" }?.category == .credentials)
     }
 
