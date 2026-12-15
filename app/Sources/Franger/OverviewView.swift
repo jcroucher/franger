@@ -12,6 +12,7 @@ struct OverviewView: View {
                 if model.roots.isEmpty { OnboardingCard() }
                 modules
                 attention
+                if model.result != nil, !model.history.scans.isEmpty { WeekCard() }
                 coverage
             }
             .padding(.horizontal, 32)
@@ -287,6 +288,68 @@ struct OnboardingCard: View {
         }
         .fileImporter(isPresented: $picking, allowedContentTypes: [.folder], allowsMultipleSelection: true) { r in
             if case .success(let urls) = r { model.addRoots(urls) }
+        }
+    }
+}
+
+/// The weekly exposure report: what changed in the last seven days, and the three things to fix first.
+struct WeekCard: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let r = ExposureReport.make(scans: model.history.scans, findings: model.findings)
+        Card(title: "This week", symbol: "calendar") {
+            HStack(spacing: 24) {
+                figure("\(r.newFindings.count)", "new")
+                figure("\(r.resolved)", "resolved")
+                figure("\(r.appeared.count)", "appeared or changed")
+                figure("\(r.scans)", r.scans == 1 ? "scan" : "scans")
+            }
+            if !r.newFindings.isEmpty || !r.appeared.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach((r.newFindings + r.appeared).prefix(5)) { e in
+                        HStack(spacing: 8) {
+                            SeverityBadge(severity: e.severity)
+                            Text(verbatim: e.title).lineLimit(1)
+                            Text(verbatim: e.detail).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                        }
+                        .font(.callout)
+                    }
+                }
+            }
+            Text("Fix first").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary).padding(.top, 4)
+            if r.fixFirst.isEmpty {
+                Label("Nothing medium or above is open.", systemImage: "checkmark.circle").foregroundStyle(.secondary)
+            } else {
+                ForEach(Array(r.fixFirst.enumerated()), id: \.element.id) { n, f in
+                    Button { model.selectedFinding = f; model.section = f.category == .secrets ? .secrets : f.category == .credentials ? .credentials : .audit } label: {
+                        HStack(spacing: 8) {
+                            Text("\(n + 1).").monospacedDigit().foregroundStyle(.secondary)
+                            SeverityBadge(severity: f.severity)
+                            Text(verbatim: f.title).lineLimit(1)
+                            Text(verbatim: f.asset).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                            Spacer(minLength: 0)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            HStack {
+                Spacer()
+                Button("Copy Report") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(r.text, forType: .string)
+                }
+                .controlSize(.small)
+            }
+        }
+    }
+
+    func figure(_ value: String, _ label: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(value).font(.title2.weight(.semibold)).monospacedDigit()
+            Text(label).font(.caption).foregroundStyle(.secondary)
         }
     }
 }

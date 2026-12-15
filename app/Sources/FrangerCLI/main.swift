@@ -16,8 +16,19 @@ if args.first == "scan-history" { exit(runHistoryScanCommand(Array(args.dropFirs
 if args.first == "check-actions" { exit(runActionsCommand(Array(args.dropFirst()))) }
 if args.first == "check-code" { exit(runCodeCommand(Array(args.dropFirst()))) }
 if args.first == "canary" { exit(runCanaryCommand(Array(args.dropFirst()))) }
+if args.first == "report" {
+    // frangerctl report   the last seven days from the history database (scans recorded by the app or scan --record)
+    do {
+        let store = try HistoryStore()
+        print(ExposureReport.make(scans: try store.recentScans(limit: 500), findings: try store.openFindings()).text, terminator: "")
+        exit(0)
+    } catch {
+        print("Couldn't read the history: \(error)")
+        exit(1)
+    }
+}
 guard args.first == "scan" else {
-    print("usage:\n  frangerctl scan [--record] [PROJECT_ROOT ...]\n  frangerctl credentials [--home DIR]\n  frangerctl credentials scrub-history FILE [--yes]\n" + sshUsage + "\n" + agentUsage + "\n" + depsUsage + "\n" + repoCheckUsage + "\n" + actionsUsage + "\n" + codeUsage + "\n" + historyScanUsage + "\n" + canaryUsage + "\n" + installUsage + "\n" + secretsUsage + "\n" + monitorUsage)
+    print("usage:\n  frangerctl scan [--record] [PROJECT_ROOT ...]\n  frangerctl credentials [--home DIR]\n  frangerctl credentials scrub-history FILE [--yes]\n  frangerctl report\n" + sshUsage + "\n" + agentUsage + "\n" + depsUsage + "\n" + repoCheckUsage + "\n" + actionsUsage + "\n" + codeUsage + "\n" + historyScanUsage + "\n" + canaryUsage + "\n" + installUsage + "\n" + secretsUsage + "\n" + monitorUsage)
     exit(2)
 }
 args.removeFirst()

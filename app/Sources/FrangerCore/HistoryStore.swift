@@ -245,6 +245,18 @@ public final class HistoryStore {
         }
     }
 
+    /// Findings open at the last recorded scan. Confidence isn't stored, so it reads as "likely".
+    public func openFindings() throws -> [Finding] {
+        var out: [Finding] = []
+        try query("SELECT rule, title, severity, category, asset, path, evidence, first_seen FROM findings WHERE resolved_at IS NULL", []) { row in
+            out.append(Finding(rule: row.text(0), title: row.text(1), severity: Severity(rawValue: row.int(2)) ?? .info, confidence: .likely,
+                               category: FindingCategory(rawValue: row.text(3)) ?? .system, asset: row.text(4), evidence: row.text(6),
+                               why: "", recommendation: "", path: row.isNull(5) ? nil : row.text(5),
+                               firstSeen: Date(timeIntervalSince1970: row.real(7))))
+        }
+        return out
+    }
+
     public func trackingSince() throws -> Date? {
         var d: Date?
         try query("SELECT MIN(started_at) FROM scans", []) { row in if !row.isNull(0) { d = Date(timeIntervalSince1970: row.real(0)) } }
