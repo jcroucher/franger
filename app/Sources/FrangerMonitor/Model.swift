@@ -75,9 +75,11 @@ public struct AccessEvent: Sendable, Hashable, Codable {
     public var behaviour: Behaviour? // exec only: what the launch does, from its arguments (which are not kept)
     public var cwd: String?          // exec only: working folder (for an install script, the package's folder)
     public var childPid: Int?        // fork only: the new process (paths holds its program)
+    public var agent: String?        // exec only: the AI agent this launch is, from its program and arguments
 
     public init(kind: EventKind, time: Date, process: ProcessIdentity, paths: [EventPath], write: Bool, behaviour: Behaviour? = nil,
-                cwd: String? = nil, childPid: Int? = nil) {
+                cwd: String? = nil, childPid: Int? = nil, agent: String? = nil) {
+        self.agent = agent
         self.cwd = cwd
         self.childPid = childPid
         self.kind = kind
@@ -199,6 +201,7 @@ public struct Incident: Sendable, Hashable, Identifiable {
         case binaryChanged = "binary-changed"   // same signer, different binary hash
         case stealerBehaviour = "stealer-behaviour" // a launch that matches what infostealers do (PLAN §5.5)
         case packageScript = "package-script"   // code started by a script runtime opened a credential store
+        case agentRead = "agent-read"           // an AI coding agent, or a command it ran, opened a credential store
         case newPersistence = "new-persistence" // code started by a script runtime added a startup item
         case canary                             // something other than Franger, an indexer or backup software touched a decoy
     }

@@ -92,7 +92,7 @@ public final class MonitorEngine {
         if e.kind == .exec {
             if let p = e.paths.first?.path { // exec replaces the image, same pid
                 processNames[e.process.pid] = p
-                lineage.record(pid: e.process.pid, exe: p, ppid: e.process.ppid, cwd: e.cwd)
+                lineage.record(pid: e.process.pid, exe: p, ppid: e.process.ppid, cwd: e.cwd, agent: .some(e.agent))
                 if !TrustPolicy.scannerCellars.contains(where: { p.hasPrefix($0) }) { frangerScanner.remove(e.process.pid) }
             }
             if let b = e.behaviour { behaviour(b, e) }
@@ -140,7 +140,9 @@ public final class MonitorEngine {
             canaryTouched(access, origin: origin)
             return
         }
-        if let origin {
+        if let agent = lineage.agent(of: e.process.pid, live: config.liveProcessLookup) {
+            agentRead(access, agent: agent.name, agentPid: agent.pid)
+        } else if let origin {
             fromRuntime(access, origin: origin)
         } else if top.category == .startupItem, e.process.isUnattributed, !t.isExpected,
                   !excluded(e.process.accessorKey, top.category, at: e.time) {
@@ -280,6 +282,30 @@ public final class MonitorEngine {
               "\(who) opened \(path). It descends from \(via), so it may be a package's install script or a tool it started. "
                 + "Package code has no reason to read this.", a, dedupeKey: "\(a.process.ppid ?? a.process.pid)|\(a.category.rawValue)",
               origin: origin)
+    }
+
+    /// An AI coding agent, or a command it ran, opened a credential store or a project's .env file, or changed a
+    /// startup item. What an agent reads can go into its model's context, and from there to the AI provider.
+    func agentRead(_ a: SensitiveAccess, agent: String, agentPid: Int) {
+        guard !a.trust.isExpected, !excluded(a.process.accessorKey, a.category, at: a.time),
+              !StealerRules.expectedInLineage(a.process, category: a.category, rules: a.rules) else { return }
+        let who = a.process.signingID ?? a.process.displayName
+        let path = PathDisplay.familiar(a.path)
+        let ran = a.process.pid == agentPid ? agent : "\(who), run by \(agent),"
+        if a.category == .startupItem {
+            raise(.agentRead, .medium, "\(agent) changed a startup item",
+                  "\(ran) \(a.kind == .unlink ? "deleted" : "wrote") \(path), which runs again after every login or new terminal. "
+                    + "Check it's a change you asked for.", a, dedupeKey: "\(agentPid)|\(a.category.rawValue)|\(a.path)")
+            return
+        }
+        guard a.kind == .open || a.kind.isCopyOrMove, a.category.isCredentialStore || a.category == .dotenv else { return }
+        let high: Set<AssetCategory> = [.sshKey, .cloudCredentials, .keychainFile, .browserSecrets, .passwordManager, .envKeys,
+                                         .frangerData, .protectedEnv]
+        let severity: Incident.Severity = high.contains(a.category) ? .high : a.category == .dotenv ? .low : .medium
+        raise(.agentRead, severity, "\(agent) opened \(a.category.label.lowercased())",
+              "\(ran) opened \(path). Anything an AI agent reads can end up in its context and be sent to the AI provider. "
+                + "If you didn't ask for this, stop the agent, rotate what's in the file, and check its instruction files (CLAUDE.md, "
+                + "AGENTS.md) and MCP servers for something telling it to.", a, dedupeKey: "\(agentPid)|\(a.category.rawValue)")
     }
 
     func correlate(_ a: SensitiveAccess, origin: Origin? = nil) {

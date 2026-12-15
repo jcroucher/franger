@@ -144,6 +144,7 @@ public final class NativeClient: @unchecked Sendable {
         let time = Date(timeIntervalSince1970: TimeInterval(t.tv_sec) + TimeInterval(t.tv_nsec) / 1e9)
         var behaviour: Behaviour?
         var cwd: String?
+        var agent: String?
         if kind == .exec, let exe = paths.first?.path {
             let dir = Self.string(msg.event.exec.cwd.pointee.path)
             cwd = dir.isEmpty ? nil : dir
@@ -156,10 +157,11 @@ public final class NativeClient: @unchecked Sendable {
             let target = exec.target.pointee
             let signing = target.is_platform_binary ? Self.string(target.signing_id) : nil
             behaviour = StealerRules.classify(executable: exe, signingID: signing, args: args)
+            agent = AgentRules.agent(executable: exe, args: args)
         }
         let childPid = kind == .fork ? Self.pid(msg.event.fork.child.pointee.audit_token) : nil
         handle(AccessEvent(kind: kind, time: time, process: Self.identity(msg.process.pointee, version: msg.version),
-                           paths: paths, write: write, behaviour: behaviour, cwd: cwd, childPid: childPid))
+                           paths: paths, write: write, behaviour: behaviour, cwd: cwd, childPid: childPid, agent: agent))
     }
 
     static func kind(_ t: es_event_type_t) -> EventKind? {

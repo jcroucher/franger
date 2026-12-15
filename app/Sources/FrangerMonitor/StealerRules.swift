@@ -206,12 +206,13 @@ public enum StealerRules {
 
 /// Which processes descend from a script runtime. Bounded; unknown parents are looked up live when allowed.
 struct Lineage {
-    struct Node { var exe: String; var ppid: Int?; var runtime: String?; var cwd: String?; var tick: Int }
+    struct Node { var exe: String; var ppid: Int?; var runtime: String?; var cwd: String?; var tick: Int; var agent: String? = nil }
     var nodes: [Int: Node] = [:]
     var max = 8192
     var tick = 0
 
-    mutating func record(pid: Int, exe: String, ppid: Int?, cwd: String? = nil) {
+    /// `agent`: set on exec (a new program, so a new answer, nil included); otherwise the process keeps its own.
+    mutating func record(pid: Int, exe: String, ppid: Int?, cwd: String? = nil, agent: String?? = .none) {
         tick += 1
         if nodes.count >= max { evict() }
         let old = nodes[pid] // exec replaces the image, not the ancestry
@@ -219,7 +220,28 @@ struct Lineage {
         // shed its lineage by double-forking.
         let parent = (ppid == 1 || ppid == nil) && old?.ppid != nil ? old?.ppid : ppid ?? old?.ppid
         nodes[pid] = Node(exe: exe, ppid: parent, runtime: StealerRules.runtime(forExecutable: exe) ?? old?.runtime,
-                          cwd: cwd ?? old?.cwd, tick: tick)
+                          cwd: cwd ?? old?.cwd, tick: tick,
+                          // Not seen launching (it started before the monitor): recognise it from its program alone.
+                          agent: agent ?? old?.agent ?? AgentRules.agent(executable: exe))
+    }
+
+    /// The AI agent this process is, or that ran it, when no other script runtime sits in between (a package's
+    /// install script run by an agent is the package's doing, reported as such). Returns the agent and its pid.
+    mutating func agent(of pid: Int, live: Bool) -> (name: String, pid: Int)? {
+        var current: Int? = pid
+        var seen: Set<Int> = []
+        for _ in 0..<32 {
+            guard let p = current, p > 1, !seen.contains(p) else { return nil }
+            seen.insert(p)
+            if nodes[p] == nil, live, let exe = Self.path(of: p) {
+                record(pid: p, exe: exe, ppid: Self.parent(of: p), agent: .some(AgentRules.agent(executable: exe)))
+            }
+            guard let node = nodes[p] else { return nil }
+            if let a = node.agent { return (a, p) }
+            if p != pid, node.runtime != nil { return nil }
+            current = node.ppid
+        }
+        return nil
     }
 
     /// Drops the least recently seen quarter, so a flood of short-lived processes can't wipe out a running script's
