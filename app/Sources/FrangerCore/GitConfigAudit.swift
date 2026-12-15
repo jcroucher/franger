@@ -96,12 +96,12 @@ public enum GitConfigAudit {
     static func isFalse(_ v: String) -> Bool { ["false", "no", "off", "0", ""].contains(v.lowercased()) }
 
     /// A URL or remote with any login removed: `https://user:token@host/x` → `https://host/x`.
-    /// The login is everything before the last "@" in the authority (which ends at the first "/", "?" or "#"), so
-    /// a password containing "@" is removed whole.
+    /// Removes everything up to the last "@" before the first "/" after the scheme. Fails closed: a password
+    /// containing "@", "#" or "?" is removed whole, at the cost of over-trimming an odd query string.
     static func withoutLogin(_ s: String) -> String {
         guard let r = s.range(of: "://") else { return s }
         let rest = s[r.upperBound...]
-        let end = rest.firstIndex { $0 == "/" || $0 == "?" || $0 == "#" } ?? s.endIndex
+        let end = rest.firstIndex(of: "/") ?? s.endIndex
         guard let at = rest[..<end].lastIndex(of: "@") else { return s }
         return String(s[..<r.upperBound]) + s[s.index(after: at)...]
     }
