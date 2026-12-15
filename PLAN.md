@@ -3,7 +3,7 @@
 **What it is:** a local-first macOS security app for developers. It finds exposed credentials, protects them with Touch ID and YubiKey, audits the Mac and watches for credential theft.
 **Audience:** developers and technical professionals.
 **Principles:** local-first, secure by default, minimal setup, honest about coverage, transparent dependencies.
-**Status (12 Dec 2026):** M0–M4 are built and tested, in a local repository only. The Endpoint Security entitlement was requested on 12 Dec 2026 (`docs/entitlement-request.md`). Development assumes it will be granted, and everything keeps working without it (§7.1). Next: M4.5 (infostealer defence that needs no entitlement), M5 (signed release), and the native client (M6, started).
+**Status (12 Dec 2026):** M0–M4 are built and tested. The Endpoint Security entitlement was requested on 12 Dec 2026 (`docs/entitlement-request.md`). Development assumes it will be granted, and everything keeps working without it (§7.1). Next: M4.5 (infostealer defence that needs no entitlement), M5 (signed release), and the native client (M6, started).
 
 ## 1. Vision
 
@@ -472,7 +472,7 @@ Explain each macOS permission at the moment it's needed.
 - answering vault opens without the result being cached;
 - denying raw device reads and `get_task`.
 
-No public release before M5. Nothing is advertised as YubiKey-protected beyond what's enforced and tested.
+The source can be public before M5, marked as pre-release and not independently reviewed. No signed release or download before M5. Nothing is advertised as YubiKey-protected beyond what's enforced and tested.
 
 ## 11. Testing and release acceptance
 
@@ -484,11 +484,11 @@ No public release before M5. Nothing is advertised as YubiKey-protected beyond w
 - **Compatibility:** Rails, Laravel, Next.js, Docker Compose and background workers; failed launches and migration rollback; safe installs with native modules.
 - **Components:** tampered components, unsigned or downgraded updates, malicious scanner output, interrupted installs.
 - **Performance and failure:** CPU, memory and event loss under real developer workloads, with budgets set from measurements. Correct reporting when a permission is denied, the monitor stops, storage fills or a schema changes.
-- **Review:** an independent review of privilege boundaries, signing and update trust before public release.
+- **Review:** an independent review of privilege boundaries, signing and update trust before the first signed release.
 
 ## 12. Open decisions
 
-- Licence (open source; which one) and commercial model; Intel support. The minimum is macOS 15.
+- Commercial model; Intel support. The minimum is macOS 15.
 - Bundle IDs for the app and extensions (choose once the entitlement is approved).
 - How safe installs are sandboxed: `sandbox-exec` profiles (deprecated, but they work), a container or a VM.
 - Default allow-lists for the credential firewall.
@@ -501,6 +501,7 @@ No public release before M5. Nothing is advertised as YubiKey-protected beyond w
 **Settled:**
 
 - the name (Franger);
+- the licence for Franger's own code: Apache-2.0;
 - the Dotenvx format, implemented natively rather than using its CLI;
 - YubiKey via FIDO2 hmac-secret rather than PIV;
 - hardware-bound key wrapping rather than approval-only;

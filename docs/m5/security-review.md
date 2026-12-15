@@ -19,7 +19,7 @@ Automated reviews of each commit found further prompt and scope issues in the br
 included below.
 
 This is **not** the independent review the M5 exit criteria require. That still has to be done by a person
-or firm outside the project before a public release.
+or firm outside the project before the first signed release.
 
 ## Findings and status
 
@@ -53,4 +53,4 @@ Franger's access group:
 - The update fetcher and installer.
 - The system extension packaging.
 - The FIDO2 path through libfido2.
-- An independent review of all of it by a person or firm outside the project, before any public release.
+- An independent review of all of it by a person or firm outside the project, before any signed release.

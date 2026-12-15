@@ -4,6 +4,8 @@
 
 Everything runs on your Mac. Nothing is uploaded, and secret values are never shown or stored: only names, locations and counts.
 
+> **Not independently reviewed yet: don't rely on Franger as your only protection.** Found a security problem? Please [report it privately](SECURITY.md).
+>
 > **Status: pre-release.** It builds from source and is tested, but there's no signed download yet. Developer ID signing, notarisation and Apple's Endpoint Security entitlement (needed to *block* rather than warn) are still to come. See [PLAN.md](PLAN.md) for the roadmap.
 
 ![Overview: 24 things need your attention across 3 projects](docs/screenshots/overview.png)
@@ -102,3 +104,7 @@ More detail:
 - [app/README.md](app/README.md) has the developer notes;
 - [docs/run-modes.md](docs/run-modes.md) explains the monitor's modes;
 - [PLAN.md](PLAN.md) covers the threat model, architecture and roadmap.
+
+## Licence
+
+Franger's own code is under the [Apache License 2.0](LICENSE). Bundled and linked components keep their own licences.

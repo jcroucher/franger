@@ -41,7 +41,7 @@ let appVersion = (info?["CFBundleShortVersionString"] as? String) ?? "0.0.0"
 let rootID = spdxID("Franger")
 var packages: [[String: Any]] = [[
     "name": "Franger", "SPDXID": rootID, "versionInfo": appVersion, "downloadLocation": "NOASSERTION",
-    "filesAnalyzed": false, "licenseConcluded": "NOASSERTION", "licenseDeclared": "NOASSERTION", "supplier": "Organization: CCFuse",
+    "filesAnalyzed": false, "licenseConcluded": "NOASSERTION", "licenseDeclared": "Apache-2.0", "supplier": "Organization: CCFuse",
 ]]
 var relationships: [[String: String]] = [["spdxElementId": "SPDXRef-DOCUMENT", "relationshipType": "DESCRIBES", "relatedSpdxElement": rootID]]
 func contains(_ parent: String, _ child: String) {
