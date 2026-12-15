@@ -1,4 +1,6 @@
+import CryptoKit
 import Foundation
+import Security
 
 /// Settings that decide where this Mac's traffic goes and whom it trusts (PLAN track D5): proxies and automatic
 /// proxy configuration, DNS servers, extra trusted root certificates, configuration profiles, and which Kubernetes
@@ -43,12 +45,21 @@ public enum NetworkAdminAudit {
         return out
     }
 
-    /// `security dump-trust-settings`: the names after "Cert N:".
-    static func trustedCerts(_ text: String) -> [String] {
-        text.split(whereSeparator: \.isNewline).compactMap { line in
-            let t = line.trimmingCharacters(in: .whitespaces)
-            guard t.hasPrefix("Cert "), let colon = t.firstIndex(of: ":") else { return nil }
-            return t[t.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+    /// A certificate with custom trust settings: identified by its SHA-256 fingerprint (two certificates can share
+    /// a name), shown by its name.
+    public struct TrustedCert: Sendable, Equatable { public let name: String, sha256: String }
+
+    /// Certificates with trust settings in a domain, read with the Security framework (no prompts). Nil when they
+    /// couldn't be read; empty when there are none.
+    static func trustSettingsCertificates(_ domain: SecTrustSettingsDomain) -> [TrustedCert]? {
+        var list: CFArray?
+        let status = SecTrustSettingsCopyCertificates(domain, &list)
+        if status == errSecNoTrustSettings { return [] }
+        guard status == errSecSuccess, let certs = list as? [SecCertificate] else { return nil }
+        return certs.map { c in
+            let data = SecCertificateCopyData(c) as Data
+            return TrustedCert(name: (SecCertificateCopySubjectSummary(c) as String?) ?? "unnamed certificate",
+                               sha256: SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined())
         }
     }
 
@@ -131,11 +142,12 @@ public enum NetworkAdminAudit {
     // MARK: Section
 
     public struct Inputs: Sendable {
-        public var proxy: String?, dns: String?, userTrust: String?, adminTrust: String?, profiles: Data?, mdm: String?, kubeconfig: String?
-        public init(proxy: String? = nil, dns: String? = nil, userTrust: String? = nil, adminTrust: String? = nil,
-                    profiles: Data? = nil, mdm: String? = nil, kubeconfig: String? = nil) {
-            self.proxy = proxy; self.dns = dns; self.userTrust = userTrust; self.adminTrust = adminTrust
-            self.profiles = profiles; self.mdm = mdm; self.kubeconfig = kubeconfig
+        public var proxy: String?, dns: String?, userCerts: [TrustedCert]?, adminCerts: [TrustedCert]?, profiles: Data?, mdm: String?
+        public var kubeconfig: String?, kubeconfigUnreadable = false
+        public init(proxy: String? = nil, dns: String? = nil, userCerts: [TrustedCert]? = nil, adminCerts: [TrustedCert]? = nil,
+                    profiles: Data? = nil, mdm: String? = nil, kubeconfig: String? = nil, kubeconfigUnreadable: Bool = false) {
+            self.proxy = proxy; self.dns = dns; self.userCerts = userCerts; self.adminCerts = adminCerts
+            self.profiles = profiles; self.mdm = mdm; self.kubeconfig = kubeconfig; self.kubeconfigUnreadable = kubeconfigUnreadable
         }
     }
 
@@ -143,20 +155,24 @@ public enum NetworkAdminAudit {
     public static func gather(home: String = CredentialInventory.defaultHome) -> Inputs {
         var i = Inputs()
         if !ScanDemo.isOn {
+            // A tool that failed, timed out or was cut short gives nil: that part is reported as not checked.
             func out(_ exe: String, _ args: [String], timeout: TimeInterval = 10) -> String? {
                 let r = Subprocess.run(exe, args, timeout: timeout)
-                return r.status == 0 || !r.stdout.isEmpty || !r.stderr.isEmpty ? r.stdout + r.stderr : nil
+                return r.status == 0 && !r.timedOut && !r.truncated ? r.stdout : nil
             }
             i.proxy = out("/usr/sbin/scutil", ["--proxy"])
             i.dns = out("/usr/sbin/scutil", ["--dns"])
-            i.userTrust = out("/usr/bin/security", ["dump-trust-settings"])
-            i.adminTrust = out("/usr/bin/security", ["dump-trust-settings", "-d"])
+            i.userCerts = trustSettingsCertificates(.user)
+            i.adminCerts = trustSettingsCertificates(.admin)
             let sp = Subprocess.run("/usr/sbin/system_profiler", ["SPConfigurationProfileDataType", "-json"], timeout: 30, maxOutput: 8 << 20)
-            if sp.status == 0 { i.profiles = Data(sp.stdout.utf8) }
+            if sp.status == 0, !sp.timedOut, !sp.truncated { i.profiles = Data(sp.stdout.utf8) }
             i.mdm = out("/usr/bin/profiles", ["status", "-type", "enrollment"])
         }
-        if let data = CredentialInventory.readFollowingLinks(home + "/.kube/config", limit: 4 << 20).data {
+        let kube = home + "/.kube/config"
+        if let data = CredentialInventory.readFollowingLinks(kube, limit: 4 << 20).data {
             i.kubeconfig = String(decoding: data, as: UTF8.self)
+        } else if CredentialInventory.lstatInfo(kube) != nil {
+            i.kubeconfigUnreadable = true
         }
         return i
     }
@@ -165,7 +181,7 @@ public enum NetworkAdminAudit {
 
     public static func section(_ i: Inputs) -> AuditSection {
         var entries: [AuditEntry] = [], findings: [Finding] = [], gaps: [String] = []
-        func show(_ s: String) -> String { GitConfigAudit.withoutLogin(DependencyScan.display(s, limit: 120)) }
+        func show(_ s: String) -> String { DependencyScan.display(GitConfigAudit.withoutLogin(s), limit: 120) }
         func finding(_ rule: String, _ title: String, _ severity: Severity, _ confidence: Confidence, asset: String,
                      evidence: String, why: String, fix: String, category: FindingCategory = .network) {
             findings.append(Finding(rule: "netadmin." + rule, title: title, severity: severity, confidence: confidence, category: category,
@@ -177,12 +193,19 @@ public enum NetworkAdminAudit {
             let p = proxy(text)
             for (label, value) in [("Web proxy", p.web), ("Secure web proxy", p.secureWeb), ("SOCKS proxy", p.socks)] {
                 guard let value else { continue }
-                entries.append(AuditEntry(id: "netadmin.proxy.\(label)", title: label, detail: show(value), tag: "Proxy", flags: ["traffic goes through it"]))
+                entries.append(AuditEntry(id: "netadmin.proxy.\(label)", title: label, detail: show(value), tag: "Proxy",
+                                          flags: ["traffic goes through it"], state: show(value)))
             }
             if let pac = p.autoConfigURL {
                 let insecure = pac.lowercased().hasPrefix("http://")
                 entries.append(AuditEntry(id: "netadmin.proxy.pac", title: "Automatic proxy configuration", detail: show(pac), tag: "Proxy",
-                                          flags: insecure ? ["fetched without encryption"] : []))
+                                          flags: insecure ? ["fetched without encryption"] : [], state: show(pac)))
+                if !insecure {
+                    finding("pac", "Proxy settings come from a configuration file", .low, .possible, asset: show(pac),
+                            evidence: "The automatic proxy configuration file comes from \(show(pac)).",
+                            why: "Whoever controls that file decides which proxy your web traffic goes through.",
+                            fix: "Check it's your employer's or a tool you use. Otherwise turn it off in System Settings › Network › Details › Proxies.")
+                }
                 if insecure {
                     finding("pac-http", "Proxy settings are fetched without encryption", .medium, .confirmed, asset: show(pac),
                             evidence: "The automatic proxy configuration file comes from \(show(pac)).",
@@ -197,7 +220,7 @@ public enum NetworkAdminAudit {
                         why: "On a café or hotel network, the network itself can tell this Mac to send web traffic through its proxy.",
                         fix: "Turn it off in System Settings › Network › Details › Proxies, unless your workplace network needs it.")
             }
-            if p.any, p.autoConfigURL == nil, !p.autoDiscovery {
+            if p.web != nil || p.secureWeb != nil || p.socks != nil {
                 finding("proxy", "Web traffic goes through a proxy", .low, .possible, asset: [p.web, p.secureWeb, p.socks].compactMap { $0 }.map(show).joined(separator: ", "),
                         evidence: "A proxy is set in the network settings.",
                         why: "A proxy sees every site you visit, and can read traffic if this Mac also trusts its certificate. Malware sets proxies to intercept logins.",
@@ -210,18 +233,20 @@ public enum NetworkAdminAudit {
             // One entry: changing Wi-Fi network changes the servers, which should read as one change, not many.
             let servers = dnsServers(text)
             if !servers.isEmpty {
-                entries.append(AuditEntry(id: "netadmin.dns", title: "DNS servers", detail: servers.map(show).joined(separator: ", "), tag: "DNS"))
+                let list = servers.map(show).joined(separator: ", ")
+                entries.append(AuditEntry(id: "netadmin.dns", title: "DNS servers", detail: list, tag: "DNS", state: list))
             }
         } else { gaps.append("DNS") }
 
         // Extra trusted root certificates
-        for (domain, text, who) in [("user", i.userTrust, "your account"), ("admin", i.adminTrust, "all accounts")] {
-            guard let text else { gaps.append("trusted certificates (\(domain))"); continue }
-            for name in trustedCerts(text) {
-                entries.append(AuditEntry(id: "netadmin.cert.\(domain).\(name)", title: show(name), detail: "trust settings for \(who)", tag: "Certificate",
-                                          flags: ["can vouch for any website"]))
-                finding("trusted-cert", "Extra trusted certificate: " + show(name), .medium, .possible, asset: show(name) + " (" + domain + ")",
-                        evidence: "\"\(show(name))\" has custom trust settings for \(who).",
+        for (domain, list, who) in [("user", i.userCerts, "your account"), ("admin", i.adminCerts, "all accounts")] {
+            guard let list else { gaps.append("trusted certificates (\(domain))"); continue }
+            for c in list {
+                let short = String(c.sha256.prefix(16))
+                entries.append(AuditEntry(id: "netadmin.cert.\(domain).\(c.sha256)", title: show(c.name), detail: "trust settings for \(who) · SHA-256 \(short)…",
+                                          tag: "Certificate", flags: ["can vouch for any website"]))
+                finding("trusted-cert", "Extra trusted certificate: " + show(c.name), .medium, .possible, asset: show(c.name) + " (" + domain + ", SHA-256 " + short + "…)",
+                        evidence: "\"\(show(c.name))\" (SHA-256 \(c.sha256)) has custom trust settings for \(who).",
                         why: "A certificate trusted this way can vouch for any website, so whoever holds its private key can read and change your encrypted traffic.",
                         fix: "Development tools add these (mkcert, Charles, Proxyman, corporate VPNs). If you don't recognise it, delete it in Keychain Access, and check for a proxy too.",
                         category: .system)
@@ -230,14 +255,20 @@ public enum NetworkAdminAudit {
 
         // Configuration profiles
         let enrolled = i.mdm.map { $0.contains("MDM enrollment: Yes") } ?? false
+        let automated = i.mdm.map { $0.contains("Enrolled via DEP: Yes") } ?? false
         if let data = i.profiles, let list = profiles(data) {
             for p in list {
                 let risky = p.payloads.compactMap { riskyPayloads[$0] }
                 entries.append(AuditEntry(id: "netadmin.profile.\(p.identifier)", title: show(p.name),
                                           detail: (p.organization.map { show($0) + " · " } ?? "") + show(p.identifier), tag: "Profile", flags: risky))
-                if !risky.isEmpty, !enrolled {
-                    finding("profile", "Configuration profile changes trust or traffic", .high, .likely, asset: show(p.name),
-                            evidence: "\(show(p.identifier))" + (p.organization.map { " from " + show($0) } ?? "") + ": " + risky.joined(separator: ", ") + ". This Mac isn't enrolled in device management.",
+                // Franger can't tell which profiles the management server installed: on a managed Mac each one is
+                // still reported, lower, so a hand-installed one isn't hidden among them. Automated enrolment's
+                // own management profile is expected.
+                let isManagementProfile = p.payloads.contains("com.apple.mdm")
+                if !risky.isEmpty, !(automated && isManagementProfile && risky.count == 1) {
+                    finding("profile", "Configuration profile changes trust or traffic", enrolled ? .low : .high, enrolled ? .possible : .likely, asset: show(p.name),
+                            evidence: "\(show(p.identifier))" + (p.organization.map { " from " + show($0) } ?? "") + ": " + risky.joined(separator: ", ") + "."
+                                + (enrolled ? " This Mac is managed, so it may come from your organisation." : " This Mac isn't enrolled in device management."),
                             why: "Profiles installed by hand are a known way for adware and stealers to add a root certificate or proxy and read your traffic.",
                             fix: "If you didn't install it on purpose (for work Wi-Fi or a VPN), remove it in System Settings › General › Device Management.",
                             category: .system)
@@ -247,6 +278,7 @@ public enum NetworkAdminAudit {
         if enrolled { entries.append(AuditEntry(id: "netadmin.mdm", title: "Device management", detail: "enrolled", tag: "Profile")) }
 
         // kubectl's default cluster
+        if i.kubeconfigUnreadable { gaps.append("kubeconfig") }
         if let text = i.kubeconfig {
             let (contexts, current) = kubeContexts(text)
             for c in contexts {
@@ -272,11 +304,21 @@ public enum NetworkAdminAudit {
                             entries: entries, findings: findings,
                             coverage: gaps.isEmpty ? .partial("VPN and remote-management apps are listed with startup items, not here.")
                                                    : .partial("Couldn't check: " + gaps.joined(separator: ", ") + "."),
+                            uncheckedRules: Set(gaps.flatMap { gap -> [String] in
+                                switch gap {
+                                case "proxies": ["netadmin.proxy", "netadmin.pac", "netadmin.pac-http", "netadmin.wpad"]
+                                case "configuration profiles": ["netadmin.profile"]
+                                case "kubeconfig": ["netadmin.kube-prod-default"]
+                                case "DNS": []
+                                default: ["netadmin.trusted-cert"]
+                                }
+                            }),
                             uncheckedEntryPrefixes: gaps.map { gap in
                                 switch gap {
                                 case "proxies": "netadmin.proxy."
                                 case "DNS": "netadmin.dns"
                                 case "configuration profiles": "netadmin.profile."
+                                case "kubeconfig": "netadmin.kube."
                                 default: gap.contains("user") ? "netadmin.cert.user." : "netadmin.cert.admin."
                                 }
                             })

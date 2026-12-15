@@ -352,11 +352,11 @@ extension ScanResult {
                                     state: "all interfaces", changedAt: nil, severityIfAdded: .low, severityIfChanged: .low))
         }
         // New startup items, permission grants and extensions are what an infostealer leaves behind.
-        let addedSeverity: [String: Severity] = ["startup": .medium, "tcc": .medium, "browser": .low]
+        let addedSeverity: [String: Severity] = ["startup": .medium, "tcc": .medium, "browser": .low, "netadmin": .medium]
         for section in auditSections where section.wasChecked {
             for e in section.entries where section.checked(entry: e.id) {
                 out.append(SnapshotItem(kind: section.key, key: e.id, label: "\(e.title) (\(e.tag.lowercased()))",
-                                        state: e.flags.isEmpty ? "present" : e.flags.joined(separator: "; "), changedAt: nil,
+                                        state: e.state ?? (e.flags.isEmpty ? "present" : e.flags.joined(separator: "; ")), changedAt: nil,
                                         severityIfAdded: addedSeverity[section.key] ?? .low, severityIfChanged: .low))
             }
         }

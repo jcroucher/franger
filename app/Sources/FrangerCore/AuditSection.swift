@@ -8,9 +8,13 @@ public struct AuditEntry: Identifiable, Sendable, Hashable {
     public let detail: String
     public let tag: String
     public let flags: [String] // reasons to look closer; empty means nothing stood out
+    /// What history compares between scans, when the flags alone wouldn't show a change (e.g. which DNS servers).
+    /// Redacted text only: it's saved.
+    public let state: String?
 
-    public init(id: String, title: String, detail: String, tag: String, flags: [String] = []) {
+    public init(id: String, title: String, detail: String, tag: String, flags: [String] = [], state: String? = nil) {
         self.id = id
+        self.state = state
         self.title = title
         self.detail = detail
         self.tag = tag
