@@ -59,8 +59,16 @@ import Testing
         #expect(src.names.isEmpty && src.mismatched == ["left-pad → evil-pad", "x → an unusual registry address"])
         // A "name" field without a declared npm: alias is a swap; with one it's an alias.
         try write(#"{"lockfileVersion":3,"packages":{"":{"dependencies":{"nice":"npm:good-pkg@^1"}},"node_modules/nice":{"name":"good-pkg","version":"1.0.0","resolved":"https://registry.npmjs.org/good-pkg/-/good-pkg-1.0.0.tgz"},"node_modules/left-pad":{"name":"evil-pad","version":"1.3.0","resolved":"https://registry.npmjs.org/evil-pad/-/evil-pad-1.3.0.tgz"}}}"#, d + "/z/package-lock.json")
+        try write(#"{"dependencies":{"nice":"npm:good-pkg@^1","left-pad":"^1.3.0"}}"#, d + "/z/package.json")
         let z = try #require(PackageSignals.registrySources(lockfile: d + "/z/package-lock.json"))
         #expect(z.names == ["good-pkg"] && z.mismatched == ["left-pad → evil-pad (undeclared alias)"])
+        // The lockfile can't vouch for a direct dependency's alias, a version swap is caught, an entry without a
+        // download URL is still checked, and an uppercase scheme is still the registry.
+        try write(#"{"dependencies":{"nice":"^1.0.0","alias":"npm:real@1"}}"#, d + "/w/package.json")
+        try write(#"{"lockfileVersion":3,"packages":{"":{"dependencies":{"nice":"npm:evil@1"}},"node_modules/nice":{"name":"evil","version":"1.0.0"},"node_modules/alias":{"version":"1.0.0","resolved":"https://registry.npmjs.org/alias/-/alias-1.0.0.tgz"},"node_modules/a":{"version":"1.0.0","resolved":"HTTPS://registry.npmjs.org/a/-/a-6.6.6.tgz"},"node_modules/b":{"version":"2.0.0+build.1","resolved":"https://registry.npmjs.org/b/-/b-2.0.0.tgz"},"node_modules/c":{"version":"1.0.0","resolved":"hTtP://registry.npmjs.org/c/-/c-1.0.0.tgz"}}}"#, d + "/w/package-lock.json")
+        let w = try #require(PackageSignals.registrySources(lockfile: d + "/w/package-lock.json"))
+        #expect(w.names == ["b"])
+        #expect(w.mismatched == ["a 1.0.0 → version 6.6.6", "alias → not the aliased package package.json asks for", "c → an unusual registry address", "nice → evil (undeclared alias)"])
         #expect(DependencyScan.gitLogHint("package-lock.json") == "`git log -p -- package-lock.json`")
         #expect(DependencyScan.gitLogHint("x`[a](http://e)`/package-lock.json") == "`git log -p` on the lockfile")
         // The mismatch is reported offline, in every check.
