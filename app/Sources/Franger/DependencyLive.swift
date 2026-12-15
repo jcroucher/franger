@@ -98,7 +98,14 @@ extension AppModel {
             }.value
             checkingDependencies = false
             defer {
-                if let again = queuedRecheck { queuedRecheck = nil; recheckDependencies(recordChanges: again) }
+                if scanQueued {
+                    scanQueued = false
+                    queuedRecheck = nil // the scan checks dependencies too
+                    scan()
+                } else if let again = queuedRecheck {
+                    queuedRecheck = nil
+                    recheckDependencies(recordChanges: again)
+                }
             }
             guard var r = result, !isScanning else { return }
             r.dependencyRecord = record

@@ -99,6 +99,8 @@ final class AppModel {
     var checkingDependencies = false
     /// A re-check asked for while one runs (true when it should record changes).
     var queuedRecheck: Bool?
+    /// A full scan asked for while a dependency re-check runs; it starts when the re-check finishes.
+    var scanQueued = false
     /// The registry client when registry checks are on and this run may write Franger's data folder.
     var registry: PackageRegistry? { registryChecks && DependencyInventory.enabled ? PackageRegistry() : nil }
     /// Franger's own SSH agent (off until the user turns it on).
@@ -114,6 +116,8 @@ final class AppModel {
 
     func scan() {
         guard !isScanning else { return }
+        // A dependency re-check has already moved the inventory baseline: let it finish and show its changes first.
+        guard !checkingDependencies else { scanQueued = true; return }
         isScanning = true
         scanProgress = nil
         let roots = self.roots

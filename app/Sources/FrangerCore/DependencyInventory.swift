@@ -62,11 +62,28 @@ public struct DependencyInventory: Sendable {
         public func firstSeen(_ lockfile: String, _ package: DependencyScan.Package) -> Date? {
             firstSeen[lockfile]?[package.key].map { Date(timeIntervalSince1970: $0) }
         }
-        /// This record, with `earlier`'s changes for lockfiles that have none now (or weren't checked this time).
+        /// This record plus `earlier`'s changes not yet shown away: added and updated packages still installed at that
+        /// version, removals not since re-added, and new download hosts. A full scan starts afresh instead.
         public func keepingChanges(from earlier: Record) -> Record {
             var out = self
-            for (path, c) in earlier.changes where !c.isEmpty && (out.changes[path]?.isEmpty ?? true) { out.changes[path] = c }
             for (path, f) in earlier.firstSeen where out.firstSeen[path] == nil { out.firstSeen[path] = f }
+            for (path, old) in earlier.changes where !old.isEmpty {
+                var c = out.changes[path] ?? Changes()
+                let present = out.firstSeen[path] ?? [:]
+                let checkedNow = out.changes[path] != nil // when not checked this time, keep everything
+                func installed(_ name: String, _ version: String) -> Bool {
+                    !checkedNow || present[DependencyScan.Package(name: name, version: version).key] != nil
+                }
+                for p in old.added where installed(p.name, p.version) && !c.added.contains(p) { c.added.append(p) }
+                for u in old.updated where installed(u.name, u.to) && !c.updated.contains(u) && !c.updated.contains(where: { $0.name == u.name }) {
+                    c.updated.append(u)
+                }
+                for p in old.removed where !c.removed.contains(p) && !(checkedNow && present.keys.contains { $0.hasPrefix(p.name + "@") }) {
+                    c.removed.append(p)
+                }
+                for h in old.newHosts where !c.newHosts.contains(h) { c.newHosts.append(h) }
+                out.changes[path] = c
+            }
             return out
         }
     }
