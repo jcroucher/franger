@@ -77,7 +77,9 @@ public final class MonitorEngine {
         if e.kind == .fork {
             // The child starts as a copy of its parent: same program, same ancestry, even if it later daemonises.
             if let child = e.childPid, let exe = e.paths.first?.path {
-                lineage.record(pid: child, exe: exe, ppid: e.process.pid, cwd: lineage.nodes[e.process.pid]?.cwd)
+                // The copy is still the parent's program: an agent's fork is the agent until it runs something else.
+                lineage.record(pid: child, exe: exe, ppid: e.process.pid, cwd: lineage.nodes[e.process.pid]?.cwd,
+                               agent: .some(lineage.nodes[e.process.pid]?.agent))
                 // A fork by the Franger app itself (identified from this event, not a later pid lookup) may be its
                 // secret scan. Any other fork reusing the pid clears it.
                 if trust.isFrangerApp(e.process) {
@@ -287,8 +289,10 @@ public final class MonitorEngine {
     /// An AI coding agent, or a command it ran, opened a credential store or a project's .env file, or changed a
     /// startup item. What an agent reads can go into its model's context, and from there to the AI provider.
     func agentRead(_ a: SensitiveAccess, agent: String, agentPid: Int) {
+        // git and ssh run by the agent reading their own credentials are expected; the agent itself (often node)
+        // reading .npmrc is not, as it isn't installing anything.
         guard !a.trust.isExpected, !excluded(a.process.accessorKey, a.category, at: a.time),
-              !StealerRules.expectedInLineage(a.process, category: a.category, rules: a.rules) else { return }
+              a.process.pid == agentPid || !StealerRules.expectedInLineage(a.process, category: a.category, rules: a.rules) else { return }
         let who = a.process.signingID ?? a.process.displayName
         let path = PathDisplay.familiar(a.path)
         let ran = a.process.pid == agentPid ? agent : "\(who), run by \(agent),"

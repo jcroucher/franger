@@ -225,23 +225,24 @@ struct Lineage {
                           agent: agent ?? old?.agent ?? AgentRules.agent(executable: exe))
     }
 
-    /// The AI agent this process is, or that ran it, when no other script runtime sits in between (a package's
-    /// install script run by an agent is the package's doing, reported as such). Returns the agent and its pid.
+    /// The AI agent this process is, or that ran it, when no other script runtime is involved: one between them (a
+    /// package's install script the agent ran) or above the agent (a program named like an agent, started by a
+    /// package's script) makes it the runtime's doing, reported as such. Returns the agent and its pid.
+    /// Runtimes are judged by the program each process runs now, not the one it was forked from.
     mutating func agent(of pid: Int, live: Bool) -> (name: String, pid: Int)? {
         var current: Int? = pid
         var seen: Set<Int> = []
+        var found: (name: String, pid: Int)?
         for _ in 0..<32 {
-            guard let p = current, p > 1, !seen.contains(p) else { return nil }
+            guard let p = current, p > 1, !seen.contains(p) else { break }
             seen.insert(p)
-            if nodes[p] == nil, live, let exe = Self.path(of: p) {
-                record(pid: p, exe: exe, ppid: Self.parent(of: p), agent: .some(AgentRules.agent(executable: exe)))
-            }
-            guard let node = nodes[p] else { return nil }
-            if let a = node.agent { return (a, p) }
-            if p != pid, node.runtime != nil { return nil }
+            if nodes[p] == nil, live, let exe = Self.path(of: p) { record(pid: p, exe: exe, ppid: Self.parent(of: p)) }
+            guard let node = nodes[p] else { break }
+            if found == nil, let a = node.agent { found = (a, p) }
+            else if p != pid, node.agent == nil, StealerRules.runtime(forExecutable: node.exe) != nil { return nil }
             current = node.ppid
         }
-        return nil
+        return found
     }
 
     /// Drops the least recently seen quarter, so a flood of short-lived processes can't wipe out a running script's

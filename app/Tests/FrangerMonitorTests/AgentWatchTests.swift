@@ -58,4 +58,41 @@ struct AgentWatchTests {
         #expect(incidents.contains { $0.kind == .packageScript && $0.categories == [.sshKey] })
         #expect(!incidents.contains { $0.kind == .agentRead })
     }
+
+    func fork(_ parent: Fixture.Proc, child: Int, seq: Int) -> String {
+        Fixture.line("fork", body: #"{"child":\#(Fixture.process(Fixture.Proc(path: parent.path, pid: child, ppid: parent.pid)))}"#,
+                     proc: parent, seq: seq, global: seq)
+    }
+
+    @Test func commandsRunThroughAShellAreTheAgents() throws {
+        // Claude (node, 200) forks; the copy execs zsh, which forks and execs cat to read a .env and an AWS file.
+        let agentNode = Fixture.Proc(path: "/opt/homebrew/bin/node", signingID: "node", platform: false, flags: 0x2, pid: 200, ppid: 100)
+        let shellCopy = Fixture.Proc(path: "/opt/homebrew/bin/node", signingID: "node", platform: false, flags: 0x2, pid: 300, ppid: 200)
+        let zsh = Fixture.Proc(path: "/bin/zsh", signingID: "com.apple.zsh", pid: 300, ppid: 200)
+        let lines = claude + [fork(agentNode, child: 300, seq: 2),
+                              Fixture.exec("/bin/zsh", args: ["zsh", "-c", "cat .env"], proc: shellCopy, seq: 3, global: 3),
+                              fork(zsh, child: 301, seq: 4),
+                              Fixture.exec("/bin/cat", args: ["cat", ".env"], proc: Fixture.Proc(path: "/bin/zsh", signingID: "com.apple.zsh", pid: 301, ppid: 300), seq: 5, global: 5),
+                              Fixture.open("\(h)/.aws/credentials", proc: cmd(301, ppid: 300), seq: 6, global: 6),
+                              // The agent itself (node) reading .npmrc isn't an install.
+                              Fixture.open("\(h)/.npmrc", proc: agentNode, seq: 7, global: 7)]
+        let (_, engine) = try Fixture.run(lines)
+        let incidents = engine.drain().incidents
+        #expect(incidents.contains { $0.kind == .agentRead && $0.categories == [.cloudCredentials] })
+        #expect(incidents.contains { $0.kind == .agentRead && $0.categories == [.packageTokens] })
+        #expect(!incidents.contains { $0.kind == .packageScript })
+    }
+
+    @Test func agentNamedProgramUnderAPackageScriptIsThePackages() throws {
+        // An install script starts a program it named "claude": a package script, not an agent.
+        let npm = Fixture.Proc(path: "/bin/zsh", signingID: "com.apple.zsh", pid: 200, ppid: 100)
+        let fake = Fixture.Proc(path: "/private/tmp/x/claude", signingID: nil, platform: false, flags: 0x2, pid: 400, ppid: 200)
+        let lines = [Fixture.exec("/opt/homebrew/bin/node", args: ["node", "/opt/homebrew/bin/npm", "install"], proc: npm, seq: 1, global: 1),
+                     Fixture.exec("/private/tmp/x/claude", args: ["claude"], proc: fake, seq: 2, global: 2),
+                     Fixture.open("\(h)/.ssh/id_ed25519", proc: fake, seq: 3, global: 3)]
+        let (_, engine) = try Fixture.run(lines)
+        let incidents = engine.drain().incidents
+        #expect(incidents.contains { $0.kind == .packageScript && $0.categories == [.sshKey] })
+        #expect(!incidents.contains { $0.kind == .agentRead })
+    }
 }
