@@ -501,7 +501,7 @@ The source can be public before M5, marked as pre-release and not independently 
 **Settled:**
 
 - the name (Franger);
-- the licence for Franger's own code: Apache-2.0;
+- the licence for Franger's own code: Apache-2.0, copyright Shincro Tech; signed releases are published through CCFuse;
 - the Dotenvx format, implemented natively rather than using its CLI;
 - YubiKey via FIDO2 hmac-secret rather than PIV;
 - hardware-bound key wrapping rather than approval-only;

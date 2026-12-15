@@ -107,4 +107,4 @@ More detail:
 
 ## Licence
 
-Franger's own code is under the [Apache License 2.0](LICENSE). Bundled and linked components keep their own licences.
+Copyright 2026 Shincro Tech. Franger's own code is under the [Apache License 2.0](LICENSE). Bundled and linked components keep their own licences.
