@@ -135,6 +135,13 @@ public enum NetworkAdminAudit {
         return (contexts, current?.isEmpty == true ? nil : current)
     }
 
+    /// A configuration-file address without its login, query and fragment.
+    static func configURL(_ raw: String) -> String {
+        let noLogin = GitConfigAudit.withoutLogin(raw)
+        guard let cut = noLogin.firstIndex(where: { $0 == "?" || $0 == "#" }) else { return noLogin }
+        return String(noLogin[..<cut]) + " (with parameters, not shown)"
+    }
+
     static func looksProduction(_ s: String) -> Bool {
         s.lowercased().range(of: #"(^|[^a-z])(prod|production|prd|live)([^a-z]|$)"#, options: .regularExpression) != nil
     }
@@ -196,10 +203,14 @@ public enum NetworkAdminAudit {
                 entries.append(AuditEntry(id: "netadmin.proxy.\(label)", title: label, detail: show(value), tag: "Proxy",
                                           flags: ["traffic goes through it"], state: show(value)))
             }
-            if let pac = p.autoConfigURL {
-                let insecure = pac.lowercased().hasPrefix("http://")
+            if let raw = p.autoConfigURL {
+                let insecure = raw.lowercased().hasPrefix("http://")
+                // Shown and saved as scheme, host, port and path only: a query or fragment can carry a token. A hash of
+                // the whole address still lets history see it change.
+                let pac = configURL(raw)
+                let fingerprint = SHA256.hash(data: Data(raw.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
                 entries.append(AuditEntry(id: "netadmin.proxy.pac", title: "Automatic proxy configuration", detail: show(pac), tag: "Proxy",
-                                          flags: insecure ? ["fetched without encryption"] : [], state: show(pac)))
+                                          flags: insecure ? ["fetched without encryption"] : [], state: show(pac) + " #" + fingerprint))
                 if !insecure {
                     finding("pac", "Proxy settings come from a configuration file", .low, .possible, asset: show(pac),
                             evidence: "The automatic proxy configuration file comes from \(show(pac)).",
@@ -266,7 +277,8 @@ public enum NetworkAdminAudit {
                 // own management profile is expected.
                 let isManagementProfile = p.payloads.contains("com.apple.mdm")
                 if !risky.isEmpty, !(automated && isManagementProfile && risky.count == 1) {
-                    finding("profile", "Configuration profile changes trust or traffic", enrolled ? .low : .high, enrolled ? .possible : .likely, asset: show(p.name),
+                    finding("profile", "Configuration profile changes trust or traffic", enrolled ? .low : .high, enrolled ? .possible : .likely,
+                            asset: show(p.name) + " (" + show(p.identifier) + ")",
                             evidence: "\(show(p.identifier))" + (p.organization.map { " from " + show($0) } ?? "") + ": " + risky.joined(separator: ", ") + "."
                                 + (enrolled ? " This Mac is managed, so it may come from your organisation." : " This Mac isn't enrolled in device management."),
                             why: "Profiles installed by hand are a known way for adware and stealers to add a root certificate or proxy and read your traffic.",

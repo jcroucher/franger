@@ -36,6 +36,10 @@ import Testing
         // Logins in addresses are never shown or stored.
         let text = s.findings.map { $0.asset + $0.evidence }.joined() + s.entries.map { $0.id + $0.title + $0.detail }.joined()
         #expect(!text.contains("secret") && !text.contains("sss"))  // redacted before shortening
+        let tokenPAC = NetworkAdminAudit.section(.init(proxy: "ProxyAutoConfigEnable : 1\nProxyAutoConfigURLString : https://pac.example/p.pac?token=abc123#x\n"))
+        let pacText = tokenPAC.findings.map { $0.asset + $0.evidence }.joined() + tokenPAC.entries.map { $0.detail + ($0.state ?? "") }.joined()
+        #expect(!pacText.contains("abc123") && pacText.contains("https://pac.example/p.pac"))
+        #expect(s.findings.first { $0.rule == "netadmin.profile" }?.asset.contains("com.ads.helper") == true)
         #expect(s.coverage == .partial("VPN and remote-management apps are listed with startup items, not here."))
 
         // On a managed Mac a risky profile is still reported, lower. Nothing gathered: gaps are named and their
