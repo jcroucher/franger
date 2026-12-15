@@ -131,7 +131,12 @@ struct ProjectDetail: View {
             } else {
                 Table(project.envFiles, selection: $selectedFile) {
                     TableColumn("File") { f in
-                        Label(f.relativePath, systemImage: f.kind == .dotenvxKeys ? "key" : "doc.text").lineLimit(1)
+                        HStack(spacing: 6) {
+                            Label(f.relativePath, systemImage: f.kind == .dotenvxKeys ? "key" : "doc.text").lineLimit(1)
+                                .foregroundStyle(f.ignored ? .secondary : .primary)
+                            if f.ignored { Text("ignored").font(.caption).foregroundStyle(.tertiary) }
+                        }
+                        .help(f.ignored ? "Ignored in Settings: no findings about this file" : "")
                     }
                     .width(min: 120, ideal: 180)
                     TableColumn("Kind") { f in Text(f.kind.rawValue).foregroundStyle(f.kind == .template ? .secondary : .primary) }

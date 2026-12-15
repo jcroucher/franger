@@ -257,6 +257,8 @@ struct SettingsView: View {
                     Button("Add Folder…") { picking = true }
                         .buttonStyle(PillButtonStyle(colors: Section.projects.colors, compact: true))
                 }
+                ChecksCard()
+                IgnoredFilesCard()
                 RunModeCard()
                 Card(title: "Privacy", symbol: "hand.raised") {
                     Label("Everything stays on this Mac. Franger makes no network connections.", systemImage: "wifi.slash")

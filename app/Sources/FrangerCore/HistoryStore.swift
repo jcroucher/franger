@@ -138,7 +138,14 @@ public final class HistoryStore {
                               .text(f.asset), .optText(f.path), .text(f.evidence), .real(now.timeIntervalSince1970), .real(now.timeIntervalSince1970)])
                 }
             }
+            let ignoredIDs = Set(r.ignoredFindings.map(\.id))
             for (id, s) in stored where !s.resolved && !currentIDs.contains(id) {
+                // Ignored, or its check turned off: closed without a "resolved" event, since nothing was fixed.
+                if ignoredIDs.contains(id) || r.turnedOffRulePrefixes.contains(where: { s.rule.hasPrefix($0) })
+                    || s.path.map({ r.ignoredPaths.contains($0) }) == true {
+                    try run("UPDATE findings SET resolved_at=? WHERE id=?", [.real(now.timeIntervalSince1970), .text(id)])
+                    continue
+                }
                 guard r.covers(rule: s.rule, category: s.category, path: s.path) else { continue }
                 try run("UPDATE findings SET resolved_at=? WHERE id=?", [.real(now.timeIntervalSince1970), .text(id)])
                 let asset = id.split(separator: "|", maxSplits: 1).last.map(String.init) ?? ""
@@ -188,6 +195,21 @@ public final class HistoryStore {
             try prune(now: now)
             try exec("COMMIT")
             return Outcome(scanID: scanID, isBaseline: baseline, firstSeen: firstSeen, newFindings: newCount, resolvedFindings: resolvedCount)
+        } catch {
+            try? exec("ROLLBACK")
+            throw error
+        }
+    }
+
+    /// Closes open findings the user has chosen to ignore (or whose check they turned off), without a "resolved"
+    /// event: nothing was fixed. They reopen if the user stops ignoring them and a scan finds them again.
+    public func close(findingIDs: [String], at now: Date = Date()) throws {
+        try exec("BEGIN IMMEDIATE")
+        do {
+            for id in findingIDs {
+                try run("UPDATE findings SET resolved_at=? WHERE id=? AND resolved_at IS NULL", [.real(now.timeIntervalSince1970), .text(id)])
+            }
+            try exec("COMMIT")
         } catch {
             try? exec("ROLLBACK")
             throw error
@@ -379,9 +401,12 @@ extension ScanResult {
 
     /// Whether this scan looked at what a stored item describes, so its absence means it is gone.
     func coversSnapshot(kind: String, key: String) -> Bool {
-        switch kind {
+        if hiddenSections.contains(where: { $0.key == kind }) || turnedOffSectionKinds.contains(kind) { return false } // check turned off
+        return switch kind {
         case "project": isInScannedRoot(key)
-        case "credential": !credentials.contains { $0.path == key && $0.state == .unknown }
+        case "credential":
+            !credentials.contains { $0.path == key && $0.state == .unknown }
+                && (checkedShellHistory || !CredentialInventory.historyFiles.contains { key.hasSuffix("/" + $0) })
         case let k where auditSections.contains(where: { $0.key == k }): auditSections.first { $0.key == k }!.checked(entry: key)
         case "audit": !auditChecks.contains { $0.key == key && $0.status == .unknown }
         default: true

@@ -30,6 +30,8 @@ public struct EnvFile: Identifiable, Sendable, Hashable {
     public let trackedInGit: Bool?       // nil: not a git repo / index unreadable
     public let ignoredByGitignore: Bool? // approximate; nil when no .gitignore
     public let modified: Date?
+    /// The user's settings ignore this file (ScanSettings): it's still listed, but leaves project status alone.
+    public var ignored = false
 
     public var protection: Protection {
         guard kind == .environment else { return .notApplicable }

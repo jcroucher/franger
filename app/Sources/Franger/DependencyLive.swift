@@ -112,9 +112,10 @@ extension AppModel {
             let firstSeen = Dictionary(r.findings.map { ($0.id, $0.firstSeen) }, uniquingKeysWith: { a, _ in a })
             let old = Set(r.auditSections.first { $0.key == "deps" }?.findings.map(\.id) ?? [])
             r.auditSections = r.auditSections.filter { $0.key != "deps" } + [section]
+            r.ignoredFindings = r.ignoredFindings.filter { !old.contains($0.id) }
             r.findings = (r.findings.filter { !old.contains($0.id) } + section.findings.map { f in firstSeen[f.id].map(f.withFirstSeen) ?? f })
                 .sorted { ($0.severity, $1.title) > ($1.severity, $0.title) }
-            result = r
+            setResult(r)
         }
     }
 }

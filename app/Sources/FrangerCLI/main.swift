@@ -16,6 +16,7 @@ if args.first == "scan-history" { exit(runHistoryScanCommand(Array(args.dropFirs
 if args.first == "check-actions" { exit(runActionsCommand(Array(args.dropFirst()))) }
 if args.first == "check-code" { exit(runCodeCommand(Array(args.dropFirst()))) }
 if args.first == "canary" { exit(runCanaryCommand(Array(args.dropFirst()))) }
+if args.first == "settings" { exit(runSettingsCommand(Array(args.dropFirst()))) }
 if args.first == "report" {
     // frangerctl report   the last seven days from the history database (scans recorded by the app or scan --record)
     do {
@@ -28,13 +29,14 @@ if args.first == "report" {
     }
 }
 guard args.first == "scan" else {
-    print("usage:\n  frangerctl scan [--record] [PROJECT_ROOT ...]\n  frangerctl credentials [--home DIR]\n  frangerctl credentials scrub-history FILE [--yes]\n  frangerctl report\n" + sshUsage + "\n" + agentUsage + "\n" + depsUsage + "\n" + repoCheckUsage + "\n" + actionsUsage + "\n" + codeUsage + "\n" + historyScanUsage + "\n" + canaryUsage + "\n" + installUsage + "\n" + secretsUsage + "\n" + monitorUsage)
+    print("usage:\n  frangerctl scan [--record] [PROJECT_ROOT ...]\n  frangerctl credentials [--home DIR]\n  frangerctl credentials scrub-history FILE [--yes]\n  frangerctl report\n" + settingsUsage + "\n" + sshUsage + "\n" + agentUsage + "\n" + depsUsage + "\n" + repoCheckUsage + "\n" + actionsUsage + "\n" + codeUsage + "\n" + historyScanUsage + "\n" + canaryUsage + "\n" + installUsage + "\n" + secretsUsage + "\n" + monitorUsage)
     exit(2)
 }
 args.removeFirst()
 let recordHistory = args.contains("--record")
 args.removeAll { $0 == "--record" }
-var result = Scanner.run(roots: args)
+let settings = ScanSettings.load()
+var result = Scanner.run(roots: args, settings: settings)
 var historyNote: String?
 if recordHistory {
     do {
@@ -56,7 +58,8 @@ for p in result.projects {
     print("  \(p.name) [\(p.frameworks.joined(separator: ", "))] env files: \(p.envFiles.count)")
     for f in p.envFiles {
         print("     \(f.relativePath)  \(f.kind.rawValue) · \(f.protection.rawValue) · \(f.variableNames.count) vars · mode \(f.permissionString)"
-              + (f.trackedInGit == true ? " · TRACKED" : "") + (f.ignoredByGitignore == true ? " · ignored" : ""))
+              + (f.trackedInGit == true ? " · TRACKED" : "") + (f.ignoredByGitignore == true ? " · gitignored" : "")
+              + (f.ignored ? " · ignored by your settings" : ""))
     }
 }
 print("\nListening on all interfaces: " + result.listeners.filter(\.isAllInterfaces).map { "\($0.command):\($0.port)" }.joined(separator: ", "))
@@ -74,5 +77,10 @@ for s in result.auditSections {
 print("\nFindings: \(result.findings.count)")
 for f in result.findings {
     print("  [\(f.severity.label)] \(f.title) — \(f.asset)\n      \(f.evidence)")
+}
+if !result.ignoredFindings.isEmpty || !settings.disabledChecks.isEmpty {
+    print("\nNot shown: \(result.ignoredFindings.count) finding(s) your settings ignore"
+          + (settings.disabledChecks.isEmpty ? "" : "; checks turned off: " + settings.disabledChecks.map(\.title).sorted().joined(separator: ", "))
+          + " (frangerctl settings)")
 }
 if let historyNote { print("\n" + historyNote) }

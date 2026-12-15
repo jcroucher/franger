@@ -9,9 +9,9 @@ public struct Project: Identifiable, Sendable, Hashable {
     public let envFiles: [EnvFile]
     public var codeScan: CodeScan? = nil // nil: Gitleaks not available
 
-    public var plaintextEnvFiles: [EnvFile] { envFiles.filter { $0.protection == .plaintext || $0.protection == .partial } }
+    public var plaintextEnvFiles: [EnvFile] { envFiles.filter { !$0.ignored && ($0.protection == .plaintext || $0.protection == .partial) } }
     public var isProtected: Bool {
-        let real = envFiles.filter { $0.kind == .environment && $0.protection != .empty }
+        let real = envFiles.filter { !$0.ignored && $0.kind == .environment && $0.protection != .empty }
         return !real.isEmpty && real.allSatisfy { $0.protection == .encrypted } && !envFiles.contains { $0.kind == .dotenvxKeys }
     }
 }

@@ -110,6 +110,33 @@ final class AppModel {
         roots = Self.loadRoots()
     }
 
+    /// Checks to run and files to ignore (settings.json in Franger's data folder, shared with frangerctl).
+    var settings = ScanSettings.load() {
+        didSet {
+            guard settings != oldValue else { return }
+            do { try settings.save(); settingsError = nil } catch { settingsError = "Couldn't save the settings: \(error.localizedDescription)" }
+            if let r = result { setResult(r) } // ignoring, or turning a check off, shows at once
+            // Findings now hidden leave the open list (the weekly report reads it) without waiting for a scan.
+            let hidden = result?.ignoredFindings.map(\.id) ?? []
+            if !hidden.isEmpty, !history.disabled { Task.detached { try? HistoryStore().close(findingIDs: hidden) } }
+        }
+    }
+    var settingsError: String?
+
+    /// Every change to the shown scan goes through here, so the settings always apply.
+    func setResult(_ r: ScanResult) {
+        var r = r
+        settings.apply(to: &r)
+        result = r
+    }
+
+    /// A check turned on after the last scan needs a scan to show anything.
+    func needsScan(for check: ScanSettings.Check) -> Bool {
+        guard let r = result, settings.isOn(check) else { return false }
+        if check == .shellHistory { return !r.checkedShellHistory }
+        return check.sectionKey.map { key in !r.auditSections.contains { $0.key == key } } ?? false
+    }
+
     var findings: [Finding] { result?.findings ?? [] }
 
     func count(_ severity: Severity) -> Int { findings.filter { $0.severity == severity }.count }
@@ -122,6 +149,7 @@ final class AppModel {
         scanProgress = nil
         let roots = self.roots
         let registry = self.registry
+        let settings = self.settings
         let report: @Sendable (ScanProgress) -> Void = { p in
             Task { @MainActor [weak self] in
                 // Updates come from several threads: keep only newer ones.
@@ -131,7 +159,7 @@ final class AppModel {
         }
         Task {
             let (r, h) = await Task.detached(priority: .userInitiated) { () -> (ScanResult, HistoryState) in
-                var r = Scanner.run(roots: roots, registry: registry, progress: report)
+                var r = Scanner.run(roots: roots, registry: registry, settings: settings, progress: report)
                 let h = HistoryState.record(&r)
                 return (r, h)
             }.value
@@ -158,10 +186,11 @@ final class AppModel {
             if var r = result {
                 let firstSeen = Dictionary(r.findings.map { ($0.id, $0.firstSeen) }, uniquingKeysWith: { a, _ in a })
                 r.ssh = report
+                r.ignoredFindings = r.ignoredFindings.filter { !$0.rule.hasPrefix("ssh.") }
                 r.findings = (r.findings.filter { !$0.rule.hasPrefix("ssh.") }
                     + SSHInventory.findings(from: report).map { f in firstSeen[f.id].map(f.withFirstSeen) ?? f })
                     .sorted { ($0.severity, $1.title) > ($1.severity, $0.title) }
-                result = r
+                setResult(r)
             }
             isCheckingSSHAgents = false
         }

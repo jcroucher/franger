@@ -46,7 +46,8 @@ public enum CredentialInventory {
             ?? FileManager.default.homeDirectoryForCurrentUser.path
     }
 
-    public static func scan(home: String = defaultHome) -> [CredentialItem] {
+    /// `includeHistory`: false leaves shell history files unread (the user turned that check off).
+    public static func scan(home: String = defaultHome, includeHistory: Bool = true) -> [CredentialItem] {
         var items: [CredentialItem] = []
         for rule in fileRules {
             for rel in rule.paths {
@@ -55,7 +56,7 @@ public enum CredentialInventory {
                 items.append(item)
             }
         }
-        items += historyFiles.compactMap { checkHistory(home + "/" + $0, home: home) }
+        if includeHistory { items += historyFiles.compactMap { checkHistory(home + "/" + $0, home: home) } }
         items += StartupAudit.shellFiles.compactMap { checkHistory(home + "/" + $0, home: home, kind: .shellConfig) }
         items += sshKeys(home: home)
         return items

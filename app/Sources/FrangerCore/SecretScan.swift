@@ -17,6 +17,8 @@ public struct CodeScan: Sendable, Hashable {
 
     public var state: State
     public var secrets: [CodeSecret] = []
+    /// Matches in files the user's settings ignore.
+    public var ignoredSecrets: [CodeSecret] = []
     public var hasSuppressionFile = false
 }
 

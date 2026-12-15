@@ -18,6 +18,13 @@ enum DevSnapshots {
         if let image = panel.nsImage, let tiff = image.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff) {
             try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: dir).appendingPathComponent("0-menubar.png"))
         }
+        // The settings cards below the fold, rendered offscreen the same way.
+        let cards = ImageRenderer(content: VStack(spacing: 20) { ChecksCard(); IgnoredFilesCard() }.environment(model).frame(width: 760)
+            .padding(20).preferredColorScheme(.dark).background(Color(white: 0.16)))
+        cards.scale = 2
+        if let image = cards.nsImage, let tiff = image.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff) {
+            try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: dir).appendingPathComponent("8b-settings-checks.png"))
+        }
         // The SSH fix sheet for the first passphrase finding, rendered offscreen the same way.
         if let ssh = model.result?.ssh, let f = model.findings.first(where: { $0.rule == "credentials.ssh-no-passphrase" }) {
             let plans = SSHRemediation.plans(for: f, report: ssh)

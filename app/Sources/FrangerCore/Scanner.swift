@@ -14,6 +14,23 @@ public struct ScanResult: Sendable {
     public var auditSections: [AuditSection] = [] // persistence, privacy permissions, browsers (PLAN §5.4)
     public var projects: [Project] = []
     public var findings: [Finding] = []
+    /// Findings the user's settings hide (an ignored file, or a check turned off), kept so a settings change can
+    /// bring them back without a new scan.
+    public var ignoredFindings: [Finding] = []
+    /// Sections of checks turned off since the scan ran.
+    public var hiddenSections: [AuditSection] = []
+    /// Rules of checks that are off: their earlier findings aren't resolved, just no longer followed.
+    public var turnedOffRulePrefixes: [String] = []
+    /// Section keys of checks that are off (whether or not they ran).
+    public var turnedOffSectionKinds: Set<String> {
+        Set(ScanSettings.Check.allCases.compactMap { c in
+            c.sectionKey.flatMap { key in turnedOffRulePrefixes.contains(key + ".") ? key : nil }
+        })
+    }
+    /// Files the settings ignore (from this scan's findings).
+    public var ignoredPaths: Set<String> = []
+    /// Whether shell history was read this scan.
+    public var checkedShellHistory = true
     public var secretScanner: SecretScan.Tool?
     public var dependencyScanner: DependencyScan.Tool?
     public var codeScanner: CodePatternScan.Tool?
@@ -65,7 +82,8 @@ public enum Scanner {
 
     /// `registry`: the opt-in registry lookups for new and direct dependencies (PackageRegistry); nil keeps the scan offline.
     /// `progress` is called from the scanning thread (and, during the secret scan, from its worker threads).
-    public static func run(roots: [String], registry: PackageRegistry? = nil,
+    /// `settings`: checks turned off don't run; ignored files are left out of findings (ScanSettings.apply).
+    public static func run(roots: [String], registry: PackageRegistry? = nil, settings: ScanSettings = ScanSettings(),
                            progress: @escaping @Sendable (ScanProgress) -> Void = { _ in }) -> ScanResult {
         let report = Reporter(progress)
         var r = ScanResult()
@@ -78,12 +96,17 @@ public enum Scanner {
         report.step(steps[2])
         r.launchItems = demo ? ScanDemo.launchItems(home: CredentialInventory.defaultHome) : Persistence.launchItems()
         report.step(steps[3])
-        r.credentials = CredentialInventory.scan(home: CredentialInventory.defaultHome)
+        r.checkedShellHistory = settings.isOn(.shellHistory)
+        r.credentials = CredentialInventory.scan(home: CredentialInventory.defaultHome, includeHistory: r.checkedShellHistory)
         report.step(steps[4])
         r.ssh = SSHInventory.scan()
         report.step(steps[5])
         let remoteLogin = r.auditChecks.first { $0.key == "ssh" }.flatMap { $0.status == .unknown ? nil : $0.status == .warning }
-        r.auditSections = [StartupAudit.run(remoteLoginOn: remoteLogin), PrivacyPermissions.run(), BrowserExtensions.run(), GitConfigAudit.run(), NetworkAdminAudit.run(), AgentConfigAudit.run()]
+        r.auditSections = [StartupAudit.run(remoteLoginOn: remoteLogin), PrivacyPermissions.run()]
+        if settings.isOn(.browserExtensions) { r.auditSections.append(BrowserExtensions.run()) }
+        if settings.isOn(.gitSettings) { r.auditSections.append(GitConfigAudit.run()) }
+        if settings.isOn(.networkTrust) { r.auditSections.append(NetworkAdminAudit.run()) }
+        if settings.isOn(.agentSettings) { r.auditSections.append(AgentConfigAudit.run()) }
         report.step(steps[6])
         r.projects = ProjectDiscovery.discover(roots: roots) { found in
             report.step(steps[6], detail: "\(found.count) found so far", projects: found)
@@ -109,13 +132,15 @@ public enum Scanner {
         report.step(steps[9])
         r.auditSections.append(RepoOpenCheck.section(projects: paths))
         report.step(steps[10])
-        r.auditSections.append(ActionsCheck.section(projects: paths))
-        r.codeScanner = CodePatternScan.locate()
-        report.step(steps[11], detail: r.codeScanner == nil ? nil : ofTotal(0))
-        r.auditSections.append(CodePatternScan.section(projects: paths, tool: r.codeScanner) { done in
-            report.step(steps[11], within: Double(done) / Double(max(total, 1)),
-                        detail: ofTotal(done) + (done < total ? ": " + (paths[done] as NSString).lastPathComponent : ""))
-        })
+        if settings.isOn(.githubActions) { r.auditSections.append(ActionsCheck.section(projects: paths)) }
+        if settings.isOn(.codePatterns) {
+            r.codeScanner = CodePatternScan.locate()
+            report.step(steps[11], detail: r.codeScanner == nil ? nil : ofTotal(0))
+            r.auditSections.append(CodePatternScan.section(projects: paths, tool: r.codeScanner) { done in
+                report.step(steps[11], within: Double(done) / Double(max(total, 1)),
+                            detail: ofTotal(done) + (done < total ? ": " + (paths[done] as NSString).lastPathComponent : ""))
+            })
+        }
         report.step(steps[12])
         r.auditSections.append(Canaries.section())
         let firewallOn: Bool? = r.auditChecks.first { $0.key == "firewall" }.map { $0.status == .pass }
@@ -128,6 +153,7 @@ public enum Scanner {
             + ProjectDiscovery.findings(from: r.projects)
             + SecretScan.findings(from: r.projects, toolAvailable: r.secretScanner != nil))
             .sorted { ($0.severity, $1.title) > ($1.severity, $0.title) }
+        settings.apply(to: &r)
         r.finishedAt = Date()
         return r
     }

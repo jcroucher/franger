@@ -49,6 +49,9 @@ struct FindingDetail: View {
                     Button("Show in Finder") { model.reveal(path) }
                 }
                 Spacer()
+                if let path = finding.path {
+                    IgnoreMenu(path: path) { model.selectedFinding = nil; dismiss() }
+                }
                 if finding.rule == "credentials.shell-history", let path = finding.path, HistoryScrub.isHistoryFile(path) {
                     HistoryScrubButton(path: path)
                 }
@@ -108,6 +111,13 @@ struct FindingsView: View {
                 .scrollContentBackground(.hidden)
                 .padding(.vertical, 6)
                 .glass()
+            }
+            if let hidden = model.result?.ignoredFindings.filter({ categories.contains($0.category) }), !hidden.isEmpty {
+                HStack(spacing: 6) {
+                    Label("\(hidden.count) more hidden by your settings (ignored files or checks turned off).", systemImage: "eye.slash")
+                    Button("Settings") { model.section = .settings }.buttonStyle(.link)
+                }
+                .font(.caption).foregroundStyle(.secondary)
             }
             Label("Env files are checked by Franger; other project files by Gitleaks, which ships with Franger. Git history is a separate check: `frangerctl scan-history`.", systemImage: "info.circle")
                 .font(.caption).foregroundStyle(.secondary)
