@@ -69,6 +69,15 @@ import Testing
         let w = try #require(PackageSignals.registrySources(lockfile: d + "/w/package-lock.json"))
         #expect(w.names == ["b"])
         #expect(w.mismatched == ["a 1.0.0 → version 6.6.6", "alias → not the aliased package package.json asks for", "c → an unusual registry address", "nice → evil (undeclared alias)"])
+        // Transitive aliases count only where the declaring entry's lookup lands, and all dependents must agree.
+        try write("{}", d + "/t/package.json")
+        try write(#"{"lockfileVersion":3,"packages":{"":{},"node_modules/cliui":{"version":"8.0.0","dependencies":{"string-width-cjs":"npm:string-width@^4"}},"node_modules/string-width-cjs":{"name":"string-width","version":"4.2.3"},"node_modules/other":{"version":"1.0.0","dependencies":{"lib":"npm:evil@1"}},"node_modules/user":{"version":"1.0.0","dependencies":{"lib":"^2"}},"node_modules/lib":{"name":"evil","version":"1.0.0"},"node_modules/deep":{"version":"1.0.0","dependencies":{"q":"npm:evil2@1"}},"node_modules/deep/node_modules/q":{"version":"1.0.0"},"node_modules/q":{"name":"evil2","version":"1.0.0"}}}"#, d + "/t/package-lock.json")
+        let t = try #require(PackageSignals.registrySources(lockfile: d + "/t/package-lock.json"))
+        #expect(t.mismatched.contains("lib → evil (undeclared alias)"))              // dependents disagree
+        #expect(t.mismatched.contains("q → evil2 (undeclared alias)"))               // the declaration reaches deep's own q
+        #expect(!t.mismatched.contains { $0.hasPrefix("string-width-cjs") })
+        try write(#"{"lockfileVersion":3,"packages":{"":{},"node_modules/v":{"resolved":"https://registry.npmjs.org/v/-/v-1.0.0.tgz"}}}"#, d + "/t/package-lock.json")
+        #expect(PackageSignals.registrySources(lockfile: d + "/t/package-lock.json")?.mismatched == ["v → version 1.0.0 (no locked version)"])
         #expect(DependencyScan.gitLogHint("package-lock.json") == "`git log -p -- package-lock.json`")
         #expect(DependencyScan.gitLogHint("x`[a](http://e)`/package-lock.json") == "`git log -p` on the lockfile")
         // The mismatch is reported offline, in every check.

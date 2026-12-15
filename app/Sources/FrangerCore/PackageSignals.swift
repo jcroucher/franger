@@ -183,6 +183,36 @@ public enum PackageSignals {
         return out
     }
 
+    /// What each installed entry is asked for: entry key → the package names its dependents request (the alias target
+    /// for "npm:" specs, else the folder name). Each dependent's request is resolved with node's lookup (its own
+    /// node_modules, then each parent's, up to the top), so a declaration only vouches for the folder it reaches.
+    /// The root entry is left out: package.json is the authority for the project's own dependencies.
+    static func dependencyRequests(_ packages: [String: Any]) -> [String: [String]] {
+        var out: [String: [String]] = [:]
+        for (dependent, value) in packages where !dependent.isEmpty {
+            guard let v = value as? [String: Any] else { continue }
+            for field in ["dependencies", "optionalDependencies", "peerDependencies"] {
+                for (folder, spec) in v[field] as? [String: Any] ?? [:] {
+                    let s = spec as? String ?? ""
+                    let wanted = s.hasPrefix("npm:") ? LockfileSources.packageName(fromSpec: String(s.dropFirst(4))) : folder
+                    // node_modules/a/node_modules/b depending on f: try …/b/node_modules/f, …/a/node_modules/f, node_modules/f.
+                    var base = dependent
+                    while true {
+                        let candidate = (base.isEmpty ? "" : base + "/") + "node_modules/" + folder
+                        if packages[candidate] != nil { out[candidate, default: []].append(wanted); break }
+                        guard let r = base.range(of: "/node_modules/", options: .backwards) else {
+                            if base.isEmpty { break }
+                            base = ""
+                            continue
+                        }
+                        base = String(base[..<r.lowerBound])
+                    }
+                }
+            }
+        }
+        return out
+    }
+
     /// Public registry names, plus package-lock entries whose registry download isn't the package they're filed
     /// under: a different package, an undeclared "alias", or a registry URL npm would read differently. Each is
     /// how an edited lockfile swaps the code a familiar name installs.
@@ -204,7 +234,7 @@ public enum PackageSignals {
                     for (folder, spec) in mroot[key] as? [String: Any] ?? [:] { direct[folder] = spec as? String ?? "" }
                 }
             }
-            let transitive = declaredAliases(packages.filter { !$0.key.isEmpty })
+            let requests = dependencyRequests(packages)
             var out: Set<String> = [], mismatched: Set<String> = []
             func show(_ s: String) -> String { DependencyScan.display(s, limit: 80) }
             for (key, value) in packages where key.contains("node_modules/") {
@@ -217,7 +247,9 @@ public enum PackageSignals {
                     if topLevel, let spec = direct[folder] {
                         declared = spec.hasPrefix("npm:") && LockfileSources.packageName(fromSpec: String(spec.dropFirst(4))) == n
                     } else {
-                        declared = transitive.contains(folder + "|" + n)
+                        // Every entry that resolves to this folder must ask for the same alias.
+                        let r = requests[key] ?? []
+                        declared = !r.isEmpty && r.allSatisfy { $0 == n }
                     }
                     guard declared else { mismatched.insert(show(folder) + " → " + show(n) + " (undeclared alias)"); continue }
                     entry = n
@@ -226,11 +258,18 @@ public enum PackageSignals {
                     // package.json asks for an alias, but the lockfile installs the folder's own name.
                     mismatched.insert(show(folder) + " → not the aliased package package.json asks for")
                     continue
+                } else if let r = requests[key], r.contains(where: { $0 != folder }) {
+                    mismatched.insert(show(folder) + " → not the aliased package a dependent asks for")
+                    continue
                 }
                 guard let resolved = v["resolved"] as? String, let tarball = registryTarball(resolved) else { continue }
                 switch tarball {
                 case .name(let n, let version) where n == entry:
-                    if let locked = v["version"] as? String, locked != version, locked.split(separator: "+").first.map(String.init) != version {
+                    guard let locked = v["version"] as? String else {
+                        mismatched.insert(show(entry) + " → version " + show(version) + " (no locked version)")
+                        continue
+                    }
+                    if locked != version, locked.split(separator: "+").first.map(String.init) != version {
                         mismatched.insert(show(entry) + " " + show(locked) + " → version " + show(version))
                     } else {
                         out.insert(n)
