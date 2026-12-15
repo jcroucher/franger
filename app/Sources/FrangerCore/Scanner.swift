@@ -41,7 +41,7 @@ public struct ScanProgress: Sendable {
 public enum Scanner {
     /// Steps in order, for the progress fraction. Project steps advance within their share as projects finish.
     static let steps = ["Checking security settings", "Checking network services", "Checking startup items", "Looking for stored credentials",
-                        "Checking SSH keys", "Checking permissions and extensions", "Finding projects", "Looking for secrets in projects",
+                        "Checking SSH keys", "Checking permissions, extensions and git settings", "Finding projects", "Looking for secrets in projects",
                         "Checking dependencies", "Checking what runs when projects open", "Checking GitHub Actions",
                         "Checking code patterns", "Checking decoy credentials"]
 
@@ -83,7 +83,7 @@ public enum Scanner {
         r.ssh = SSHInventory.scan()
         report.step(steps[5])
         let remoteLogin = r.auditChecks.first { $0.key == "ssh" }.flatMap { $0.status == .unknown ? nil : $0.status == .warning }
-        r.auditSections = [StartupAudit.run(remoteLoginOn: remoteLogin), PrivacyPermissions.run(), BrowserExtensions.run()]
+        r.auditSections = [StartupAudit.run(remoteLoginOn: remoteLogin), PrivacyPermissions.run(), BrowserExtensions.run(), GitConfigAudit.run()]
         report.step(steps[6])
         r.projects = ProjectDiscovery.discover(roots: roots) { found in
             report.step(steps[6], detail: "\(found.count) found so far", projects: found)
