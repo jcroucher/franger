@@ -101,6 +101,30 @@ import Testing
         #expect(r["actions.script-injection"]?.first?.severity == .high)
     }
 
+    @Test func hostileTextIsCleanedAndBounded() throws {
+        // Escape codes in an action name or expression never reach the summary.
+        let r = rules("on: issues\npermissions: {}\njobs:\n  a:\n    steps:\n      - uses: evil/\u{1B}]52;c;x\u{7}act@v1\n      - run: echo ${{ github.event.issue.title }} \u{1B}[2J\n")
+        for i in r.values.flatMap({ $0 }) {
+            #expect(!i.summary.unicodeScalars.contains { $0.value < 0x20 || $0.value == 0x7F }, "\(i.rule)")
+            #expect(!(i.snippet ?? "").unicodeScalars.contains { $0.value < 0x20 || $0.value == 0x7F })
+        }
+        // Many expressions: capped, and the lines are right.
+        let body = (0..<5000).map { "          echo ${{ github.event.issue.body }} \($0)" }.joined(separator: "\n")
+        let many = rules("on: issues\npermissions: {}\njobs:\n  a:\n    steps:\n      - run: |\n" + body + "\n")
+        let inj = many["actions.script-injection"] ?? []
+        #expect(inj.count == ActionsCheck.maxInjectionsPerFile)
+        #expect(inj.map(\.line) == Array(7..<(7 + ActionsCheck.maxInjectionsPerFile)))
+        // A file name with an escape code is shown cleaned.
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("franger-actions-\(UUID().uuidString)").path
+        defer { try? fm.removeItem(atPath: root) }
+        try fm.createDirectory(atPath: root + "/.github/workflows", withIntermediateDirectories: true)
+        try "on: push\npermissions: write-all\n".write(toFile: root + "/.github/workflows/x\u{1B}[31m.yml", atomically: false, encoding: .utf8)
+        let report = ActionsCheck.check(root)
+        #expect(report.workflows == 1)
+        #expect(report.items.allSatisfy { !$0.file.unicodeScalars.contains { $0.value == 0x1B } })
+    }
+
     @Test func readsOnlyPlainWorkflowFiles() throws {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent("franger-actions-\(UUID().uuidString)").path

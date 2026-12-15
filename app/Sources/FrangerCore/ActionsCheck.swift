@@ -32,6 +32,7 @@ public enum ActionsCheck {
     }
 
     static let maxFiles = 200
+    static let maxInjectionsPerFile = 20
     static let maxBytes = 1 << 20
 
     /// Triggers whose events outsiders can cause and that run with secrets and a write token by default.
@@ -60,7 +61,7 @@ public enum ActionsCheck {
             if name.hasSuffix(".yml") || name.hasSuffix(".yaml") { names.append(name) }
         }
         for name in names.sorted().prefix(maxFiles) {
-            let rel = ".github/workflows/" + name
+            let rel = ".github/workflows/" + DependencyScan.display(name, limit: 200) // shown, never used to open
             guard let text = readFile(dirfd(dir), name) else { report.skipped.append(rel); continue }
             report.workflows += 1
             report.items += checkWorkflow(text, file: rel)
@@ -75,7 +76,8 @@ public enum ActionsCheck {
         let doc = Doc(text)
         var items: [Item] = []
         func add(_ rule: String, _ s: Severity, _ line: Int, _ summary: String, _ snippet: String? = nil) {
-            items.append(Item(rule: "actions." + rule, severity: s, file: file, line: line, summary: summary,
+            // Summaries quote repository text (expressions, action names): cleaned like every other repo-derived string.
+            items.append(Item(rule: "actions." + rule, severity: s, file: file, line: line, summary: DependencyScan.display(summary, limit: 400),
                               snippet: snippet.map { RepoOpenCheck.clean($0) }))
         }
         let triggers = doc.triggers()
@@ -92,13 +94,31 @@ public enum ActionsCheck {
         }
 
         // Attacker-written text pasted into a script.
-        for (n, script) in doc.scripts() {
-            let scriptLines = script.components(separatedBy: "\n")
-            for e in allMatches(expression, script) where matches(attackerText, e) {
-                let at = n + (scriptLines.firstIndex { $0.contains(e) } ?? 0)
+        var injections = 0
+        scripts: for (n, script) in doc.scripts() {
+            let ns = script as NSString
+            // Line starts (UTF-16 offsets), computed once; each match's line is a binary search, not a rescan.
+            var starts = [0]
+            var from = 0
+            while true {
+                let r = ns.range(of: "\n", range: NSRange(location: from, length: ns.length - from))
+                if r.location == NSNotFound { break }
+                from = r.location + 1
+                starts.append(from)
+            }
+            for m in expression.matches(in: script, range: NSRange(location: 0, length: ns.length)) {
+                let e = ns.substring(with: m.range(at: 1))
+                guard matches(attackerText, e) else { continue }
+                injections += 1
+                if injections > maxInjectionsPerFile { break scripts }
+                var lo = 0, hi = starts.count - 1
+                while lo < hi { let mid = (lo + hi + 1) / 2; if starts[mid] <= m.range.location { lo = mid } else { hi = mid - 1 } }
+                let end = lo + 1 < starts.count ? starts[lo + 1] - 1 : ns.length
+                let lineText = ns.substring(with: NSRange(location: starts[lo], length: max(0, end - starts[lo])))
+                let at = n + lo
                 add("script-injection", privileged.isEmpty ? .medium : .high, at,
                     "Puts text an outsider writes (\(e.trimmingCharacters(in: .whitespaces))) straight into a script. A title or branch name like `\"; curl …|sh #` then runs as code" + (privileged.isEmpty ? "." : " with your secrets."),
-                    firstLine(of: script, containing: e))
+                    lineText.trimmingCharacters(in: .whitespaces))
             }
         }
 
@@ -278,10 +298,6 @@ public enum ActionsCheck {
 
     static func allMatches(_ re: NSRegularExpression, _ s: String) -> [String] {
         re.matches(in: s, range: NSRange(s.startIndex..., in: s)).compactMap { m in Range(m.range(at: 1), in: s).map { String(s[$0]) } }
-    }
-
-    static func firstLine(of s: String, containing needle: String) -> String? {
-        s.split(separator: "\n").first { $0.contains(needle) }.map { $0.trimmingCharacters(in: .whitespaces) }
     }
 
     static func firstLine(of s: String, matching pattern: String) -> String? {
