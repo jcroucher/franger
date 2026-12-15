@@ -21,6 +21,8 @@ public struct CodeScan: Sendable, Hashable {
     public var ignoredSecrets: [CodeSecret] = []
     /// More matches than Franger keeps: files with matches past the cap aren't listed.
     public var truncated = false
+    /// The scanner's own state, before any ignored files were taken out (set by ScanSettings.apply).
+    public var scannerState: State?
     public var hasSuppressionFile = false
 }
 
@@ -286,6 +288,13 @@ public enum SecretScan {
                     why: "A .gitleaksignore hides listed findings from scanners. A careless or malicious repository can use it to hide real secrets.",
                     recommendation: "Check each entry in .gitleaksignore is a genuine false positive. A later Franger release will ignore this file.",
                     path: p.path + "/.gitleaksignore"))
+            } else if scan.truncated {
+                out.append(Finding(rule: "secrets.code-scan-incomplete", title: "Secret scan of this project is incomplete",
+                    severity: .low, confidence: .confirmed, category: .secrets, asset: p.name,
+                    evidence: "More than \(maxSecretsPerProject) secret-like values: only the first \(maxSecretsPerProject) are listed",
+                    why: "Values past the limit aren't shown, so files with them don't appear here.",
+                    recommendation: "Deal with the files listed (or ignore test fixtures), then scan again to see the rest.",
+                    path: p.path))
             } else if case .incomplete(let reason) = scan.state {
                 out.append(Finding(rule: "secrets.code-scan-incomplete", title: "Secret scan of this project is incomplete",
                     severity: .low, confidence: .confirmed, category: .secrets, asset: p.name, evidence: reason,

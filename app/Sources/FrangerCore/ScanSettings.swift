@@ -168,7 +168,7 @@ public struct ScanSettings: Codable, Sendable, Equatable {
         r.hiddenSections = sections.filter { off.contains($0.key) }
         r.auditSections = sections.filter { !off.contains($0.key) }
         r.turnedOffRulePrefixes = disabledChecks.flatMap(\.rulePrefixes)
-        r.ignoredPaths = Set(all.compactMap(\.path).filter(ignores(path:)))
+        r.ignoredPaths = Set(all.filter(Self.canIgnoreFile(of:)).compactMap(\.path).filter(ignores(path:)))
         for i in r.projects.indices {
             let p = r.projects[i]
             r.projects[i] = Project(path: p.path, name: p.name, frameworks: p.frameworks, isGitRepo: p.isGitRepo,
@@ -178,13 +178,17 @@ public struct ScanSettings: Codable, Sendable, Equatable {
                                         let every = scan.secrets + scan.ignoredSecrets
                                         s.secrets = every.filter { !ignores(path: p.path + "/" + $0.relativePath) }
                                         s.ignoredSecrets = every.filter { ignores(path: p.path + "/" + $0.relativePath) }
-                                        if s.truncated {
+                                        // Shown state comes from the scanner's own, kept aside the first time:
+                                        // an incomplete scan stays incomplete whatever is ignored.
+                                        let base = s.scannerState ?? s.state
+                                        s.scannerState = base
+                                        if case .incomplete = base { s.state = base }
+                                        else if s.truncated {
                                             // The kept matches are all in ignored files, but the list was cut short:
                                             // others may be in files that aren't ignored, so this isn't clean.
                                             s.state = s.secrets.isEmpty ? .incomplete(Self.truncatedNote) : .found
                                         } else {
-                                            if s.state == .found, s.secrets.isEmpty { s.state = .clean }
-                                            if s.state == .clean, !s.secrets.isEmpty { s.state = .found }
+                                            s.state = s.secrets.isEmpty ? .clean : .found
                                         }
                                         return s
                                     })
@@ -196,17 +200,24 @@ public struct ScanSettings: Codable, Sendable, Equatable {
     /// Rules a file ignore can hide: secrets and credential findings about the file's own contents. Never malicious
     /// packages, decoys, startup items or SSH changes, where "this file is fine" isn't the question.
     static let ignorablePrefixes = ["secrets.", "credentials.", "code."]
-    static let neverIgnored = ["credentials.ssh"]
+    /// Also never: findings saying a check couldn't run or was told to skip things. Ignoring a file mustn't make a
+    /// scan look complete.
+    static let neverIgnored = ["credentials.ssh", "credentials.unchecked", "secrets.gitleaks-suppression", "secrets.code-scan-incomplete",
+                               "secrets.code-scan-unavailable", "secrets.history-scan-incomplete", "code.scan-incomplete"]
 
-    public static func canIgnoreFile(of f: Finding) -> Bool {
-        f.path != nil && ignorablePrefixes.contains { f.rule.hasPrefix($0) } && !neverIgnored.contains { f.rule.hasPrefix($0) }
+    public static func canIgnoreFile(rule: String) -> Bool {
+        ignorablePrefixes.contains { rule.hasPrefix($0) } && !neverIgnored.contains { rule.hasPrefix($0) }
     }
+
+    public static func canIgnoreFile(of f: Finding) -> Bool { f.path != nil && canIgnoreFile(rule: f.rule) }
 
     /// A pattern matching exactly this file name: wildcard characters in the name are matched literally.
     public static func literalPattern(_ name: String) -> String {
         var out = ""
-        for c in name {
+        for (i, c) in name.enumerated() {
             switch c {
+            // Spaces at either end, so trimming typed input can't change which file it names.
+            case _ where c.isWhitespace && (i == 0 || i == name.count - 1): out += "[" + String(c) + "]"
             case "*", "?", "[": out += "[" + String(c) + "]"
             case "\\": out += "\\\\"
             default: out.append(c)

@@ -79,6 +79,23 @@ struct ScanSettingsTests {
         #expect(!ScanSettings.canIgnoreFile(of: finding("credentials.ssh-no-passphrase", "k", path: "/k")))
     }
 
+    @Test func scanStateFindingsAndEdgesStay() {
+        #expect(!ScanSettings.canIgnoreFile(rule: "secrets.gitleaks-suppression") && !ScanSettings.canIgnoreFile(rule: "credentials.unchecked"))
+        #expect(ScanSettings.canIgnoreFile(rule: "secrets.env-committed"))
+        var s = ScanSettings()
+        s.addPattern(ScanSettings.literalPattern(" .env.test "))
+        #expect(s.ignores(path: "\(root)/a/ .env.test ") && !s.ignores(path: "\(root)/a/.env.test"))
+        // An incomplete scan stays incomplete when its only match is ignored.
+        var r = ScanResult()
+        var p = Project(path: "\(root)/app", name: "app", frameworks: [], isGitRepo: false, envFiles: [])
+        p.codeScan = CodeScan(state: .incomplete("timed out"), secrets: [CodeSecret(relativePath: ".env.test", rule: "g", line: 1, keyName: nil, decoded: false)])
+        r.projects = [p]
+        ScanSettings(ignoredFileNames: [".env.test"]).apply(to: &r)
+        #expect(r.projects[0].codeScan?.state == .incomplete("timed out"))
+        ScanSettings().apply(to: &r)
+        #expect(r.projects[0].codeScan?.state == .incomplete("timed out"))
+    }
+
     @Test func truncatedSecretListIsNotClean() {
         var r = ScanResult()
         var p = Project(path: "\(root)/app", name: "app", frameworks: [], isGitRepo: false, envFiles: [])
@@ -86,6 +103,8 @@ struct ScanSettingsTests {
         r.projects = [p]
         ScanSettings(ignoredFileNames: [".env.test"]).apply(to: &r)
         #expect(r.projects[0].codeScan?.state == .incomplete(ScanSettings.truncatedNote))
+        #expect(SecretScan.findings(from: r.projects, toolAvailable: true).contains { $0.rule == "secrets.code-scan-incomplete" })
+        #expect(!r.covers(rule: "secrets.code-secret", category: "Secrets", path: "\(root)/app/x.js"))
         ScanSettings().apply(to: &r)
         #expect(r.projects[0].codeScan?.state == .found)
     }

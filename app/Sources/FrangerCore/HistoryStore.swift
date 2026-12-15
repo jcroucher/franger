@@ -142,7 +142,7 @@ public final class HistoryStore {
             for (id, s) in stored where !s.resolved && !currentIDs.contains(id) {
                 // Ignored, or its check turned off: closed without a "resolved" event, since nothing was fixed.
                 if ignoredIDs.contains(id) || r.turnedOffRulePrefixes.contains(where: { s.rule.hasPrefix($0) })
-                    || s.path.map({ r.ignoredPaths.contains($0) }) == true {
+                    || (ScanSettings.canIgnoreFile(rule: s.rule) && s.path.map({ r.ignoredPaths.contains($0) }) == true) {
                     try run("UPDATE findings SET resolved_at=? WHERE id=?", [.real(now.timeIntervalSince1970), .text(id)])
                     continue
                 }
@@ -425,7 +425,10 @@ extension ScanResult {
         guard category == FindingCategory.secrets.rawValue, let path else { return true }
         guard let project = projects.first(where: { path == $0.path || path.hasPrefix($0.path + "/") }) else { return false }
         if rule == "secrets.code-secret" || rule == "secrets.code-committed" {
-            return project.codeScan?.state == .clean || project.codeScan?.state == .found
+            // A cut-short list proves nothing about files past the limit.
+            guard project.codeScan?.truncated != true else { return false }
+            let state = project.codeScan?.scannerState ?? project.codeScan?.state
+            return state == .clean || state == .found
         }
         return true
     }
