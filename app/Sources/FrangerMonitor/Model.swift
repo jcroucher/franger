@@ -202,6 +202,7 @@ public struct Incident: Sendable, Hashable, Identifiable {
         case stealerBehaviour = "stealer-behaviour" // a launch that matches what infostealers do (PLAN §5.5)
         case packageScript = "package-script"   // code started by a script runtime opened a credential store
         case agentRead = "agent-read"           // an AI coding agent, or a command it ran, opened a credential store
+        case settingsChanged = "settings-changed" // what Franger ignores, or which checks it runs, changed
         case newPersistence = "new-persistence" // code started by a script runtime added a startup item
         case canary                             // something other than Franger, an indexer or backup software touched a decoy
     }

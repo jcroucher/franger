@@ -109,6 +109,17 @@ struct ScanSettingsTests {
         #expect(r.projects[0].codeScan?.state == .found)
     }
 
+    @Test func describesChanges() {
+        let old = ScanSettings(ignoredFileNames: [".env.test"], ignoredFiles: ["/x/.env.ci"])
+        var new = old
+        new.addPattern("*.e2e.env")
+        new.ignoredFiles = []
+        new.disabledChecks = [.shellHistory]
+        #expect(new.changes(from: old) == ["Now ignored in every project: *.e2e.env", "No longer ignored: /x/.env.ci",
+                                           "Checks turned off: Shell history"])
+        #expect(old.changes(from: old).isEmpty)
+    }
+
     @Test func savesAndLoads() throws {
         let dir = temp("store")
         #expect(ScanSettings.load(directory: dir) == ScanSettings())   // none yet: defaults

@@ -88,6 +88,25 @@ public struct ScanSettings: Codable, Sendable, Equatable {
 
     public func isOn(_ check: Check) -> Bool { !disabledChecks.contains(check) }
 
+    /// What changed since `old`, in words, for the monitor's alert. File names and paths only.
+    public func changes(from old: ScanSettings) -> [String] {
+        func list(_ xs: [String]) -> String { xs.map { DependencyScan.display($0, limit: 120) }.joined(separator: ", ") }
+        var out: [String] = []
+        let addedNames = ignoredFileNames.filter { !old.ignoredFileNames.contains($0) }
+        let removedNames = old.ignoredFileNames.filter { !ignoredFileNames.contains($0) }
+        let addedFiles = ignoredFiles.filter { !old.ignoredFiles.contains($0) }
+        let removedFiles = old.ignoredFiles.filter { !ignoredFiles.contains($0) }
+        if !addedNames.isEmpty { out.append("Now ignored in every project: " + list(addedNames)) }
+        if !removedNames.isEmpty { out.append("No longer ignored: " + list(removedNames)) }
+        if !addedFiles.isEmpty { out.append("Now ignored: " + list(addedFiles.map { CredentialInventory.tildePath($0) })) }
+        if !removedFiles.isEmpty { out.append("No longer ignored: " + list(removedFiles.map { CredentialInventory.tildePath($0) })) }
+        let off = disabledChecks.subtracting(old.disabledChecks).map(\.title).sorted()
+        let on = old.disabledChecks.subtracting(disabledChecks).map(\.title).sorted()
+        if !off.isEmpty { out.append("Checks turned off: " + off.joined(separator: ", ")) }
+        if !on.isEmpty { out.append("Checks turned on: " + on.joined(separator: ", ")) }
+        return out
+    }
+
     // MARK: Storage
 
     public static func file(in directory: String) -> String { directory + "/settings.json" }

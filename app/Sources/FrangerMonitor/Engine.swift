@@ -20,6 +20,8 @@ public final class MonitorEngine {
 
     public let rules: RuleSet
     public let trust: TrustPolicy
+    /// Files the user ignores: quiet routine .env alerts only (MonitorIgnores).
+    public var ignores = MonitorIgnores()
     public let config: Config
     let store: MonitorStore?
 
@@ -290,6 +292,7 @@ public final class MonitorEngine {
     /// An AI coding agent, or a command it ran, opened a credential store or a project's .env file, or changed a
     /// startup item. What an agent reads can go into its model's context, and from there to the AI provider.
     func agentRead(_ a: SensitiveAccess, agent: String, agentPid: Int) {
+        if ignores.quiets(a) { return } // a .env file the user said is fine, such as .env.test
         // git and ssh run by the agent reading their own credentials are expected; the agent itself (often node)
         // reading .npmrc is not, as it isn't installing anything.
         guard !a.trust.isExpected, !excluded(a.process.accessorKey, a.category, at: a.time),
@@ -396,6 +399,21 @@ public final class MonitorEngine {
         stats.incidents += 1
     }
 
+    /// What Franger ignores or checks changed. Anything able to run frangerctl could widen the ignore list to hide
+    /// its reads, so every change is reported, saying what changed. Who changed it isn't known here (the data
+    /// folder rule reports a program other than Franger writing the file).
+    public func settingsChanged(_ changes: [String], file: String, at time: Date) {
+        guard !changes.isEmpty else { return }
+        let me = ProcessIdentity(executablePath: file, pid: 0)
+        let i = Incident(kind: .settingsChanged, severity: .low, title: "Franger's settings changed",
+                         detail: changes.joined(separator: "; ") + ". If you didn't make this change, undo it in Settings and check what else ran.",
+                         firstSeen: time, lastSeen: time, count: 1, accessorKey: "franger-settings", categories: [], paths: [file],
+                         process: me, responsiblePath: nil, origin: nil)
+        incidents.append(i)
+        pendingIncidents.append((i, "\(Incident.Kind.settingsChanged.rawValue)|\(changes.joined(separator: "|"))"))
+        stats.incidents += 1
+    }
+
     // MARK: - Baseline
 
     func learn(_ a: SensitiveAccess) {
@@ -415,7 +433,7 @@ public final class MonitorEngine {
             baseline[key] = MonitorStore.BaselineEntry(accessor: accessor, category: a.category, firstSeen: a.time, lastSeen: a.time,
                                                       count: 1, cdhash: a.process.cdhash)
             let learning = learningStarted.addingTimeInterval(config.learningPeriod) > a.time
-            if !learning && !a.trust.isExpected && !excluded(accessor, a.category, at: a.time) {
+            if !learning && !a.trust.isExpected && !excluded(accessor, a.category, at: a.time) && !ignores.quiets(a) {
                 let verb = a.category == .startupItem ? "changed" : "opened"
                 raise(.newAccessor, a.category.isCredentialStore ? .medium : .low,
                       "New: \(a.process.signingID ?? a.process.displayName) \(verb) \(a.category.label.lowercased())",

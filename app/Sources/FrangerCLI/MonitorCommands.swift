@@ -175,6 +175,8 @@ final class MonitorSession: @unchecked Sendable {
     var lastReport = Date()
     var sources: [DispatchSourceSignal] = []
     var timer: DispatchSourceTimer?
+    /// Live only: a replay of a saved capture is judged without today's settings.
+    var settingsWatch: MonitorSettingsWatch?
 
     init(options: MonitorOptions, live: Bool, store: MonitorStore, engine: MonitorEngine, provider: EventProvider) {
         o = options
@@ -183,6 +185,13 @@ final class MonitorSession: @unchecked Sendable {
         self.engine = engine
         self.provider = provider
         lock = provider.lock!
+        if live {
+            let w = MonitorSettingsWatch(directory: (store.path as NSString).deletingLastPathComponent)
+            let (ignores, changes) = w.start()
+            engine.ignores = ignores
+            engine.settingsChanged(changes, file: ScanSettings.file(in: w.directory), at: Date())
+            settingsWatch = w
+        }
     }
 
     func start() -> Never {
@@ -216,7 +225,12 @@ final class MonitorSession: @unchecked Sendable {
     }
 
     func tick() {
+        let update = settingsWatch?.poll() // file reads outside the lock
         lock.lock()
+        if let (ignores, changes) = update, let w = settingsWatch {
+            engine.ignores = ignores
+            engine.settingsChanged(changes, file: ScanSettings.file(in: w.directory), at: Date())
+        }
         emitOutput()
         provider.touch()
         do { try engine.flush(health: provider.health) } catch {
