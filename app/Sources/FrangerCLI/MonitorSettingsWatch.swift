@@ -17,7 +17,12 @@ final class MonitorSettingsWatch {
     var seenFile: String { directory + "/settings-seen.json" }
 
     static func ignores(_ s: ScanSettings) -> MonitorIgnores {
-        MonitorIgnores(names: s.ignoredFileNames, paths: s.ignoredFiles.map { PathDisplay.canonical($0) })
+        // Only the folder is resolved (so /tmp matches /private/tmp as events report it); the file's own name is kept,
+        // so a symlink at an ignored path can't point the ignore at another file.
+        MonitorIgnores(names: s.ignoredFileNames, paths: s.ignoredFiles.map { path in
+            let parent = (path as NSString).deletingLastPathComponent
+            return PathDisplay.canonical(parent) + "/" + (path as NSString).lastPathComponent
+        })
     }
 
     /// At start: the ignores to use, and the changes since the monitor last ran (none the first time).

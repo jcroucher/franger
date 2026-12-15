@@ -430,6 +430,9 @@ public final class MonitorEngine {
             if a.process.cdhash != nil { e.cdhash = a.process.cdhash }
             baseline[key] = e
         } else {
+            // An ignored file teaches nothing: otherwise reading .env.test would make the same program's first read
+            // of a real .env look familiar.
+            if ignores.quiets(a) { return }
             baseline[key] = MonitorStore.BaselineEntry(accessor: accessor, category: a.category, firstSeen: a.time, lastSeen: a.time,
                                                       count: 1, cdhash: a.process.cdhash)
             let learning = learningStarted.addingTimeInterval(config.learningPeriod) > a.time

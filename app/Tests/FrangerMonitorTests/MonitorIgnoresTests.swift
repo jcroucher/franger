@@ -35,6 +35,18 @@ struct MonitorIgnoresTests {
         #expect(!incidents.contains { $0.paths.contains { $0.hasSuffix(".env.test") || $0.hasSuffix(".env.ci") } })
     }
 
+    @Test func ignoredReadsDontTeachTheBaseline() throws {
+        // The same program reads an ignored .env.test, then a real .env: the second is still new.
+        let tool = Fixture.Proc(path: "/usr/local/bin/tool", signingID: "tool", teamID: "ABCDE12345", platform: false, flags: 0x1, pid: 500, ppid: 1)
+        let lines = [Fixture.open("\(h)/Projects/shop/.env.test", proc: tool, seq: 1, global: 1),
+                     Fixture.open("\(h)/Projects/shop/.env", proc: tool, seq: 2, global: 2)]
+        let learned = try MonitorEngine(rules: Fixture.rules, store: nil, config: Fixture.quick, now: Date(timeIntervalSince1970: 0))
+        learned.ignores = try engine().ignores
+        let (_, e) = try Fixture.run(lines, engine: learned)
+        let fresh = e.drain().incidents.filter { $0.kind == .newAccessor }
+        #expect(fresh.flatMap(\.paths) == ["\(h)/Projects/shop/.env"], "\(fresh.map { $0.title + " " + $0.paths.joined() })")
+    }
+
     @Test func theftPatternsStillCount() throws {
         // A copy of an ignored .env is still reported, and the ignore never covers SSH keys.
         let thief = Fixture.Proc(path: "/Users/Shared/.x/agent", signingID: nil, platform: false, flags: 0x2, pid: 900, ppid: 1)
