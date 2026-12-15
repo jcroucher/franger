@@ -138,6 +138,10 @@ public enum NetworkAdminAudit {
     /// A configuration-file address without its login, query and fragment.
     static func configURL(_ raw: String) -> String {
         let noLogin = GitConfigAudit.withoutLogin(raw)
+        // An ambiguous address keeps nothing after the scheme: the rest may hold a password or token.
+        if noLogin.contains("[unclear address]"), let r = noLogin.range(of: "://") {
+            return String(noLogin[..<r.upperBound]) + "[unclear address] (with parameters, not shown)"
+        }
         guard let cut = noLogin.firstIndex(where: { $0 == "?" || $0 == "#" }) else { return noLogin }
         return String(noLogin[..<cut]) + " (with parameters, not shown)"
     }
@@ -205,12 +209,11 @@ public enum NetworkAdminAudit {
             }
             if let raw = p.autoConfigURL {
                 let insecure = raw.lowercased().hasPrefix("http://")
-                // Shown and saved as scheme, host, port and path only: a query or fragment can carry a token. A hash of
-                // the whole address still lets history see it change.
+                // Shown and saved as scheme, host, port and path only: a query or fragment can carry a token. (So a
+                // change to only those parts isn't recorded: no hash of them is kept, as it could be guessed back.)
                 let pac = configURL(raw)
-                let fingerprint = SHA256.hash(data: Data(raw.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
                 entries.append(AuditEntry(id: "netadmin.proxy.pac", title: "Automatic proxy configuration", detail: show(pac), tag: "Proxy",
-                                          flags: insecure ? ["fetched without encryption"] : [], state: show(pac) + " #" + fingerprint))
+                                          flags: insecure ? ["fetched without encryption"] : [], state: show(pac)))
                 if !insecure {
                     finding("pac", "Proxy settings come from a configuration file", .low, .possible, asset: show(pac),
                             evidence: "The automatic proxy configuration file comes from \(show(pac)).",

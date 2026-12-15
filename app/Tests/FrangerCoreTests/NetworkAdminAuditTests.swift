@@ -40,6 +40,8 @@ import Testing
         let pacText = tokenPAC.findings.map { $0.asset + $0.evidence }.joined() + tokenPAC.entries.map { $0.detail + ($0.state ?? "") }.joined()
         #expect(!pacText.contains("abc123") && pacText.contains("https://pac.example/p.pac"))
         #expect(s.findings.first { $0.rule == "netadmin.profile" }?.asset.contains("com.ads.helper") == true)
+        #expect(NetworkAdminAudit.configURL("https://pac.example?u=me@corp/token=abc123") == "https://[unclear address] (with parameters, not shown)")
+        #expect(!(tokenPAC.entries.first { $0.id == "netadmin.proxy.pac" }?.state ?? "").contains("#"))
         #expect(s.coverage == .partial("VPN and remote-management apps are listed with startup items, not here."))
 
         // On a managed Mac a risky profile is still reported, lower. Nothing gathered: gaps are named and their
