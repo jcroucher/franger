@@ -3,7 +3,7 @@
 **What it is:** a local-first macOS security app for developers. It finds exposed credentials, protects them with Touch ID and YubiKey, audits the Mac and watches for credential theft.
 **Audience:** developers and technical professionals.
 **Principles:** local-first, secure by default, minimal setup, honest about coverage, transparent dependencies.
-**Status (12 Dec 2026):** M0–M4 are built and tested. The Endpoint Security entitlement was requested on 12 Dec 2026 (`docs/entitlement-request.md`). Development assumes it will be granted, and everything keeps working without it (§7.1). Next: M4.5 (infostealer defence that needs no entitlement), M5 (signed release), and the native client (M6, started).
+**Status (12 Dec 2026):** M0–M4 are built and tested. The Endpoint Security entitlement was requested on 12 Dec 2026 (`docs/entitlement-request.md`) and granted to the CCFuse team on 16 Dec 2026. Everything still keeps working without it (§7.1), for builds that don't carry it. Next: M4.5 (infostealer defence that needs no entitlement), M5 (signed release), and the native client (M6, started).
 
 ## 1. Vision
 
