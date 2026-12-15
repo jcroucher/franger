@@ -80,6 +80,9 @@ public enum CodePatternScan {
                     "--no-git-ignore", "--no-autofix", "--no-rewrite-rule-ids", "--exclude-minified-files",
                     "--timeout", "10", "--timeout-threshold", "3", "--max-target-bytes", "1000000", "-j", "4",
                     "--max-memory", "4000"]
+        // --project-root anchors the excludes inside the project: without it they also match the folders above it,
+        // and a project kept in ~/tmp or ~/build would be skipped entirely.
+        args += ["--project-root", root]
         for e in excluded { args += ["--exclude", e] }
         args.append(root)
         let env = ["PATH": "/usr/bin:/bin", "HOME": ws.home, "XDG_CONFIG_HOME": ws.home, "XDG_CACHE_HOME": ws.tmp,

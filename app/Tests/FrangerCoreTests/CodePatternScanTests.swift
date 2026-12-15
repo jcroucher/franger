@@ -61,7 +61,7 @@ import Testing
         let tool = try #require(CodePatternScan.locate())
         let fm = FileManager.default
         let base = fm.temporaryDirectory.appendingPathComponent("franger-code-\(UUID().uuidString)").path
-        let proj = base + "/proj"
+        let proj = base + "/build/Tests/proj" // folders above the project named like excluded ones don't hide it
         try fm.createDirectory(atPath: proj + "/app", withIntermediateDirectories: true)
         try fm.createDirectory(atPath: base + "/outside", withIntermediateDirectories: true)
         defer { try? fm.removeItem(atPath: base) }
