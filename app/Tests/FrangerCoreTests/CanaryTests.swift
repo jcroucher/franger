@@ -118,7 +118,8 @@ import Testing
     @Test func inventoriesHideOnlyIntactDecoys() throws {
         let s = try Sandbox(); defer { s.cleanup() }
         let e = try Canaries.plant(.sshKey, home: s.home, dataDirectory: s.data)
-        let decoys = Canaries.intactPaths(dataDirectory: s.data)
+        let decoys = Canaries.hiddenKeyPaths(dataDirectory: s.data)
+        #expect(decoys == [e.path])
         #expect(CredentialInventory.sshKeys(home: s.home, decoys: decoys).isEmpty)
         #expect(!CredentialInventory.sshKeys(home: s.home, decoys: []).isEmpty) // it really does look like a key
         let r = SSHInventory.scan(home: s.home, environment: [:], systemConfig: nil, agents: .none, decoys: decoys)
@@ -129,5 +130,42 @@ import Testing
         try FileManager.default.removeItem(atPath: e.path)
         try Canaries.content(for: .sshKey).write(toFile: e.path, atomically: false, encoding: .utf8)
         #expect(Canaries.intactPaths(dataDirectory: s.data).isEmpty)
+    }
+
+    /// Someone who can edit the decoy list can also hash any file. A key whose check numbers match (one OpenSSH
+    /// would load) is never hidden, even when the list names it with the right hash.
+    @Test func aForgedListCantHideAUsableKey() throws {
+        let s = try Sandbox(); defer { s.cleanup() }
+        let decoy = Canaries.content(for: .sshKey)
+        #expect(Canaries.isUnusableKey(Array(decoy.utf8)))
+        // Same file with the check numbers made equal: structurally a working key (random bytes, not a real one).
+        let lines = decoy.split(separator: "\n").map(String.init)
+        var blob = [UInt8](Data(base64Encoded: lines.dropFirst().dropLast().joined())!)
+        var i = 15
+        func u32() -> Int { defer { i += 4 }; return blob[i..<i + 4].reduce(0) { $0 << 8 | Int($1) } }
+        func skip() { i += u32() }
+        skip(); skip(); skip(); _ = u32(); skip(); _ = u32()
+        for k in 0..<4 { blob[i + 4 + k] = blob[i + k] }
+        let usable = "-----BEGIN OPENSSH PRIVATE KEY-----\n" + Data(blob).base64EncodedString() + "\n-----END OPENSSH PRIVATE KEY-----\n"
+        #expect(!Canaries.isUnusableKey(Array(usable.utf8)))
+        try FileManager.default.createDirectory(atPath: s.home + "/.ssh", withIntermediateDirectories: true)
+        let path = s.home + "/.ssh/id_ed25519"
+        try usable.write(toFile: path, atomically: false, encoding: .utf8)
+        let forged = Canaries.Entry(kind: .sshKey, path: path, sha256: Canaries.hash(Array(usable.utf8)), created: Date(), createdFolders: [])
+        try Canaries.save([forged], dataDirectory: s.data)
+        #expect(Canaries.intactPaths(dataDirectory: s.data) == [path]) // the hash alone would have passed
+        #expect(Canaries.hiddenKeyPaths(dataDirectory: s.data).isEmpty)
+        #expect(!CredentialInventory.sshKeys(home: s.home, decoys: Canaries.hiddenKeyPaths(dataDirectory: s.data)).isEmpty)
+        // Encrypted or garbage files never count as decoys either.
+        #expect(!Canaries.isUnusableKey(Array("-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n-----END OPENSSH PRIVATE KEY-----\n".utf8)))
+        #expect(!Canaries.isUnusableKey([]))
+    }
+
+    @Test func aDamagedListIsAnErrorNotEmpty() throws {
+        let s = try Sandbox(); defer { s.cleanup() }
+        #expect(try Canaries.loadChecked(dataDirectory: s.data).isEmpty) // no list yet: fine
+        try FileManager.default.createDirectory(atPath: s.data, withIntermediateDirectories: true)
+        try "{not json".write(toFile: Canaries.registryPath(dataDirectory: s.data), atomically: false, encoding: .utf8)
+        #expect(throws: Canaries.CanaryError.self) { try Canaries.loadChecked(dataDirectory: s.data) }
     }
 }

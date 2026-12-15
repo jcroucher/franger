@@ -421,7 +421,7 @@ public enum CredentialInventory {
         return (String(decoding: cipher, as: UTF8.self) == "none" ? .none : .passphrase, type)
     }
 
-    static func sshKeys(home: String, decoys: @autoclosure () -> Set<String> = Canaries.intactPaths()) -> [CredentialItem] {
+    static func sshKeys(home: String, decoys: @autoclosure () -> Set<String> = Canaries.hiddenKeyPaths()) -> [CredentialItem] {
         let dir = home + "/.ssh"
         guard let names = try? FileManager.default.contentsOfDirectory(atPath: dir) else { return [] }
         let fix = "Add a passphrase with `ssh-keygen -p -f <key>` and store it in the Keychain with `ssh-add --apple-use-keychain <key>`. Better: a key that can't be copied at all, in the Secure Enclave (Secretive) or on a security key (`ssh-keygen -t ed25519-sk`). If the key may have been exposed, replace it everywhere it's authorised."

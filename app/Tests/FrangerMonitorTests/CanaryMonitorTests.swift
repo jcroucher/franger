@@ -30,6 +30,16 @@ import Testing
         for p in [decoyKey, decoyAWS, decoyEnv] { #expect(builtIn.isInteresting(p), "\(p)") }
     }
 
+    /// A decoy list naming Franger's data, a protected env file or a .env.keys file can't take over their rules.
+    @Test func decoysNeverReplaceStrongerRules() {
+        let protected = "/fixture/app/.env", keys = "/fixture/app/.env.keys", data = "/fixture/franger-data/keys/k"
+        let r = RuleSet.defaults(home: h, frangerData: "/fixture/franger-data", protectedEnvFiles: [protected],
+                                 canaries: [protected, keys, data])
+        #expect(r.match(protected).first?.category == .protectedEnv)
+        #expect(r.match(keys).first?.category == .envKeys)
+        #expect(r.match(data).first?.category == .frangerData)
+    }
+
     @Test func anyOtherProgramOpeningADecoyIsHigh() throws {
         let stealer = Fixture.Proc(path: "/private/tmp/.x/update", signingID: nil, platform: false, flags: 0x2, pid: 700)
         let cat = Fixture.Proc(pid: 701) // Apple-signed cat: still an alert

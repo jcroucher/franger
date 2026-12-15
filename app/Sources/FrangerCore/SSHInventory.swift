@@ -169,7 +169,7 @@ public enum SSHInventory {
 
     public static func scan(home: String = CredentialInventory.defaultHome, environment: [String: String] = defaultEnvironment,
                             systemConfig: String? = defaultSystemConfig, agents query: AgentQuery = .safe,
-                            decoys: @autoclosure () -> Set<String> = Canaries.intactPaths()) -> Report {
+                            decoys: @autoclosure () -> Set<String> = Canaries.hiddenKeyPaths()) -> Report {
         var r = Report()
         let sshDir = home + "/.ssh"
         r.sshDirectory = facts(sshDir, home: home)

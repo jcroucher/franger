@@ -138,9 +138,11 @@ public struct RuleSet: Sendable {
         if !protected.isEmpty {
             rules.append(AssetRule(id: "protected-env", category: .protectedEnv, priority: 90, scope: .under(Array(protected))) { protected.contains($0) })
         }
+        // Below Franger's data (100), protected env files (90) and .env.keys (80), so a decoy list naming one of those
+        // can never replace its own rule; above the ordinary credential rules (60) it shares folders with.
         let decoys = Set(canaries)
         if !decoys.isEmpty {
-            rules.append(AssetRule(id: "canary", category: .canary, priority: 95, scope: .under(Array(decoys))) { decoys.contains($0) })
+            rules.append(AssetRule(id: "canary", category: .canary, priority: 70, scope: .under(Array(decoys))) { decoys.contains($0) })
         }
         for w in watched {
             rules.append(rule("watch:" + PathDisplay.familiar(w, home: h), .watched, 10, under: w.hasSuffix("/") ? String(w.dropLast()) : w))

@@ -136,7 +136,7 @@ public final class MonitorEngine {
         accesses.append(access)
         pending.append(access)
         let origin = lineage.origin(of: e.process.pid, live: config.liveProcessLookup)
-        if top.category == .canary {
+        if top.category == .canary { // only reached when no higher rule (Franger data, protected env, .env.keys) matched
             canaryTouched(access, origin: origin)
             return
         }

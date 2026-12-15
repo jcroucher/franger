@@ -102,9 +102,25 @@ struct MonitorOptions {
 func monitorRules(_ o: MonitorOptions) -> RuleSet {
     let protected = KeyStore.heldEntries().map { PathDisplay.canonical($0.projectPath) + "/" + $0.fileName }
     var rules = RuleSet.defaults(frangerData: PathDisplay.canonical(MonitorStore.defaultDirectory), protectedEnvFiles: protected,
-                                 watched: o.watch, canaries: Canaries.load().map { PathDisplay.canonical($0.path) })
+                                 watched: o.watch, canaries: monitorDecoys().map(PathDisplay.canonical))
     if let sim = o.simHome { rules = rules.merged(with: .defaults(home: sim, frangerData: nil)) }
     return rules
+}
+
+/// Decoys to watch: only those still holding exactly what Franger wrote. A damaged list is reported, not read as empty.
+func monitorDecoys() -> [String] {
+    do {
+        _ = try Canaries.loadChecked()
+    } catch {
+        FileHandle.standardError.write(Data("frangerctl monitor: \(error) Decoys are not being watched.\n".utf8))
+        return []
+    }
+    let intact = Canaries.intactPaths()
+    let all = Canaries.load()
+    for e in all where !intact.contains(e.path) {
+        FileHandle.standardError.write(Data("frangerctl monitor: decoy \(e.path) is missing or changed; not watching it (`frangerctl canary list`).\n".utf8))
+    }
+    return all.map(\.path).filter { intact.contains($0) }
 }
 
 func monitorTrust() -> TrustPolicy {

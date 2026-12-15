@@ -81,10 +81,23 @@ public enum Canaries {
     }
 
     public static func load(dataDirectory: String = HistoryStore.defaultDirectory) -> [Entry] {
-        guard let data = readNoFollow(registryPath(dataDirectory: dataDirectory)) else { return [] }
+        (try? loadChecked(dataDirectory: dataDirectory)) ?? []
+    }
+
+    /// Like `load`, but a list that exists and can't be read or parsed is an error rather than "no decoys"
+    /// (the monitor reports it instead of silently watching nothing).
+    public static func loadChecked(dataDirectory: String = HistoryStore.defaultDirectory) throws -> [Entry] {
+        let path = registryPath(dataDirectory: dataDirectory)
+        guard let data = readNoFollow(path) else {
+            var st = stat()
+            if lstat(path, &st) != 0 && errno == ENOENT { return [] }
+            throw CanaryError("Couldn't read the decoy list at \(path).")
+        }
         let d = JSONDecoder()
         d.dateDecodingStrategy = .iso8601
-        return (try? d.decode([Entry].self, from: data)) ?? []
+        do { return try d.decode([Entry].self, from: data) } catch {
+            throw CanaryError("The decoy list at \(path) is damaged: \(error).")
+        }
     }
 
     static func save(_ entries: [Entry], dataDirectory: String) throws {
@@ -98,10 +111,50 @@ public enum Canaries {
         chmod(url.path, 0o600)
     }
 
-    /// Planted decoys that still hold exactly what Franger wrote. Inventories hide only these, so an edited
-    /// registry can't hide a real key: its bytes wouldn't match.
+    /// Planted decoys that still hold exactly what Franger wrote: the ones the monitor watches. The list lives in
+    /// the user's folder, so a matching hash alone proves nothing (anyone who can edit the list can hash a file).
     public static func intactPaths(dataDirectory: String = HistoryStore.defaultDirectory) -> Set<String> {
         Set(load(dataDirectory: dataDirectory).filter { status($0) == .inPlace }.map(\.path))
+    }
+
+    /// Decoy SSH keys the inventories may leave out. Besides being listed and intact, the file itself must be one
+    /// no tool can use (unencrypted, with mismatched check numbers), so an edited list can never hide a real key.
+    public static func hiddenKeyPaths(dataDirectory: String = HistoryStore.defaultDirectory) -> Set<String> {
+        var out: Set<String> = []
+        for e in load(dataDirectory: dataDirectory) where e.kind == .sshKey {
+            let fd = open(e.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+            guard fd >= 0 else { continue }
+            defer { close(fd) }
+            if let b = readRegular(fd), hash(b) == e.sha256, isUnusableKey(b) { out.insert(e.path) }
+        }
+        return out
+    }
+
+    /// An OpenSSH private key file with no encryption whose two check numbers differ: OpenSSH rejects it as corrupt,
+    /// so it can't be anyone's working key.
+    static func isUnusableKey(_ bytes: [UInt8]) -> Bool {
+        let text = String(decoding: bytes, as: UTF8.self)
+        let lines = text.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+        guard lines.first == "-----BEGIN OPENSSH PRIVATE KEY-----", lines.last == "-----END OPENSSH PRIVATE KEY-----", lines.count > 2,
+              let data = Data(base64Encoded: lines.dropFirst().dropLast().joined()) else { return false }
+        let b = [UInt8](data)
+        var i = 0
+        func u32() -> Int? {
+            guard i + 4 <= b.count else { return nil }
+            defer { i += 4 }
+            return b[i..<i + 4].reduce(0) { $0 << 8 | Int($1) }
+        }
+        func string() -> [UInt8]? {
+            guard let n = u32(), n <= b.count - i else { return nil }
+            defer { i += n }
+            return Array(b[i..<i + n])
+        }
+        let magic = Array("openssh-key-v1".utf8) + [0]
+        guard b.count > magic.count, Array(b[0..<magic.count]) == magic else { return false }
+        i = magic.count
+        guard string() == Array("none".utf8), string() == Array("none".utf8), string() != nil,
+              u32() == 1, string() != nil, let priv = string(), priv.count >= 8 else { return false }
+        return priv[0..<4] != priv[4..<8]
     }
 
     // MARK: Status
