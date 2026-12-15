@@ -46,13 +46,23 @@ import Testing
             #expect(PackageSignals.registryTarballName(raw) == nil, "\(raw)")
         }
         #expect(PackageSignals.registryTarballName("https://registry.npmjs.org:443/a/-/a-1.tgz") == "a")
+        for odd in ["https://registry.npmjs.org/left-pad/-/x/../../evil/-/evil-1.0.0.tgz", "https://registry.npmjs.org/left-pad/%2e%2e/evil/-/evil-1.tgz",
+                    "https://registry.npmjs.org/left-pad/-/evil-1.0.0.tgz", "https://registry.npmjs.org/a/b/c/-/c-1.tgz", "https://registry.npmjs.org/-/x.tgz"] {
+            #expect(PackageSignals.registryTarball(odd) == .odd, "\(odd)")
+        }
         #expect(PackageSignals.registryTarballName("https://registry.npmjs.org/@s%2Fb/-/b-1.tgz") == "@s/b")
         let d = try tempDir(); defer { try? FileManager.default.removeItem(atPath: d) }
         try write(#"{"lockfileVersion":3,"packages":{"":{},"node_modules/x":{"version":"1","resolved":"https://registry.npmjs.org/-/x.tgz"},"node_modules/left-pad":{"version":"1.3.0","resolved":"https://registry.npmjs.org/evil-pad/-/evil-pad-1.3.0.tgz"}}}"#, d + "/package-lock.json")
         try write("x@1:\n  resolved \"https://registry.npmjs.org/-/x.tgz\"\n", d + "/y/yarn.lock")
         #expect(PackageSignals.publicRegistryNames(lockfile: d + "/y/yarn.lock") == [])
         let src = try #require(PackageSignals.registrySources(lockfile: d + "/package-lock.json"))
-        #expect(src.names.isEmpty && src.mismatched == ["left-pad → evil-pad"])
+        #expect(src.names.isEmpty && src.mismatched == ["left-pad → evil-pad", "x → an unusual registry address"])
+        // A "name" field without a declared npm: alias is a swap; with one it's an alias.
+        try write(#"{"lockfileVersion":3,"packages":{"":{"dependencies":{"nice":"npm:good-pkg@^1"}},"node_modules/nice":{"name":"good-pkg","version":"1.0.0","resolved":"https://registry.npmjs.org/good-pkg/-/good-pkg-1.0.0.tgz"},"node_modules/left-pad":{"name":"evil-pad","version":"1.3.0","resolved":"https://registry.npmjs.org/evil-pad/-/evil-pad-1.3.0.tgz"}}}"#, d + "/z/package-lock.json")
+        let z = try #require(PackageSignals.registrySources(lockfile: d + "/z/package-lock.json"))
+        #expect(z.names == ["good-pkg"] && z.mismatched == ["left-pad → evil-pad (undeclared alias)"])
+        #expect(DependencyScan.gitLogHint("package-lock.json") == "`git log -p -- package-lock.json`")
+        #expect(DependencyScan.gitLogHint("x`[a](http://e)`/package-lock.json") == "`git log -p` on the lockfile")
         // The mismatch is reported offline, in every check.
         let lock = DependencyScan.Lockfile(project: d, path: d + "/package-lock.json", ecosystem: "npm")
         var r = DependencyScan.Result(); r.lockfiles = [lock]

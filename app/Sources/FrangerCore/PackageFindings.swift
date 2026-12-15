@@ -54,7 +54,7 @@ public struct PackageChecks: Sendable {
                     severity: .high, confidence: .likely, category: .dependencies, asset: HomeDisplay.tilde(l.path),
                     evidence: PackageChecks.list(mismatched) + " (entry → package actually downloaded, \(l.relativePath))",
                     why: "Each lockfile entry names a package and the registry download for it. When the download is a different package, someone edited the lockfile so installing the familiar name fetches other code, which a pull request diff easily hides.",
-                    recommendation: "Don't install from this lockfile. Look at its recent changes (`git log -p -- \(SSHInventory.shellQuoted(l.relativePath))`), then regenerate it from package.json.",
+                    recommendation: "Don't install from this lockfile. Look at its recent changes (\(DependencyScan.gitLogHint(l.relativePath))), then regenerate it from package.json.",
                     path: l.path))
             }
             plans.append((l, direct, changed, scripts, lookalikes, ask))

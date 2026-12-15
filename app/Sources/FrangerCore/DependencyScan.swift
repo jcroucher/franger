@@ -601,6 +601,15 @@ extension DependencyScan {
                             findings: findings, coverage: coverage, uncheckedRules: unchecked)
     }
 
+    /// "`git log -p -- path`" when the path is plain (letters, digits, "._-/"), else a generic hint. Recommendations are
+    /// rendered as Markdown, so a scanned path with backticks or brackets must never reach one.
+    static func gitLogHint(_ relativePath: String) -> String {
+        let plain = !relativePath.isEmpty && relativePath.count <= 200 && relativePath.unicodeScalars.allSatisfy {
+            $0.isASCII && (CharacterSet.alphanumerics.contains($0) || "._-/".unicodeScalars.contains($0))
+        }
+        return plain ? "`git log -p -- \(relativePath)`" : "`git log -p` on the lockfile"
+    }
+
     /// Packages that don't come from a default registry over HTTPS, one finding per lockfile and kind.
     static func sourceFindings(_ l: Lockfile, _ src: LockfileSources.Report, changes: DependencyInventory.Changes?) -> [Finding] {
         let project = (l.project as NSString).lastPathComponent
@@ -631,7 +640,7 @@ extension DependencyScan {
                 evidence: changes.newHosts.prefix(5).joined(separator: ", ") + " appeared in \(l.relativePath) since the last check",
                 why: "A new registry or download host in a lockfile is how dependency-confusion attacks and tampered pull requests show up: "
                     + "a package name you use is served from somewhere else.",
-                recommendation: "If you didn't add this source, look at the lockfile's recent changes (`git log -p -- \(SSHInventory.shellQuoted(l.relativePath))`) and don't install until you know why it's there.",
+                recommendation: "If you didn't add this source, look at the lockfile's recent changes (\(gitLogHint(l.relativePath))) and don't install until you know why it's there.",
                 path: l.path))
         }
         let direct = (byKind[.git] ?? []) + (byKind[.tarball] ?? [])

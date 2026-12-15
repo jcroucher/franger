@@ -136,19 +136,55 @@ public enum PackageSignals {
         registrySources(lockfile: path)?.names
     }
 
-    /// The package a default-registry tarball URL downloads ("/name/-/name-1.0.0.tgz", "/@scope%2fname/-/…"), or nil.
-    static func registryTarballName(_ raw: String) -> String? {
-        guard let u = URL(string: raw.trimmingCharacters(in: CharacterSet(charactersIn: "\"' "))), u.scheme == "https",
-              let h = u.host?.lowercased(), LockfileSources.defaultRegistries.contains(h), u.user == nil, u.port == nil || u.port == 443
+    enum Tarball: Equatable { case name(String), odd }   // odd: a default-registry URL that isn't a plain tarball path
+
+    /// What a default-registry tarball URL downloads. npm serves "/name/-/name-1.0.0.tgz" and
+    /// "/@scope/name/-/name-1.0.0.tgz" (the "/" may be encoded); anything else on the registry (dot segments, extra
+    /// "/-/", backslashes, a file named for another package) is `.odd`, because npm normalises such paths and may
+    /// fetch a different package from the one the URL seems to name. Nil when it isn't a default registry over HTTPS.
+    static func registryTarball(_ raw: String) -> Tarball? {
+        let s = raw.trimmingCharacters(in: CharacterSet(charactersIn: "\"' "))
+        guard let u = URL(string: s), u.scheme == "https", let h = u.host?.lowercased(), LockfileSources.defaultRegistries.contains(h)
         else { return nil }
-        let path = u.path
-        guard let r = path.range(of: "/-/") else { return nil }
-        let name = String(path[..<r.lowerBound].dropFirst()).replacingOccurrences(of: "%2f", with: "/", options: .caseInsensitive)
-        return name.isEmpty ? nil : name
+        guard u.user == nil, u.port == nil || u.port == 443, !s.contains("\\") else { return .odd }
+        // Work on the raw path, before Foundation decodes it: "%2e" is a dot, "%2f" the scope separator only.
+        let rawPath = (URLComponents(string: s)?.percentEncodedPath ?? "")
+        guard !rawPath.lowercased().contains("%2e"), !rawPath.contains("%5c"), !rawPath.contains("%5C") else { return .odd }
+        let path = rawPath.replacingOccurrences(of: "%2f", with: "/", options: .caseInsensitive)
+        let parts = path.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        // ["", name, "-", file] or ["", "@scope", name, "-", file]
+        guard parts.first == "", parts.filter({ $0 == "-" }).count == 1, let dash = parts.firstIndex(of: "-"),
+              dash == parts.count - 2, dash == 2 || (dash == 3 && parts[1].hasPrefix("@")) else { return .odd }
+        let nameParts = Array(parts[1..<dash])
+        guard nameParts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else { return .odd }
+        let unscoped = nameParts.last!
+        let file = parts[dash + 1]
+        guard file.hasPrefix(unscoped + "-"), file.hasSuffix(".tgz") else { return .odd }
+        return .name(nameParts.joined(separator: "/"))
     }
 
-    /// Public registry names, plus package-lock entries whose registry download is a different package from the
-    /// entry itself (aliases are already resolved, so a mismatch means the lockfile was edited to swap the code).
+    static func registryTarballName(_ raw: String) -> String? {
+        if case .name(let n)? = registryTarball(raw) { return n }
+        return nil
+    }
+
+    /// Aliases a lockfile declares: "folder|real" for every `"folder": "npm:real@range"` in any entry's dependencies
+    /// (the root "" entry carries package.json's).
+    static func declaredAliases(_ packages: [String: Any]) -> Set<String> {
+        var out: Set<String> = []
+        for case let v as [String: Any] in packages.values {
+            for key in ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"] {
+                for (folder, spec) in v[key] as? [String: Any] ?? [:] {
+                    if let s = spec as? String, s.hasPrefix("npm:") { out.insert(folder + "|" + LockfileSources.packageName(fromSpec: String(s.dropFirst(4)))) }
+                }
+            }
+        }
+        return out
+    }
+
+    /// Public registry names, plus package-lock entries whose registry download isn't the package they're filed
+    /// under: a different package, an undeclared "alias", or a registry URL npm would read differently. Each is
+    /// how an edited lockfile swaps the code a familiar name installs.
     static func registrySources(lockfile path: String) -> (names: Set<String>, mismatched: [String])? {
         let file = (path as NSString).lastPathComponent
         guard let bytes = SSHRemediation.readNoFollow(path, limit: DependencyScan.maxLockfileBytes) else { return nil }
@@ -157,11 +193,30 @@ public enum PackageSignals {
         case "package-lock.json", "npm-shrinkwrap.json":
             guard let root = try? JSONSerialization.jsonObject(with: Data(bytes)) as? [String: Any],
                   let packages = root["packages"] as? [String: Any] else { return nil }
+            var aliases = declaredAliases(packages)
+            let manifest = (path as NSString).deletingLastPathComponent + "/package.json"
+            if let m = SSHRemediation.readNoFollow(manifest, limit: 4 << 20),
+               let mroot = try? JSONSerialization.jsonObject(with: Data(m)) as? [String: Any] {
+                aliases.formUnion(declaredAliases(["": mroot]))
+            }
             var out: Set<String> = [], mismatched: Set<String> = []
             for (key, value) in packages where key.contains("node_modules/") {
-                guard let v = value as? [String: Any], let resolved = v["resolved"] as? String, let n = fromURL(resolved) else { continue }
-                let entry = npmName(key, v)
-                if n == entry { out.insert(n) } else { mismatched.insert(entry + " → " + n) }
+                guard let v = value as? [String: Any], let resolved = v["resolved"] as? String,
+                      let tarball = registryTarball(resolved) else { continue }
+                let folder = key.components(separatedBy: "node_modules/").last ?? key
+                var entry = folder
+                if let n = v["name"] as? String, !n.isEmpty, n != folder {
+                    guard aliases.contains(folder + "|" + n) else {
+                        mismatched.insert(DependencyScan.display(folder, limit: 80) + " → " + DependencyScan.display(n, limit: 80) + " (undeclared alias)")
+                        continue
+                    }
+                    entry = n
+                }
+                switch tarball {
+                case .name(let n) where n == entry: out.insert(n)
+                case .name(let n): mismatched.insert(DependencyScan.display(entry, limit: 80) + " → " + DependencyScan.display(n, limit: 80))
+                case .odd: mismatched.insert(DependencyScan.display(entry, limit: 80) + " → an unusual registry address")
+                }
             }
             return (out, mismatched.sorted())
         case "yarn.lock":
