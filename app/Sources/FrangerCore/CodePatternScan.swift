@@ -210,14 +210,15 @@ public enum CodePatternScan {
         return out
     }
 
-    public static func section(projects: [String], tool: Tool?) -> AuditSection {
+    public static func section(projects: [String], tool: Tool?, progress: (Int) -> Void = { _ in }) -> AuditSection {
         guard let tool else {
             return AuditSection(key: "code", title: "Code patterns", symbol: "chevron.left.forwardslash.chevron.right",
                                 summary: "Not checked: this build of Franger doesn't include Opengrep.", entries: [], findings: [],
                                 coverage: .unavailable("Opengrep isn't bundled in this build"))
         }
         var entries: [AuditEntry] = [], findings: [Finding] = [], gaps = 0
-        for p in projects {
+        for (i, p) in projects.enumerated() {
+            progress(i)
             let s = scan(project: p, tool: tool)
             let notable = s.matches.filter { $0.severity >= .medium }
             var flags = notable.prefix(5).map { "\($0.relativePath):\($0.line): \(ruleInfo[$0.rule]?.category ?? $0.rule)" }

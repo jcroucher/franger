@@ -90,11 +90,14 @@ struct FindingsView: View {
                 .pickerStyle(.menu)
                 .fixedSize()
             }
-            if items.isEmpty {
-                ContentUnavailableView(model.result == nil ? "Scanning…" : "No findings",
-                                       systemImage: model.result == nil ? "hourglass" : "checkmark.shield",
-                                       description: Text(model.roots.isEmpty ? "Choose project folders in Settings to scan for secrets." : "Nothing matched in the folders you chose."))
+            if model.result == nil {
+                ScanningPanel()
+            } else if items.isEmpty {
+                ScanProgressStrip()
+                EmptyState(title: "No findings", symbol: "checkmark.shield",
+                           description: model.roots.isEmpty ? "Choose project folders in Settings to scan for secrets." : "Nothing matched in the folders you chose.")
             } else {
+                ScanProgressStrip()
                 List(items) { f in
                     Button { model.selectedFinding = f } label: { FindingRow(finding: f) }.buttonStyle(.plain)
                 }
@@ -103,10 +106,12 @@ struct FindingsView: View {
                 .padding(.vertical, 6)
                 .glass()
             }
-            Label("Env files are checked by Franger; other project files by Gitleaks, which ships with Franger. Git history is not scanned yet.", systemImage: "info.circle")
+            Label("Env files are checked by Franger; other project files by Gitleaks, which ships with Franger. Git history is a separate check: `frangerctl scan-history`.", systemImage: "info.circle")
                 .font(.caption).foregroundStyle(.secondary)
+            Spacer(minLength: 0)
         }
         .padding(.horizontal, 32).padding(.vertical, 28)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .sheet(item: Binding(get: { model.selectedFinding }, set: { model.selectedFinding = $0 })) { f in
             FindingDetail(finding: f).frame(width: 560).padding(4)
         }

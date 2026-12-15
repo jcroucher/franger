@@ -31,13 +31,15 @@ public enum ProjectDiscovery {
     static let maxDepth = 6
     static let maxEntries = 300_000
 
-    public static func discover(roots: [String]) -> [Project] {
+    /// `found` is called with the projects found so far, as each one is found.
+    public static func discover(roots: [String], found: ([Project]) -> Void = { _ in }) -> [Project] {
         var projects: [Project] = []
         var seen = Set<String>()
         for root in roots {
             let resolved = (root as NSString).resolvingSymlinksInPath
             for dir in projectDirs(under: resolved) where seen.insert(dir).inserted {
                 projects.append(inspect(dir))
+                found(projects)
             }
         }
         return projects.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }

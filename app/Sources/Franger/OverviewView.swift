@@ -39,10 +39,18 @@ struct OverviewView: View {
                      : n == 0 ? "Nothing needs your attention" : "\(n) thing\(n == 1 ? "" : "s") need\(n == 1 ? "s" : "") your attention")
                     .font(.system(size: 34, weight: .bold, design: .rounded))
                     .contentTransition(.numericText())
+                if model.isScanning {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text((model.scanProgress?.step ?? "Starting the scan") + (model.scanProgress?.detail.map { " · " + $0 } ?? ""))
+                            .font(.title3).foregroundStyle(.secondary)
+                        ProgressView(value: model.scanProgress?.fraction ?? 0).progressViewStyle(.linear).frame(maxWidth: 420)
+                    }
+                } else {
                 Text(firstScan ? "Franger looks at your projects, their env files and this Mac's security settings. Values are never shown or stored."
                      : "Across \(projects.count) project\(projects.count == 1 ? "" : "s"), \(envFiles) env file\(envFiles == 1 ? "" : "s") and \(checks) system checks. Values are never shown or stored.")
                     .font(.title3).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                }
                 HStack(spacing: 12) {
                     if n > 0 {
                         Button("Review Issues") {
@@ -81,16 +89,19 @@ struct OverviewView: View {
         let checks = model.result?.auditChecks ?? []
         let passing = checks.filter { $0.status == .pass }.count
         let monitor = model.monitor.snapshot
+        let pending = model.result == nil && model.isScanning // first scan: nothing counted yet
         return LazyVGrid(columns: [GridItem(.adaptive(minimum: 200), spacing: 16)], spacing: 16) {
-            ModuleCard(section: .secrets, value: "\(secretIssues)", caption: plaintext == 0 ? "No plaintext env files" : "\(plaintext) plaintext env file\(plaintext == 1 ? "" : "s")",
+            ModuleCard(section: .secrets, value: pending ? "–" : "\(secretIssues)",
+                       caption: pending ? "Checking…" : plaintext == 0 ? "No plaintext env files" : "\(plaintext) plaintext env file\(plaintext == 1 ? "" : "s")",
                        good: secretIssues == 0) { model.section = .secrets }
-            ModuleCard(section: .projects, value: "\(projects.count)", caption: "\(projects.filter(\.isProtected).count) protected",
+            ModuleCard(section: .projects, value: pending ? "\(model.scanProgress?.projects?.count ?? 0)" : "\(projects.count)",
+                       caption: pending ? "Found so far" : "\(projects.filter(\.isProtected).count) protected",
                        good: plaintext == 0 || projects.contains(where: \.isProtected)) { model.section = .projects }
             ModuleCard(section: .monitor, value: monitor.isRunning ? "On" : "Off",
                        caption: monitor.badgeCount > 0 ? "\(monitor.badgeCount) incident\(monitor.badgeCount == 1 ? "" : "s") today" : monitor.isRunning ? "Watching credentials" : "Not running",
                        good: monitor.isRunning && monitor.badgeCount == 0) { model.section = .monitor }
             ModuleCard(section: .audit, value: checks.isEmpty ? "–" : "\(passing)/\(checks.count)",
-                       caption: checks.isEmpty ? "Not checked yet" : "\(checks.count - passing) need a look",
+                       caption: checks.isEmpty ? (pending ? "Checking…" : "Not checked yet") : "\(checks.count - passing) need a look",
                        good: passing == checks.count) { model.section = .audit }
         }
     }
@@ -130,8 +141,9 @@ struct OverviewView: View {
                 CoverageRow(state: .pass, text: "Launch agents and daemons")
                 CoverageRow(state: model.roots.isEmpty ? .unknown : .pass,
                             text: model.roots.isEmpty ? "Projects: no folders chosen yet" : "Projects and env files in \(model.roots.count) folder\(model.roots.count == 1 ? "" : "s")")
-                CoverageRow(state: gitleaks ? .pass : .warning,
-                            text: gitleaks ? "Secrets in project files (Gitleaks, working tree; git history isn't scanned)"
+                CoverageRow(state: model.result == nil ? .unknown : gitleaks ? .pass : .warning,
+                            text: model.result == nil ? "Secrets in project files: checking…"
+                                : gitleaks ? "Secrets in project files (Gitleaks, working tree; git history isn't scanned)"
                                            : "Secrets in project files: Gitleaks is missing or failed its check (see Trusted Components)")
                 CoverageRow(state: .warning, text: "Listening ports: only your own processes are visible without elevated access")
                 CoverageRow(state: model.monitor.snapshot.isRunning ? .pass : .unknown,

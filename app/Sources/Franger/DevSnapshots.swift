@@ -53,6 +53,25 @@ enum DevSnapshots {
             try? await Task.sleep(for: .milliseconds(900))
             capture(to: URL(fileURLWithPath: dir).appendingPathComponent(name + ".png"))
         }
+        // A scan in progress: first with no results yet (the first scan), then over earlier results.
+        let finished = model.result
+        let found = finished?.projects ?? []
+        model.isScanning = true
+        model.scanProgress = ScanProgress(step: "Checking code patterns", detail: "2 of \(found.count) projects: " + (found.dropFirst(2).first?.name ?? ""),
+                                          fraction: 0.82, projects: found, sequence: 1)
+        model.result = nil
+        for (name, section) in [("11a-scanning-overview", Section.overview), ("11b-scanning-projects", .projects),
+                                ("11c-scanning-secrets", .secrets), ("11d-scanning-credentials", .credentials)] {
+            model.section = section
+            try? await Task.sleep(for: .milliseconds(700))
+            capture(to: URL(fileURLWithPath: dir).appendingPathComponent(name + ".png"))
+        }
+        model.result = finished
+        model.section = .credentials
+        try? await Task.sleep(for: .milliseconds(700))
+        capture(to: URL(fileURLWithPath: dir).appendingPathComponent("11e-rescanning-credentials.png"))
+        model.isScanning = false
+        model.scanProgress = nil
         if ProcessInfo.processInfo.environment["FRANGER_DATA_DIR"] != nil { // only with a throwaway key store
             model.section = .projects
             model.selectedProjectID = projectID

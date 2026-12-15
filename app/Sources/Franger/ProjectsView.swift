@@ -4,16 +4,19 @@ import SwiftUI
 struct ProjectsView: View {
     @Environment(AppModel.self) private var model
 
-    var projects: [Project] { model.result?.projects ?? [] }
+    /// During the first scan, the projects found so far (their checks fill in when the scan finishes).
+    var projects: [Project] { model.result?.projects ?? model.scanProgress?.projects ?? [] }
 
     var body: some View {
         @Bindable var model = model
         if projects.isEmpty {
             VStack(alignment: .leading, spacing: 20) {
                 PageHeader(title: "Projects", subtitle: "Development projects found in your chosen folders.") { RepoCheckButton() }
-                if model.roots.isEmpty { OnboardingCard() } else {
-                    ContentUnavailableView(model.isScanning ? "Scanning…" : "No projects found", systemImage: "folder",
-                                           description: Text("Franger looks for git repositories and manifests such as package.json or Gemfile."))
+                if model.roots.isEmpty { OnboardingCard() } else if model.isScanning {
+                    ScanningPanel()
+                } else {
+                    EmptyState(title: "No projects found", symbol: "folder",
+                               description: "Franger looks for git repositories and manifests such as package.json or Gemfile.")
                 }
                 Spacer()
             }
@@ -21,6 +24,7 @@ struct ProjectsView: View {
         } else {
             VStack(alignment: .leading, spacing: 18) {
                 PageHeader(title: "Projects", subtitle: "\(projects.count) projects · \(projects.flatMap(\.envFiles).count) env files in your chosen folders.") { RepoCheckButton() }
+                ScanProgressStrip()
                 HStack(alignment: .top, spacing: 16) {
                     List(projects, selection: $model.selectedProjectID) { p in
                         ProjectRow(project: p).tag(p.id).padding(.vertical, 3)

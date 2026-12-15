@@ -21,34 +21,98 @@ public struct ScanResult: Sendable {
     public init() {}
 }
 
+/// Where a running scan is, for the app to show while it waits: the step, how far through it, and the projects
+/// found so far (shown before their checks finish).
+public struct ScanProgress: Sendable {
+    public var step: String
+    public var detail: String?
+    public var fraction: Double          // 0...1 across the whole scan
+    public var projects: [Project]?      // nil until discovery has found some
+    public var sequence: Int             // increasing: updates can arrive out of order
+
+    public init(step: String, detail: String? = nil, fraction: Double, projects: [Project]? = nil, sequence: Int) {
+        self.step = step; self.detail = detail; self.fraction = fraction; self.projects = projects; self.sequence = sequence
+    }
+}
+
 /// Runs the read-only scan: system audit, network listeners, persistence, credentials, projects and env files.
 public enum Scanner {
+    /// Steps in order, for the progress fraction. Project steps advance within their share as projects finish.
+    static let steps = ["Checking security settings", "Checking network services", "Checking startup items", "Looking for stored credentials",
+                        "Checking SSH keys", "Checking permissions and extensions", "Finding projects", "Looking for secrets in projects",
+                        "Checking dependencies", "Checking what runs when projects open", "Checking GitHub Actions",
+                        "Checking code patterns", "Checking decoy credentials"]
+
+    final class Reporter: @unchecked Sendable {
+        let send: @Sendable (ScanProgress) -> Void
+        let lock = NSLock()
+        var sequence = 0
+        var projects: [Project]?
+        init(_ send: @escaping @Sendable (ScanProgress) -> Void) { self.send = send }
+        func step(_ name: String, within: Double = 0, detail: String? = nil, projects found: [Project]? = nil) {
+            lock.lock()
+            if let found { projects = found }
+            sequence += 1
+            let index = Double(Scanner.steps.firstIndex(of: name) ?? 0)
+            let p = ScanProgress(step: name, detail: detail, fraction: min(1, (index + min(max(within, 0), 1)) / Double(Scanner.steps.count)),
+                                 projects: projects, sequence: sequence)
+            lock.unlock()
+            send(p)
+        }
+    }
+
     /// `registry`: the opt-in registry lookups for new and direct dependencies (PackageRegistry); nil keeps the scan offline.
-    public static func run(roots: [String], registry: PackageRegistry? = nil) -> ScanResult {
+    /// `progress` is called from the scanning thread (and, during the secret scan, from its worker threads).
+    public static func run(roots: [String], registry: PackageRegistry? = nil,
+                           progress: @escaping @Sendable (ScanProgress) -> Void = { _ in }) -> ScanResult {
+        let report = Reporter(progress)
         var r = ScanResult()
         r.roots = roots.map { ($0 as NSString).resolvingSymlinksInPath }
         let demo = ScanDemo.isOn // screenshots: made-up Mac-level results, never the real Mac's
+        report.step(steps[0])
         r.auditChecks = demo ? ScanDemo.auditChecks() : SystemAudit.run()
+        report.step(steps[1])
         r.listeners = demo ? ScanDemo.listeners : Network.listeners()
+        report.step(steps[2])
         r.launchItems = demo ? ScanDemo.launchItems(home: CredentialInventory.defaultHome) : Persistence.launchItems()
+        report.step(steps[3])
         r.credentials = CredentialInventory.scan(home: CredentialInventory.defaultHome)
+        report.step(steps[4])
         r.ssh = SSHInventory.scan()
+        report.step(steps[5])
         let remoteLogin = r.auditChecks.first { $0.key == "ssh" }.flatMap { $0.status == .unknown ? nil : $0.status == .warning }
         r.auditSections = [StartupAudit.run(remoteLoginOn: remoteLogin), PrivacyPermissions.run(), BrowserExtensions.run()]
-        r.projects = ProjectDiscovery.discover(roots: roots)
+        report.step(steps[6])
+        r.projects = ProjectDiscovery.discover(roots: roots) { found in
+            report.step(steps[6], detail: "\(found.count) found so far", projects: found)
+        }
+        let paths = r.projects.map(\.path)
+        let total = paths.count
+        @Sendable func ofTotal(_ done: Int) -> String { "\(done) of \(CredentialInventory.plural(total, "project"))" }
+        report.step(steps[7], detail: ofTotal(0), projects: r.projects)
         r.secretScanner = SecretScan.locate()
         if let tool = r.secretScanner {
-            let scans = SecretScan.scan(projects: r.projects.map(\.path), tool: tool)
+            let scans = SecretScan.scan(projects: paths, tool: tool) { done in
+                report.step(steps[7], within: Double(done) / Double(max(total, 1)), detail: ofTotal(done))
+            }
             for i in r.projects.indices { r.projects[i].codeScan = scans[r.projects[i].path] }
         }
         // Offline: uses the vulnerability data already downloaded, and never downloads it here. Only the opt-in
         // registry lookups use the network.
+        report.step(steps[8], detail: registry == nil ? nil : "including registry checks", projects: r.projects)
         r.dependencyScanner = DependencyScan.locate()
-        r.auditSections.append(DependencyInventory.check(projects: r.projects.map(\.path), tool: r.dependencyScanner, registry: registry).1)
-        r.auditSections.append(RepoOpenCheck.section(projects: r.projects.map(\.path)))
-        r.auditSections.append(ActionsCheck.section(projects: r.projects.map(\.path)))
+        r.auditSections.append(DependencyInventory.check(projects: paths, tool: r.dependencyScanner, registry: registry).1)
+        report.step(steps[9])
+        r.auditSections.append(RepoOpenCheck.section(projects: paths))
+        report.step(steps[10])
+        r.auditSections.append(ActionsCheck.section(projects: paths))
         r.codeScanner = CodePatternScan.locate()
-        r.auditSections.append(CodePatternScan.section(projects: r.projects.map(\.path), tool: r.codeScanner))
+        report.step(steps[11], detail: r.codeScanner == nil ? nil : ofTotal(0))
+        r.auditSections.append(CodePatternScan.section(projects: paths, tool: r.codeScanner) { done in
+            report.step(steps[11], within: Double(done) / Double(max(total, 1)),
+                        detail: ofTotal(done) + (done < total ? ": " + (paths[done] as NSString).lastPathComponent : ""))
+        })
+        report.step(steps[12])
         r.auditSections.append(Canaries.section())
         let firewallOn: Bool? = r.auditChecks.first { $0.key == "firewall" }.map { $0.status == .pass }
         r.findings = (SystemAudit.findings(from: r.auditChecks)

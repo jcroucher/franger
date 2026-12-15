@@ -183,8 +183,10 @@ struct ScanStatusFooter: View {
     var body: some View {
         HStack(spacing: 8) {
             if model.isScanning {
-                ProgressView().controlSize(.small)
-                Text("Scanning…")
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(model.scanProgress?.step ?? "Scanning…").lineLimit(1).truncationMode(.tail)
+                    ProgressView(value: model.scanProgress?.fraction ?? 0).progressViewStyle(.linear).controlSize(.small)
+                }
             } else if let done = model.result?.finishedAt {
                 Image(systemName: "checkmark.circle.fill").foregroundStyle(Section.monitor.tint)
                 Text("Scanned \(done, format: .relative(presentation: .named))")

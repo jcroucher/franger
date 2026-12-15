@@ -19,11 +19,12 @@ struct CredentialsView: View {
             VStack(alignment: .leading, spacing: 20) {
                 PageHeader(title: "Credentials", subtitle: "Tokens, keys and logins stored in your home folder, and how well each one is protected.")
                 if model.result == nil {
-                    ContentUnavailableView("Scanning…", systemImage: "hourglass")
+                    ScanningPanel()
                 } else if items.isEmpty && model.result?.ssh == nil {
-                    ContentUnavailableView("No credential files found", systemImage: "checkmark.shield",
-                                           description: Text("None of the well-known credential locations exist in your home folder."))
+                    EmptyState(title: "No credential files found", symbol: "checkmark.shield",
+                               description: "None of the well-known credential locations exist in your home folder.")
                 } else {
+                    ScanProgressStrip()
                     // The totals include SSH key files, which are listed in their own section.
                     let all = model.result?.credentials ?? []
                     let exposedAll = all.filter(\.state.isExposed).count

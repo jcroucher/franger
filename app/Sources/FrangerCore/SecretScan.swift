@@ -72,7 +72,8 @@ public enum SecretScan {
     }
 
     /// Scans each project's working tree. Results are keyed by project path.
-    public static func scan(projects: [String], tool: Tool) -> [String: CodeScan] {
+    /// `progress` is called with the number of projects finished, from the scanning threads.
+    public static func scan(projects: [String], tool: Tool, progress: @Sendable (Int) -> Void = { _ in }) -> [String: CodeScan] {
         guard !projects.isEmpty else { return [:] }
         guard let ws = Workspace() else {
             return Dictionary(uniqueKeysWithValues: projects.map { ($0, CodeScan(state: .incomplete("Franger could not prepare a private scan folder"))) })
@@ -84,7 +85,8 @@ public enum SecretScan {
         DispatchQueue.concurrentPerform(iterations: lanes) { lane in
             for i in stride(from: lane, to: projects.count, by: lanes) {
                 let r = scanOne(projects[i], tool: tool, ws: ws)
-                lock.lock(); results[projects[i]] = r; lock.unlock()
+                lock.lock(); results[projects[i]] = r; let done = results.count; lock.unlock()
+                progress(done)
             }
         }
         return results

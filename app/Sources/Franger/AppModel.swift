@@ -67,6 +67,8 @@ final class AppModel {
     }
     var result: ScanResult?
     var isScanning = false
+    /// The running scan's step and progress (nil when no scan is running).
+    var scanProgress: ScanProgress?
     var selectedFinding: Finding?
     var selectedProjectID: String?
     var history = HistoryState()
@@ -105,11 +107,19 @@ final class AppModel {
     func scan() {
         guard !isScanning else { return }
         isScanning = true
+        scanProgress = nil
         let roots = self.roots
         let registry = self.registry
+        let report: @Sendable (ScanProgress) -> Void = { p in
+            Task { @MainActor [weak self] in
+                // Updates come from several threads: keep only newer ones.
+                guard let self, self.isScanning, p.sequence > (self.scanProgress?.sequence ?? 0) else { return }
+                self.scanProgress = p
+            }
+        }
         Task {
             let (r, h) = await Task.detached(priority: .userInitiated) { () -> (ScanResult, HistoryState) in
-                var r = Scanner.run(roots: roots, registry: registry)
+                var r = Scanner.run(roots: roots, registry: registry, progress: report)
                 let h = HistoryState.record(&r)
                 return (r, h)
             }.value
@@ -117,6 +127,7 @@ final class AppModel {
             self.history = h
             self.heldKeys = await Task.detached { KeyStore.heldEntries() }.value
             self.isScanning = false
+            self.scanProgress = nil
             if self.sshLive == nil { self.sshLive = SSHLiveRefresh(model: self); self.sshLive?.start() }
             if self.depsLive == nil { self.depsLive = DependencyLiveRefresh(model: self) }
             self.depsLive?.watch(r.roots)

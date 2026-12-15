@@ -15,17 +15,18 @@ struct HistoryView: View {
                     Toggle("Show scans with no changes", isOn: $showQuietScans).toggleStyle(.checkbox)
                 }
                 if history.disabled {
-                    ContentUnavailableView("History is off for this run", systemImage: "clock.badge.xmark",
-                                           description: Text("Snapshot mode does not write to your history."))
+                    EmptyState(title: "History is off for this run", symbol: "clock.badge.xmark",
+                               description: "Snapshot mode does not write to your history.")
                 } else if let error = history.error {
                     Card(title: "History could not be saved", symbol: "exclamationmark.triangle") {
                         Text(verbatim: error).font(.callout.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
                         Text("Scans still work; their results just aren't kept.").font(.callout).foregroundStyle(.secondary)
                     }
                 } else if history.scans.isEmpty {
-                    ContentUnavailableView(model.isScanning ? "Scanning…" : "No scans recorded yet", systemImage: "clock",
-                                           description: Text("Each scan is saved, and the next one shows what changed."))
+                    if model.isScanning { ScanningPanel() }
+                    else { EmptyState(title: "No scans recorded yet", symbol: "clock", description: "Each scan is saved, and the next one shows what changed.") }
                 } else {
+                    ScanProgressStrip()
                     summary
                     if !history.activity.isEmpty { ActivityCard(items: history.activity) }
                     let shown = history.scans.filter { showQuietScans || $0.isBaseline || !$0.events.isEmpty }
