@@ -222,6 +222,18 @@ public struct TrustPolicy: Sendable {
         return scannerHashes.contains(hash)
     }
 
+    /// A signed app reading inside its own sandbox container (~/Library/Containers/<its ID>/), or a helper of it
+    /// (com.microsoft.teams2.helper in com.microsoft.teams2's). macOS keeps other apps out of a container; an
+    /// unsigned or ad-hoc program could claim any signing ID, so it never counts as the owner.
+    public static func ownContainer(of p: ProcessIdentity, path: String) -> String? {
+        guard p.teamID != nil || p.platformBinary, let id = p.signingID, let r = path.range(of: "/Library/Containers/") else { return nil }
+        let rest = path[r.upperBound...]
+        guard let slash = rest.firstIndex(of: "/") else { return nil }
+        let container = String(rest[..<slash])
+        guard !container.isEmpty, id == container || id.hasPrefix(container + ".") else { return nil }
+        return container
+    }
+
     /// The cdhash of Homebrew's gitleaks as installed now (the links resolved into the Cellar).
     public static func homebrewScannerHashes() -> Set<String> {
         var out: Set<String> = []
@@ -236,8 +248,9 @@ public struct TrustPolicy: Sendable {
     /// app; anything else it opens is judged like any other program.
     public static let readOnFrangersBehalf: Set<AssetCategory> = [.dotenv, .envKeys, .protectedEnv]
 
-    public func classify(_ p: ProcessIdentity, category: AssetCategory) -> Trust {
+    public func classify(_ p: ProcessIdentity, category: AssetCategory, path: String? = nil) -> Trust {
         if isFranger(p) { return .franger }
+        if let path, category != .frangerData, let id = Self.ownContainer(of: p, path: path) { return .owner(id) }
         if p.platformBinary, let s = p.signingID, let n = platformIndexers[s] { return .platformIndexer(n) }
         if let t = p.teamID, !p.platformBinary, let n = securitySoftware[t] { return .securitySoftware(n) }
         if category == .frangerData { return .none } // no app other than Franger owns Franger's key store

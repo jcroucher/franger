@@ -10,6 +10,7 @@ public final class MonitorEngine {
         public var dedupeWindow: TimeInterval = 600         // fold repeats of the same incident
         public var repeatWindow: TimeInterval = 5           // same process, same file, same kind: record once
         public var copyWindow: TimeInterval = 2             // read a credential file, then create a file: possible copy
+        public var unattributedQuietAfter: TimeInterval = 86_400 // an unsigned build known this long isn't reported again
         public var learningPeriod: TimeInterval = 7 * 86_400 // baseline learning before "new accessor" alerts
         public var liveProcessLookup = false                // resolve "launched from" via proc_pidpath (live only)
         public var maxGroups = 2048
@@ -130,7 +131,7 @@ public final class MonitorEngine {
         // Startup items: only changes matter (launchd and Finder read them all the time).
         if top.category == .startupItem && !(e.write || e.kind.isCopyOrMove || e.kind == .create) { return }
 
-        var t = trust.classify(e.process, category: top.category)
+        var t = trust.classify(e.process, category: top.category, path: subject)
         if t == .none, TrustPolicy.readOnFrangersBehalf.contains(top.category), frangerScanner.contains(e.process.pid),
            trust.isFrangerScanner(e.process) { t = .franger }
         let access = SensitiveAccess(time: e.time, kind: e.kind, path: subject, destination: subject == primary.path ? destination : nil,
@@ -164,11 +165,14 @@ public final class MonitorEngine {
     }
 
     /// `cp` (and most copy code) reads the source and creates the target with no clone or copyfile event. A create
-    /// right after the same process read a credential file is reported as a possible copy.
+    /// right after the same process read a credential file is reported as a possible copy when the new file looks
+    /// like one: it carries the source's name, or it's an archive. Apps that use a credential store write their
+    /// own files straight after all the time (the keychain saving itself, caches), so other creates don't count.
+    /// Known gap: a copy saved under an unrelated name (`cat key > out`) isn't caught this way.
     func possibleCopy(_ e: AccessEvent, to destination: String) {
         guard let read = lastRead[e.process.pid] else { return }
         let gap = e.time.timeIntervalSince(read.time)
-        guard gap >= 0, gap < config.copyWindow else { return }
+        guard gap >= 0, gap < config.copyWindow, Self.looksLikeCopy(of: read.path, to: destination, by: e.process) else { return }
         lastRead[e.process.pid] = nil
         guard !excluded(e.process.accessorKey, read.category, at: e.time) else { return }
         var a = read
@@ -183,6 +187,24 @@ public final class MonitorEngine {
         raise(.copied, read.category == .dotenv ? .medium : .high, "\(read.category.label) possibly copied by \(who)",
               "\(who) read \(PathDisplay.familiar(read.path)) and created \(PathDisplay.familiar(destination)) straight after, which is "
                 + "what a copy looks like. Franger can't see the data itself, only the order of events.", a)
+    }
+
+    static let archiveExtensions: Set<String> = ["zip", "tar", "gz", "tgz", "bz2", "xz", "7z", "rar", "zst", "dmg", "cpgz"]
+
+    /// Apple's own tools whose job is copying or packing files: anything they create after a read counts.
+    static let copyTools: Set<String> = ["com.apple.cp", "com.apple.ditto", "com.apple.rsync", "com.apple.cat", "com.apple.bsdtar",
+                                         "com.apple.zip", "com.apple.dd", "com.apple.scp", "com.apple.sftp", "com.apple.gzip",
+                                         "com.apple.tee", "com.apple.sqlite3", "com.apple.pax", "com.apple.cpio"]
+
+    static func looksLikeCopy(of source: String, to destination: String, by p: ProcessIdentity) -> Bool {
+        let src = source as NSString, dst = destination as NSString
+        if p.platformBinary, let id = p.signingID, copyTools.contains(id) { return true }
+        // In the credential's own folder (SQLite journals, atomic saves, lock files) or the app's own sandbox.
+        if dst.deletingLastPathComponent == src.deletingLastPathComponent { return false }
+        if TrustPolicy.ownContainer(of: p, path: destination) != nil { return false }
+        let name = dst.lastPathComponent.lowercased()
+        if Self.archiveExtensions.contains((name as NSString).pathExtension) { return true }
+        return name.contains(src.lastPathComponent.lowercased())
     }
 
     func responsiblePath(_ p: ProcessIdentity) -> String? {
@@ -333,7 +355,11 @@ public final class MonitorEngine {
             raise(.copied, a.kind == .rename ? .medium : .high, "\(a.category.label) \(verb) by \(who)",
                   "\(path) was \(verb)\(to). A copy outside its usual place isn't watched by default rules.", a, origin: origin)
         }
-        if p.isUnattributed && a.category.isCredentialStore && !a.trust.isExpected {
+        // Not news once this exact build has been opening this kind of credential for over a day (gh or a Homebrew
+        // build reading its own config, every session). Until then repeats fold into one incident with every path.
+        // A new build has a new hash and is reported again.
+        let knownFor = baseline[p.accessorKey + "|" + a.category.rawValue].map { a.time.timeIntervalSince($0.firstSeen) } ?? 0
+        if p.isUnattributed && a.category.isCredentialStore && !a.trust.isExpected && knownFor < config.unattributedQuietAfter {
             raise(.unattributed, a.category == .envKeys || a.category == .sshKey || a.category == .frangerData ? .high : .medium,
                   "Unsigned program opened \(a.category.label)",
                   "\(p.displayName) has no developer signature (ad-hoc or unsigned), so nobody vouches for it. It opened \(path).", a, origin: origin)
