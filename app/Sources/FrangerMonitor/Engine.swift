@@ -42,7 +42,8 @@ public final class MonitorEngine {
     var groupReported: [String: Int] = [:] // "pid:N" / "parent:N" → kinds already reported
     var unattributedPids: Set<Int> = []
     var recent: [String: Date] = [:]
-    var swept: [String: Date] = [:]              // pid|program|kind → when it was last reported as a sweep
+    var swept: [String: Date] = [:]              // pid|program|kind → when it was last seen sweeping
+    var sweptReported: [String: Int] = [:]       // pid|program|kind → file count when last reported
     var lastRead: [Int: [SensitiveAccess]] = [:] // pid → its last few reads of credential files, within copyWindow
     var pending: [SensitiveAccess] = []
     var pendingIncidents: [(Incident, String)] = []
@@ -177,6 +178,7 @@ public final class MonitorEngine {
                 if files.count > 16 { sweep(access, files: files, origin: origin) }
                 kept += files.count > 512 ? Array(files.prefix(256) + files.suffix(256)) : files
             }
+            if kept.count > 2048 { kept = kept.sorted { $0.time < $1.time }.suffix(2048).map { $0 } } // all kinds together
             reads = kept.sorted { $0.time < $1.time }
             lastRead[e.process.pid] = reads
             if lastRead.count > config.maxGroups {
@@ -225,6 +227,13 @@ public final class MonitorEngine {
                                          "com.apple.tee", "com.apple.sqlite3", "com.apple.pax", "com.apple.cpio"]
 
     /// A process read many credential files of one kind within copyWindow (a stealer sweeping ~/.ssh or the keychains).
+    /// Files that are credentials by their usual name: private keys, the login keychain, cloud credentials, .env.keys.
+    static func isWellKnown(_ path: String) -> Bool {
+        let name = (path as NSString).lastPathComponent
+        return (name.hasPrefix("id_") && !name.hasSuffix(".pub")) || name == "login.keychain-db" || name == "credentials"
+            || name == ".env.keys" || name.hasSuffix(".pem") || name.hasSuffix(".key")
+    }
+
     func sweepKey(_ p: ProcessIdentity, _ c: AssetCategory) -> String { "\(p.pid)|\(p.accessorKey)|\(c.rawValue)" }
 
     /// Whether this process (this program, not a later one reusing the pid) was seen sweeping this kind recently.
@@ -236,16 +245,26 @@ public final class MonitorEngine {
         // Apple's own keychain services (from SIP-protected locations) manage many keychain files at once.
         guard a.trust != TrustPolicy.keychainAPI, !excluded(a.process.accessorKey, a.category, at: a.time) else { return }
         let key = sweepKey(a.process, a.category)
-        if swept.count > config.maxRecent { swept = swept.filter { a.time.timeIntervalSince($0.value) < config.dedupeWindow } }
+        if swept.count > config.maxRecent {
+            swept = swept.filter { a.time.timeIntervalSince($0.value) < config.dedupeWindow }
+            sweptReported = sweptReported.filter { swept[$0.key] != nil }
+        }
         swept[key] = a.time
-        // Raised again for each new file with the same dedupe key: the store folds them into one incident whose
-        // paths grow with the sweep.
+        // Reported when first seen and again each time the count doubles (same dedupe key, so the store folds them
+        // into one incident), so a huge sweep costs a handful of incidents, not one per file.
+        let last = isSweeping(a.process, a.category, at: a.time) ? sweptReported[key, default: 0] : 0
+        guard files.count >= last * 2 else { return }
+        sweptReported[key] = files.count
         let who = a.process.signingID ?? a.process.displayName
-        let paths = files.map(\.path)
-        let shown = paths.count > 20 ? " The first 20 are listed." : ""
+        // The files named are the well-known credential files first, then the earliest: the order of reads is the
+        // reader's choice, so it mustn't decide which real files are shown.
+        let paths = files.sorted { (Self.isWellKnown($0.path) ? 0 : 1, $0.time) < (Self.isWellKnown($1.path) ? 0 : 1, $1.time) }
+            .prefix(20).map(\.path)
+        let shown = files.count > 20 ? " Only 20 are listed (well-known credential files first)." : ""
         raise(.stealerBehaviour, .high, "\(who) read many \(a.category.label) files at once",
-              "\(who) opened \(paths.count) different \(a.category.label) files within \(Int(config.copyWindow))s, which is what a "
-                + "program sweeping a folder for credentials looks like.\(shown)", a, paths: paths, dedupeKey: "sweep:\(key)", origin: origin)
+              "\(who) opened \(files.count) different \(a.category.label) files within \(Int(config.copyWindow))s, which is what a "
+                + "program sweeping a folder for credentials looks like.\(shown) If this wasn't you, treat every \(a.category.label) "
+                + "on this Mac as exposed and rotate them.", a, paths: paths, dedupeKey: "sweep:\(key)", origin: origin)
     }
 
     enum CopyStrength {
@@ -263,7 +282,7 @@ public final class MonitorEngine {
         if trust.ownContainer(of: p, path: destination) != nil { return .none }
         let name = dst.lastPathComponent.lowercased()
         if Self.archiveExtensions.contains((name as NSString).pathExtension) || name.contains(src.lastPathComponent.lowercased()) { return .strong }
-        if isSweeping(p, read.category, at: read.time) { return .weak }
+        if isSweeping(read.process, read.category, at: read.time) { return .weak }
         guard Self.fileCredentials.contains(read.category), !isCache(destination) else { return .none }
         return .weak
     }

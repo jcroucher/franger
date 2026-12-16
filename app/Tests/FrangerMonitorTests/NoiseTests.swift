@@ -292,7 +292,31 @@ extension NoiseTests {
         }
         lines.append(Fixture.create("/private/tmp/out", name: "blob", proc: node, seq: 400, global: 400,
                                     time: "2026-12-11T04:18:54.500000000Z"))
-        let copies = try run(lines).drain().incidents.filter { $0.kind == .copied }
-        #expect(copies.count == 1)
+        let out = try run(lines).drain().incidents
+        #expect(out.filter { $0.kind == .copied }.count == 1)
+        // A handful of reports as the sweep doubles, not one per file; the real file is named first.
+        let sweeps = out.filter { $0.kind == .stealerBehaviour }
+        #expect(sweeps.count <= 6)
+        #expect(sweeps.allSatisfy { $0.paths.count <= 20 })
+        #expect(sweeps.last?.paths.first == keychain) // reports after the real file was read name it first
+    }
+
+    @Test func aSweepIsTiedToTheProgramThatRead() throws {
+        // The sweeping program execs another one in the same process, which then writes a file: still a possible copy.
+        func t(_ ms: Int) -> String { String(format: "2026-12-11T04:18:53.%03d000000Z", ms) }
+        var lines: [String] = []
+        for i in 0..<20 {
+            // Keychain files: only the sweep makes an unrelated name count (SSH keys count under any name anyway).
+            lines.append(Fixture.open(h + "/Library/Keychains/k\(i).keychain-db", proc: node, seq: 1 + i, global: 1 + i, time: t(i * 10)))
+        }
+        var next = node
+        next.path = "/usr/bin/true"
+        next.signingID = "com.apple.true"
+        next.teamID = nil
+        next.platform = true
+        next.flags = 0x2600_0001
+        next.cdhash = String(repeating: "C3", count: 20)
+        lines.append(Fixture.create("/private/tmp/out", name: "blob", proc: next, seq: 50, global: 50, time: t(500)))
+        #expect(try run(lines).drain().incidents.filter { $0.kind == .copied }.count == 1)
     }
 }
