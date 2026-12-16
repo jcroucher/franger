@@ -86,7 +86,8 @@ BIN=$BINDIR/Franger
 CTL=$BINDIR/frangerctl
 
 mkdir -p build
-[[ -d $APP ]] && /bin/rm -r $APP
+# Bundled licence files are read-only copies; make them writable so rm doesn't stop to ask.
+[[ -d $APP ]] && { chmod -R u+w $APP; /bin/rm -r $APP }
 mkdir -p $APP/Contents/MacOS $APP/Contents/Resources
 cp $BIN $APP/Contents/MacOS/Franger
 cp $CTL $APP/Contents/MacOS/frangerctl

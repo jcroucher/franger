@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- Developer ID build (scripts/build-app.sh --sign): the Endpoint Security system extension. Allowed by Apple's
+<!-- Developer ID build (build-app.sh with the sign option): the Endpoint Security system extension. Allowed by Apple's
      "Franger ES Developer ID" provisioning profile embedded in the extension, so it runs with SIP on. -->
 <plist version="1.0">
 <dict>
