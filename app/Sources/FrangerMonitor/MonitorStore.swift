@@ -201,9 +201,11 @@ public final class MonitorStore {
             // names, then the newest report's, then the rest.
             let old = paths.split(separator: "\n").map(String.init)
             var all: [String] = []
-            // The newest report's first path (the file that triggered it) always gets a slot too.
+            // The newest report's first path always gets a slot too (sweep reports put their triggering file first).
+            // Canonical paths are de-duplicated before anything else; only 8 such files exist, so they need no cap.
             let rank = { MonitorEngine.wellKnownRank($0, home: self.home) }
-            let canonical = (old + i.paths).filter { rank($0) == 2 }.prefix(8)
+            var seen = Set<String>()
+            let canonical = (old + i.paths).filter { rank($0) == 2 && seen.insert($0).inserted }
             for p in canonical + i.paths.prefix(1) + old.prefix(10) + (old + i.paths).filter({ rank($0) == 1 }) + i.paths + old
             where !all.contains(p) && all.count < 20 { all.append(p) }
             // Latest wording wins (a growing multi-category incident lists more kinds each time).

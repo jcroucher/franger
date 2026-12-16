@@ -413,3 +413,22 @@ extension NoiseTests {
         #expect(MonitorEngine.wellKnownRank(h + "/.ssh/config", home: h) == 0)
     }
 }
+
+extension NoiseTests {
+    @Test func repeatedCanonicalPathsDoNotCrowdOutOthers() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("franger-canon-\(UUID().uuidString)").path
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        let store = try MonitorStore(directory: dir)
+        store.home = h
+        func incident(_ paths: [String]) -> Incident {
+            Incident(kind: .stealerBehaviour, severity: .high, title: "t", detail: "d", firstSeen: Date(timeIntervalSince1970: 1000),
+                     lastSeen: Date(timeIntervalSince1970: 1000), count: 1, accessorKey: "k", categories: [], paths: paths,
+                     process: ProcessIdentity(executablePath: "/x", pid: 1), responsiblePath: nil, origin: nil)
+        }
+        let key = h + "/.ssh/id_ed25519", rsa = h + "/.ssh/id_rsa"
+        _ = try store.upsert(incident([key, key, key, key, key]), dedupe: "d", window: 600)
+        _ = try store.upsert(incident([key, key, key, key, rsa]), dedupe: "d", window: 600)
+        let paths = try store.incidents().first?.paths ?? []
+        #expect(Set(paths) == [key, rsa])
+    }
+}
