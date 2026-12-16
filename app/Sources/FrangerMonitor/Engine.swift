@@ -163,7 +163,11 @@ public final class MonitorEngine {
             // A few recent reads per process, so a later read (say the keychain) can't hide an SSH key read just before.
             var reads = lastRead[e.process.pid, default: []].filter { e.time.timeIntervalSince($0.time) < config.copyWindow }
             reads.append(access)
-            if reads.count > 4 { reads.removeFirst(reads.count - 4) }
+            // Over the limit, drop the oldest less sensitive read first, so .env reads can't push out an SSH key read.
+            while reads.count > 4 {
+                let i = reads.firstIndex { !Self.fileCredentials.contains($0.category) } ?? 0
+                reads.remove(at: i)
+            }
             lastRead[e.process.pid] = reads
             if lastRead.count > config.maxGroups {
                 lastRead = lastRead.filter { e.time.timeIntervalSince($0.value.last?.time ?? .distantPast) < config.copyWindow }
@@ -179,13 +183,16 @@ public final class MonitorEngine {
     /// - otherwise not reported: apps that use the keychain or read their package config write their own files
     ///   straight after all the time (the keychain saving itself, caches, npm's cache).
     func possibleCopy(_ e: AccessEvent, to destination: String) {
-        let fresh = (lastRead[e.process.pid] ?? []).filter { let gap = e.time.timeIntervalSince($0.time); return gap >= 0 && gap < config.copyWindow }
+        // Only reads that could be reported (not excluded) are scored, so an excluded one can't mask another.
+        let fresh = (lastRead[e.process.pid] ?? []).filter {
+            let gap = e.time.timeIntervalSince($0.time)
+            return gap >= 0 && gap < config.copyWindow && !excluded(e.process.accessorKey, $0.category, at: e.time)
+        }
         // The strongest match, the most sensitive kind first on a tie (an SSH key over the keychain).
         let scored = fresh.map { ($0, copyStrength(of: $0, to: destination, by: e.process)) }.filter { $0.1 != .none }
         guard let (read, strength) = scored.max(by: { ($0.1.rank, Self.fileCredentials.contains($0.0.category) ? 1 : 0)
                                                     < ($1.1.rank, Self.fileCredentials.contains($1.0.category) ? 1 : 0) }) else { return }
-        lastRead[e.process.pid] = nil
-        guard !excluded(e.process.accessorKey, read.category, at: e.time) else { return }
+        lastRead[e.process.pid]?.removeAll { $0.path == read.path && $0.time == read.time }
         var a = read
         a.time = e.time
         a.kind = .create

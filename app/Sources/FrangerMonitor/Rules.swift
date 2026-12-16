@@ -239,6 +239,14 @@ public struct TrustPolicy: Sendable {
         "com.apple.cpio", "com.apple.head", "com.apple.tail", "com.apple.less", "com.apple.more", "com.apple.od", "com.apple.uuencode",
     ]
 
+    /// Folders that hold Apple's command-line tools (and Xcode's), as opposed to its apps and services.
+    static func isCommandLineTool(_ path: String) -> Bool {
+        let dir = (path as NSString).deletingLastPathComponent
+        if ["/bin", "/sbin", "/usr/bin", "/usr/sbin", "/usr/local/bin", "/opt/homebrew/bin"].contains(dir) { return true }
+        if dir.hasPrefix("/System/Cryptexes/"), dir.hasSuffix("/usr/bin") || dir.hasSuffix("/usr/sbin") || dir.hasSuffix("/bin") { return true }
+        return path.hasPrefix("/Library/Developer/CommandLineTools/") || path.contains(".app/Contents/Developer/")
+    }
+
     static func isInterpreter(_ id: String) -> Bool {
         ["com.apple.perl", "com.apple.python", "com.apple.ruby", "com.apple.bash", "com.apple.zsh", "com.apple.sh", "com.apple.ksh",
          "com.apple.tcsh", "com.apple.csh", "com.apple.dash", "com.apple.osascript", "com.apple.jsc", "com.apple.tclsh"]
@@ -283,8 +291,12 @@ public struct TrustPolicy: Sendable {
         // raw file away: curl -F file=@…, nc, scp) and script interpreters are not API use, nor is any third-party
         // program (a stealer can be Developer ID signed). Copies (possibleCopy) and dump-keychain-style launches
         // (StealerRules) are reported either way.
-        if category == .keychainFile, p.platformBinary, let id = p.signingID, !Self.generalPurposeTools.contains(id),
-           StealerRules.runtime(forExecutable: p.executablePath) == nil, !Self.isInterpreter(id) { return Self.keychainAPI }
+        // Fails closed: anything in a command-line tool folder is never API use, whatever its name.
+        if category == .keychainFile, p.platformBinary, let id = p.signingID {
+            if Self.generalPurposeTools.contains(id) || Self.isInterpreter(id) || Self.isCommandLineTool(p.executablePath)
+                || StealerRules.runtime(forExecutable: p.executablePath) != nil { return .none }
+            return Self.keychainAPI
+        }
         if p.platformBinary, let s = p.signingID, let n = platformIndexers[s] { return .platformIndexer(n) }
         if let t = p.teamID, !p.platformBinary, let n = securitySoftware[t] { return .securitySoftware(n) }
         if category == .frangerData { return .none } // no app other than Franger owns Franger's key store

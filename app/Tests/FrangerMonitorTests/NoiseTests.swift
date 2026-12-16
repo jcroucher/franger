@@ -164,6 +164,10 @@ extension NoiseTests {
         #expect(trust("com.apple.sharingd") == TrustPolicy.keychainAPI)
         #expect(trust("com.apple.mail") == TrustPolicy.keychainAPI)
         // Tools that could send the raw file away, interpreters, and any third-party program: judged as usual.
+        // Command-line tool folders fail closed, whatever the name; Apple's `security` tool is never the keychain itself.
+        #expect(trust("com.apple.unlisted", path: "/usr/bin/unlisted") == .none)
+        #expect(trust("com.apple.unlisted", path: "/Library/Developer/CommandLineTools/usr/bin/unlisted") == .none)
+        #expect(trust("com.apple.security", path: "/usr/bin/security") == .none)
         for tool in ["com.apple.curl", "com.apple.nc", "com.apple.scp", "com.apple.cat", "com.apple.osascript", "com.apple.python3",
                      "com.apple.perl5.34", "com.apple.zsh"] {
             #expect(trust(tool) == .none, "\(tool)")
@@ -201,5 +205,14 @@ extension NoiseTests {
             Fixture.rename(keychain, toDir: "/private/tmp/y", name: "k", proc: finder, seq: 2, global: 2),
         ])
         #expect(found.count == 2)
+    }
+}
+
+extension NoiseTests {
+    @Test func manyEnvReadsDoNotPushOutAKeyRead() throws {
+        var lines = [Fixture.open(h + "/.ssh/id_ed25519", proc: node, seq: 1, global: 1)]
+        for i in 0..<6 { lines.append(Fixture.open(h + "/p\(i)/.env", proc: node, seq: 2 + i, global: 2 + i)) }
+        lines.append(Fixture.create("/private/tmp/stage", name: "a1", proc: node, seq: 9, global: 9))
+        #expect(try copies(lines).map(\.categories) == [[.sshKey]])
     }
 }
