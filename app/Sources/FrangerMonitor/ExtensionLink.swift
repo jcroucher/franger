@@ -103,15 +103,29 @@ public struct ExtensionSubscription: Sendable, Equatable {
     public var rules: RuleSet { RuleSet.defaults(home: home, frangerData: data, watched: watch) }
 }
 
-/// Which subscriber gets an event. A path the subscriber's rules care about always goes to them, whoever opened
-/// it. Process lineage (exec, fork) and possible copies (create) go only to the user the process runs as, so one
-/// account never sees what another runs.
+/// Which subscriber gets an event. The subscriber's own processes (by effective or real user) are theirs: matching
+/// paths, process lineage (exec, fork) and possible copies (create). Another account's process reaches them only
+/// through a matching path that is theirs: inside their home, data folder or accepted watch paths, in the shared
+/// persistence folders, or a file they own. Rules that match by name anywhere (.env, .env.keys, *.kdbx) therefore
+/// never show one account what another does with its own files.
 public enum ExtensionRouting {
-    public static func delivers(_ e: AccessEvent, euid: uid_t, ruid: uid_t, to uid: uid_t, rules: RuleSet) -> Bool {
-        if e.paths.contains(where: { rules.isInteresting($0.path) }) { return true }
-        switch e.kind {
-        case .exec, .fork, .create: return euid == uid || ruid == uid
-        default: return false
+    /// Folders every account shares; a new launch agent or daemon there affects them all.
+    public static let sharedScopes = ["/Library/LaunchAgents/", "/Library/LaunchDaemons/"]
+
+    public static func delivers(_ e: AccessEvent, euid: uid_t, ruid: uid_t, to s: ExtensionSubscription, rules: RuleSet,
+                                owner: (String) -> uid_t?) -> Bool {
+        if euid == s.uid || ruid == s.uid {
+            if e.paths.contains(where: { rules.isInteresting($0.path) }) { return true }
+            switch e.kind {
+            case .exec, .fork, .create: return true
+            default: return false
+            }
         }
+        return e.paths.contains { rules.isInteresting($0.path) && (inScope($0.path, of: s) || owner($0.path) == s.uid) }
+    }
+
+    static func inScope(_ path: String, of s: ExtensionSubscription) -> Bool {
+        func under(_ dir: String) -> Bool { path == dir || path.hasPrefix(dir.hasSuffix("/") ? dir : dir + "/") }
+        return under(s.home) || s.data.map(under) == true || s.watch.contains(where: under) || sharedScopes.contains(where: under)
     }
 }

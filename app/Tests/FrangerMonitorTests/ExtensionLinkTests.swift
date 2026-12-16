@@ -55,20 +55,37 @@ struct ExtensionLinkTests {
                     paths: [EventPath(role: .file, path: path)], write: false)
     }
 
+    func delivers(_ e: AccessEvent, euid: uid_t, ruid: uid_t? = nil, to s: ExtensionSubscription) -> Bool {
+        ExtensionRouting.delivers(e, euid: euid, ruid: ruid ?? euid, to: s, rules: s.rules, owner: { owners[$0] })
+    }
+
     @Test func eventsGoOnlyToTheUserTheyConcern() throws {
-        let mine = try validate().rules
-        // Someone else's process opening my SSH key: mine to know.
-        #expect(ExtensionRouting.delivers(event(.open, "/Users/me/.ssh/id_ed25519"), euid: other, ruid: other, to: me, rules: mine))
-        // Their process opening their own files, or running something: not mine to see.
-        #expect(!ExtensionRouting.delivers(event(.open, "/Users/other/.ssh/id_ed25519"), euid: other, ruid: other, to: me, rules: mine))
-        #expect(!ExtensionRouting.delivers(event(.exec, "/usr/bin/curl"), euid: other, ruid: other, to: me, rules: mine))
-        #expect(!ExtensionRouting.delivers(event(.create, "/private/tmp/x"), euid: other, ruid: other, to: me, rules: mine))
-        // My own processes' lineage and possible copies are mine.
-        #expect(ExtensionRouting.delivers(event(.exec, "/usr/bin/curl"), euid: me, ruid: me, to: me, rules: mine))
-        #expect(ExtensionRouting.delivers(event(.fork, "/bin/zsh"), euid: 0, ruid: me, to: me, rules: mine)) // sudo
-        #expect(ExtensionRouting.delivers(event(.create, "/private/tmp/x"), euid: me, ruid: me, to: me, rules: mine))
+        let mine = try validate(watch: ["/Volumes/Work/proj"])
+        // Someone else's process opening my SSH key, or an env file in a folder I watch: mine to know.
+        #expect(delivers(event(.open, "/Users/me/.ssh/id_ed25519"), euid: other, to: mine))
+        #expect(delivers(event(.open, "/Volumes/Work/proj/.env"), euid: other, to: mine))
+        // A new launch daemon affects every account.
+        #expect(delivers(event(.create, "/Library/LaunchDaemons/com.evil.plist"), euid: other, to: mine))
+        // Their process with their own files, even ones my rules match by name anywhere: not mine to see.
+        for p in ["/Users/other/.ssh/id_ed25519", "/Users/other/proj/.env", "/Users/other/proj/.env.keys",
+                  "/Users/other/vault.kdbx", "/private/tmp/theirs/.env"] {
+            #expect(!delivers(event(.open, p), euid: other, to: mine), "\(p)")
+        }
+        // Unless the file is mine (I own it), wherever it is.
+        #expect(delivers(event(.open, "/private/tmp/mine"), euid: other, to: mine) == false) // not a credential path
+        let owned = ExtensionRouting.delivers(event(.open, "/srv/shared/.env"), euid: other, ruid: other, to: mine, rules: mine.rules,
+                                              owner: { $0 == "/srv/shared/.env" ? 501 : nil })
+        #expect(owned)
+        // Their lineage and copies stay theirs.
+        #expect(!delivers(event(.exec, "/usr/bin/curl"), euid: other, to: mine))
+        #expect(!delivers(event(.create, "/private/tmp/x"), euid: other, to: mine))
+        // My own processes' lineage, copies and name matches anywhere are mine.
+        #expect(delivers(event(.exec, "/usr/bin/curl"), euid: me, to: mine))
+        #expect(delivers(event(.fork, "/bin/zsh"), euid: 0, ruid: me, to: mine)) // sudo
+        #expect(delivers(event(.create, "/private/tmp/x"), euid: me, to: mine))
+        #expect(delivers(event(.open, "/private/tmp/theirs/.env"), euid: me, to: mine))
         // An uninteresting open by me isn't passed on.
-        #expect(!ExtensionRouting.delivers(event(.open, "/Users/me/Documents/notes.txt"), euid: me, ruid: me, to: me, rules: mine))
+        #expect(!delivers(event(.open, "/Users/me/Documents/notes.txt"), euid: me, to: mine))
     }
 
     @Test func requirementsAreValidAndPinTheTeam() throws {

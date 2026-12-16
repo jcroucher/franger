@@ -157,7 +157,7 @@ final class ExtensionServer: NSObject, NSXPCListenerDelegate, @unchecked Sendabl
         let line = NativeStream.encode(.init(event: e))
         lock.lock(); defer { lock.unlock() }
         for sub in subscribers.values
-        where ExtensionRouting.delivers(e, euid: users.euid, ruid: users.ruid, to: sub.subscription.uid, rules: sub.rules) {
+        where ExtensionRouting.delivers(e, euid: users.euid, ruid: users.ruid, to: sub.subscription, rules: sub.rules, owner: Self.owner(of:)) {
             if sub.buffer.count + line.count > ExtensionLink.maxBuffered { sub.dropped += 1 } else { sub.buffer.append(line) }
         }
     }
