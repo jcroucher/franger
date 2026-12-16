@@ -172,7 +172,8 @@ if [[ -f $MACOS/frangerctl ]]; then
     done
   done
   install_name_tool -add_rpath @executable_path/../Frameworks $MACOS/frangerctl 2>/dev/null || true
-  if otool -L $MACOS/frangerctl $FW/*.dylib | grep -qE "/opt/homebrew|\.vendor/deps"; then
+  # Captured, not piped into grep -q: under pipefail an early grep exit can make this check miss a match.
+  if [[ "$(otool -L $MACOS/frangerctl $FW/*.dylib)" =~ "/opt/homebrew|\.vendor/deps" ]]; then
     print -u2 "vendor: something still links outside the app"; exit 1
   fi
   entry "libfido2 (Yubico)" "$v_fido" "$origin" BSD-2-Clause $FW/libfido2.1.dylib

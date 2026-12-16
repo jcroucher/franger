@@ -102,7 +102,8 @@ if [[ ! -f $PREFIX/lib/libfido2.dylib ]]; then
 fi
 
 # Nothing built here may load anything from Homebrew.
-if otool -L $PREFIX/lib/libfido2.dylib $PREFIX/lib/libcbor.dylib $PREFIX/lib/libcrypto.dylib | grep -q /opt/homebrew; then
+# Captured, not piped into grep -q: under pipefail an early grep exit can make this check miss a match.
+if [[ "$(otool -L $PREFIX/lib/libfido2.dylib $PREFIX/lib/libcbor.dylib $PREFIX/lib/libcrypto.dylib)" == *"/opt/homebrew"* ]]; then
   print -u2 "build-deps: a library links to /opt/homebrew"; exit 1
 fi
 cat > $ROOT/versions.txt <<EOF
