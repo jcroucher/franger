@@ -133,6 +133,8 @@ func monitorDecoys() -> [String] {
 
 func monitorTrust() -> TrustPolicy {
     var t = TrustPolicy()
+    let teams = ContainerTeams()
+    t.containerTeam = { teams.team(of: $0) }
     if let exe = Bundle.main.executablePath {
         // Hashes are taken now: a Franger binary replaced while the monitor runs is no longer trusted.
         t.frangerBinaries = TrustPolicy.frangerBinaries(inFolder: (PathDisplay.canonical(exe) as NSString).deletingLastPathComponent)

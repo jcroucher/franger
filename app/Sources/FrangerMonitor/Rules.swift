@@ -155,6 +155,12 @@ public struct RuleSet: Sendable {
 /// matches in a live run). Team IDs here were checked with `codesign -dv` against apps installed on the
 /// development Mac on 2026-12-12; others are left out rather than guessed.
 public struct TrustPolicy: Sendable {
+    /// Whose sandbox containers count as "own" (<home>/Library/Containers/<id>/).
+    public var home: String = NSHomeDirectory()
+    /// The developer team of the installed app a sandbox container belongs to, or nil when unknown or ambiguous
+    /// (then no program counts as its owner). frangerctl looks it up from the installed app (ContainerTeams).
+    public var containerTeam: @Sendable (String) -> String? = { _ in nil }
+
     /// Apple indexers and services that read everything. Trusted only when Apple-signed (platform binary).
     public var platformIndexers: [String: String] = [
         "com.apple.mds": "Spotlight", "com.apple.mdworker_shared": "Spotlight", "com.apple.mdworker": "Spotlight",
@@ -222,15 +228,21 @@ public struct TrustPolicy: Sendable {
         return scannerHashes.contains(hash)
     }
 
-    /// A signed app reading inside its own sandbox container (~/Library/Containers/<its ID>/), or a helper of it
-    /// (com.microsoft.teams2.helper in com.microsoft.teams2's). macOS keeps other apps out of a container; an
-    /// unsigned or ad-hoc program could claim any signing ID, so it never counts as the owner.
-    public static func ownContainer(of p: ProcessIdentity, path: String) -> String? {
-        guard p.teamID != nil || p.platformBinary, let id = p.signingID, let r = path.range(of: "/Library/Containers/") else { return nil }
-        let rest = path[r.upperBound...]
+    public static let keychainAPI = Trust.owner("the macOS keychain")
+
+    /// An app reading inside its own sandbox container (<home>/Library/Containers/<its ID>/), or a helper of it
+    /// (com.microsoft.teams2.helper in com.microsoft.teams2's). A signing ID alone proves nothing (any developer can
+    /// pick any ID, and ad-hoc programs any at all), so the program's team must match the team of the installed
+    /// app the container belongs to. Apple's own programs count only for com.apple.* containers.
+    public func ownContainer(of p: ProcessIdentity, path: String) -> String? {
+        let prefix = home + "/Library/Containers/"
+        guard path.hasPrefix(prefix), let id = p.signingID else { return nil }
+        let rest = path.dropFirst(prefix.count)
         guard let slash = rest.firstIndex(of: "/") else { return nil }
         let container = String(rest[..<slash])
-        guard !container.isEmpty, id == container || id.hasPrefix(container + ".") else { return nil }
+        guard !container.isEmpty, container != ".", container != "..", id == container || id.hasPrefix(container + ".") else { return nil }
+        if p.platformBinary { return container.hasPrefix("com.apple.") ? container : nil }
+        guard let team = p.teamID, !p.adhocSigned, containerTeam(container) == team else { return nil }
         return container
     }
 
@@ -250,7 +262,11 @@ public struct TrustPolicy: Sendable {
 
     public func classify(_ p: ProcessIdentity, category: AssetCategory, path: String? = nil) -> Trust {
         if isFranger(p) { return .franger }
-        if let path, category != .frangerData, let id = Self.ownContainer(of: p, path: path) { return .owner(id) }
+        if let path, category != .frangerData, let id = ownContainer(of: p, path: path) { return .owner(id) }
+        // Every app that uses the keychain API opens the keychain file itself, and macOS asks before an app reads an
+        // item it hasn't been allowed. A signed program doing so is API use; an unsigned one, a copy of the file
+        // (possibleCopy) and `security dump-keychain`-style launches (StealerRules) are still reported.
+        if category == .keychainFile, p.teamID != nil || p.platformBinary { return Self.keychainAPI }
         if p.platformBinary, let s = p.signingID, let n = platformIndexers[s] { return .platformIndexer(n) }
         if let t = p.teamID, !p.platformBinary, let n = securitySoftware[t] { return .securitySoftware(n) }
         if category == .frangerData { return .none } // no app other than Franger owns Franger's key store

@@ -112,7 +112,7 @@ public enum AssetCategory: String, Sendable, Codable, CaseIterable {
     public var label: String {
         switch self {
         case .canary: "Decoy credential"
-        case .frangerData: "Franger key store"
+        case .frangerData: "Franger data"
         case .protectedEnv: "Protected env file"
         case .envKeys: ".env.keys file"
         case .sshKey: "SSH key"

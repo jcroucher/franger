@@ -15,8 +15,22 @@ struct NoiseTests {
                                      platform: false, flags: 0x2, pid: 520)
     let node = Fixture.Proc(path: "/opt/homebrew/bin/node", signingID: "node", teamID: "HX7739G8FX", platform: false, flags: 0x1_0001, pid: 530)
 
+    /// The installed apps' teams, as ContainerTeams would find them.
+    var trust: TrustPolicy {
+        var t = TrustPolicy()
+        t.home = Fixture.home
+        t.containerTeam = { ["com.microsoft.teams2": "UBF8T346G9"][$0] }
+        return t
+    }
+
+    func run(_ lines: [String]) throws -> MonitorEngine {
+        let engine = try MonitorEngine(rules: Fixture.rules, trust: trust, store: nil, config: Fixture.quick)
+        _ = try Fixture.run(lines, engine: engine)
+        return engine
+    }
+
     func copies(_ lines: [String]) throws -> [Incident] {
-        let (_, engine) = try Fixture.run(lines)
+        let engine = try run(lines)
         return engine.drain().incidents.filter { $0.kind == .copied }
     }
 
@@ -56,25 +70,38 @@ struct NoiseTests {
         var impostor = testingChrome
         impostor.signingID = "com.microsoft.teams2"
         impostor.pid = 512
-        let (_, engine) = try Fixture.run([
+        // Same signing ID, another developer's team: not the owner.
+        var otherTeam = teams
+        otherTeam.teamID = "ZZZZZZZZZZ"
+        otherTeam.pid = 513
+        let engine = try run([
             Fixture.open(cookies, proc: teams, seq: 1, global: 1),
             Fixture.open(cookies, proc: helper, seq: 2, global: 2),
             Fixture.open(cookies, proc: impostor, seq: 3, global: 3),
+            Fixture.open(cookies, proc: otherTeam, seq: 4, global: 4),
         ])
         let out = engine.drain()
-        #expect(out.accesses.map(\.trust) == [.owner("com.microsoft.teams2"), .owner("com.microsoft.teams2"), .none])
-        #expect(out.incidents.allSatisfy { $0.process.pid == 512 })
-        // Another signed app reading Teams' container isn't its owner either.
-        #expect(TrustPolicy.ownContainer(of: ProcessIdentity(executablePath: "/x", signingID: "com.google.Chrome", teamID: "EQHXZ8M8AV", pid: 1),
-                                         path: cookies) == nil)
-        #expect(TrustPolicy.ownContainer(of: ProcessIdentity(executablePath: "/x", signingID: "com.microsoft.teams2x", teamID: "T", pid: 1),
-                                         path: cookies) == nil)
+        #expect(out.accesses.map(\.trust) == [.owner("com.microsoft.teams2"), .owner("com.microsoft.teams2"), .none, .none])
+        let t = trust
+        // Another app, a look-alike ID, a container nobody's installed app owns, or a path that only contains the
+        // folder name somewhere else: not the owner.
+        #expect(t.ownContainer(of: ProcessIdentity(executablePath: "/x", signingID: "com.google.Chrome", teamID: "EQHXZ8M8AV", pid: 1), path: cookies) == nil)
+        #expect(t.ownContainer(of: ProcessIdentity(executablePath: "/x", signingID: "com.microsoft.teams2x", teamID: "UBF8T346G9", pid: 1), path: cookies) == nil)
+        #expect(t.ownContainer(of: ProcessIdentity(executablePath: "/x", signingID: "com.example.unknown", teamID: "UBF8T346G9", pid: 1),
+                               path: h + "/Library/Containers/com.example.unknown/Data/x") == nil)
+        #expect(t.ownContainer(of: ProcessIdentity(executablePath: "/x", signingID: "com.microsoft.teams2", teamID: "UBF8T346G9", pid: 1),
+                               path: "/private/tmp/fake/Library/Containers/com.microsoft.teams2/Data/x") == nil)
+        // Apple's programs: only Apple's containers.
+        #expect(t.ownContainer(of: ProcessIdentity(executablePath: "/x", signingID: "com.apple.Safari", platformBinary: true, pid: 1),
+                               path: h + "/Library/Containers/com.apple.Safari/Data/x") == "com.apple.Safari")
+        #expect(t.ownContainer(of: ProcessIdentity(executablePath: "/x", signingID: "com.microsoft.teams2", platformBinary: true, pid: 1),
+                               path: cookies) == nil)
     }
 
     @Test func aKnownUnsignedBuildGoesQuietAfterADay() throws {
         let gh = Fixture.Proc(path: "/opt/homebrew/Cellar/gh/2.105.0/bin/gh", signingID: "a.out", platform: false, flags: 0x2, pid: 550)
         let hosts = h + "/.config/gh/hosts.yml"
-        let (_, engine) = try Fixture.run([
+        let engine = try run([
             Fixture.open(hosts, proc: gh, seq: 1, global: 1, time: "2026-12-11T04:18:53.000000000Z"),
             Fixture.open(hosts, proc: gh, seq: 2, global: 2, time: "2026-12-11T09:00:00.000000000Z"),  // same day: still reported
             Fixture.open(hosts, proc: gh, seq: 3, global: 3, time: "2026-12-13T09:00:00.000000000Z"),  // two days on: quiet
@@ -84,10 +111,42 @@ struct NoiseTests {
         // A new build (different hash) is news again.
         var updated = gh
         updated.cdhash = String(repeating: "B2", count: 20)
-        let (_, e2) = try Fixture.run([
+        let e2 = try run([
             Fixture.open(hosts, proc: gh, seq: 1, global: 1, time: "2026-12-11T04:18:53.000000000Z"),
             Fixture.open(hosts, proc: updated, seq: 2, global: 2, time: "2026-12-13T09:00:00.000000000Z"),
         ])
         #expect(e2.drain().incidents.filter { $0.kind == .unattributed }.count == 2)
+    }
+}
+
+extension NoiseTests {
+    @Test func copiesUnderAnyNameOfFileCredentialsAreMedium() throws {
+        let found = try copies([
+            // node reading an SSH key, then writing a file with an unrelated name: medium.
+            Fixture.open(h + "/.ssh/id_ed25519", proc: node, seq: 1, global: 1),
+            Fixture.create("/private/tmp/stage", name: "a1", proc: node, seq: 2, global: 2),
+            // Same, but into a cache folder: not reported.
+            Fixture.open(h + "/.aws/credentials", proc: node, seq: 3, global: 3),
+            Fixture.create(h + "/Library/Caches/com.example", name: "blob", proc: node, seq: 4, global: 4),
+            // A package token file then npm's cache: not a file credential, not reported.
+            Fixture.open(h + "/.npmrc", proc: node, seq: 5, global: 5),
+            Fixture.create(h + "/.npm/_cacache/tmp", name: "x9", proc: node, seq: 6, global: 6),
+        ])
+        #expect(found.map(\.severity) == [.medium])
+        #expect(found.first?.categories == [.sshKey])
+    }
+
+    @Test func unsignedReadsOfTheMostSensitiveKindsNeverGoQuiet() throws {
+        let tool = Fixture.Proc(path: "/opt/homebrew/Cellar/tool/1/bin/tool", signingID: "tool", platform: false, flags: 0x2, pid: 560)
+        var script = tool
+        script.path = "/fixture/bin/python3.12"
+        script.pid = 561
+        let engine = try run([
+            Fixture.open(h + "/.ssh/id_ed25519", proc: tool, seq: 1, global: 1, time: "2026-12-11T04:18:53.000000000Z"),
+            Fixture.open(h + "/.ssh/id_ed25519", proc: tool, seq: 2, global: 2, time: "2026-12-14T04:18:53.000000000Z"),
+            Fixture.open(h + "/.aws/credentials", proc: script, seq: 3, global: 3, time: "2026-12-11T04:18:53.000000000Z"),
+            Fixture.open(h + "/.aws/credentials", proc: script, seq: 4, global: 4, time: "2026-12-14T04:18:53.000000000Z"),
+        ])
+        #expect(engine.drain().incidents.filter { $0.kind == .unattributed }.count == 4)
     }
 }

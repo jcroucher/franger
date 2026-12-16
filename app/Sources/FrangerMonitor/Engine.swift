@@ -158,21 +158,26 @@ public final class MonitorEngine {
         }
         correlate(access, origin: origin)
         learn(access)
-        if e.kind == .open, !e.write, !t.isExpected, top.category.isCredentialStore || top.category == .dotenv {
+        // Keychain API use is expected, but a copy of the file afterwards still isn't.
+        if e.kind == .open, !e.write, !t.isExpected || t == TrustPolicy.keychainAPI, top.category.isCredentialStore || top.category == .dotenv {
             lastRead[e.process.pid] = access
             if lastRead.count > config.maxGroups { lastRead = lastRead.filter { e.time.timeIntervalSince($0.value.time) < config.copyWindow } }
         }
     }
 
     /// `cp` (and most copy code) reads the source and creates the target with no clone or copyfile event. A create
-    /// right after the same process read a credential file is reported as a possible copy when the new file looks
-    /// like one: it carries the source's name, or it's an archive. Apps that use a credential store write their
-    /// own files straight after all the time (the keychain saving itself, caches), so other creates don't count.
-    /// Known gap: a copy saved under an unrelated name (`cat key > out`) isn't caught this way.
+    /// right after the same process read a credential file is a possible copy:
+    /// - high when it looks like one: the source's name, an archive, or one of Apple's copy tools;
+    /// - medium for any other name, for the credentials worth stealing as files (SSH keys, .env.keys, cloud
+    ///   credentials), unless it's in the credential's own folder, the app's own sandbox or a cache folder;
+    /// - otherwise not reported: apps that use the keychain or read their package config write their own files
+    ///   straight after all the time (the keychain saving itself, caches, npm's cache).
     func possibleCopy(_ e: AccessEvent, to destination: String) {
         guard let read = lastRead[e.process.pid] else { return }
         let gap = e.time.timeIntervalSince(read.time)
-        guard gap >= 0, gap < config.copyWindow, Self.looksLikeCopy(of: read.path, to: destination, by: e.process) else { return }
+        guard gap >= 0, gap < config.copyWindow else { return }
+        let strength = copyStrength(of: read, to: destination, by: e.process)
+        guard strength != .none else { return }
         lastRead[e.process.pid] = nil
         guard !excluded(e.process.accessorKey, read.category, at: e.time) else { return }
         var a = read
@@ -184,7 +189,7 @@ public final class MonitorEngine {
         accesses.append(a)
         pending.append(a)
         let who = e.process.signingID ?? e.process.displayName
-        raise(.copied, read.category == .dotenv ? .medium : .high, "\(read.category.label) possibly copied by \(who)",
+        raise(.copied, read.category == .dotenv || strength == .weak ? .medium : .high, "\(read.category.label) possibly copied by \(who)",
               "\(who) read \(PathDisplay.familiar(read.path)) and created \(PathDisplay.familiar(destination)) straight after, which is "
                 + "what a copy looks like. Franger can't see the data itself, only the order of events.", a)
     }
@@ -196,15 +201,26 @@ public final class MonitorEngine {
                                          "com.apple.zip", "com.apple.dd", "com.apple.scp", "com.apple.sftp", "com.apple.gzip",
                                          "com.apple.tee", "com.apple.sqlite3", "com.apple.pax", "com.apple.cpio"]
 
-    static func looksLikeCopy(of source: String, to destination: String, by p: ProcessIdentity) -> Bool {
-        let src = source as NSString, dst = destination as NSString
-        if p.platformBinary, let id = p.signingID, copyTools.contains(id) { return true }
+    enum CopyStrength { case none, weak, strong }
+    /// Credentials stolen as files, where a copy under any name is worth a medium report.
+    static let fileCredentials: Set<AssetCategory> = [.sshKey, .envKeys, .cloudCredentials]
+
+    func copyStrength(of read: SensitiveAccess, to destination: String, by p: ProcessIdentity) -> CopyStrength {
+        let src = read.path as NSString, dst = destination as NSString
+        if p.platformBinary, let id = p.signingID, Self.copyTools.contains(id) { return .strong }
         // In the credential's own folder (SQLite journals, atomic saves, lock files) or the app's own sandbox.
-        if dst.deletingLastPathComponent == src.deletingLastPathComponent { return false }
-        if TrustPolicy.ownContainer(of: p, path: destination) != nil { return false }
+        if dst.deletingLastPathComponent == src.deletingLastPathComponent { return .none }
+        if trust.ownContainer(of: p, path: destination) != nil { return .none }
         let name = dst.lastPathComponent.lowercased()
-        if Self.archiveExtensions.contains((name as NSString).pathExtension) { return true }
-        return name.contains(src.lastPathComponent.lowercased())
+        if Self.archiveExtensions.contains((name as NSString).pathExtension) || name.contains(src.lastPathComponent.lowercased()) { return .strong }
+        guard Self.fileCredentials.contains(read.category), !Self.isCache(destination) else { return .none }
+        return .weak
+    }
+
+    /// Cache folders apps write to constantly.
+    static func isCache(_ path: String) -> Bool {
+        path.contains("/Library/Caches/") || path.contains("/Cache/") || path.contains("/Caches/") || path.contains("/GPUCache/")
+            || path.contains("/Code Cache/") || path.range(of: #"^/private/var/folders/[^/]+/[^/]+/C/"#, options: .regularExpression) != nil
     }
 
     func responsiblePath(_ p: ProcessIdentity) -> String? {
@@ -346,8 +362,9 @@ public final class MonitorEngine {
         let path = PathDisplay.familiar(a.path)
 
         if a.category == .frangerData && a.trust != .franger && !a.trust.isExpected {
-            raise(.frangerStore, .high, "\(who) opened Franger's key store",
-                  "Only Franger should open \(path). The keys there are wrapped, but this is worth checking.", a, origin: origin)
+            raise(.frangerStore, .high, "\(who) opened Franger's data",
+                  "Only Franger should open \(path) (Franger's keys, history and monitor database). The keys there are wrapped, but this is worth checking.",
+                  a, origin: origin)
         }
         if a.kind.isCopyOrMove && (a.category.isCredentialStore || a.category == .dotenv) && !a.trust.isExpected {
             let verb = a.kind == .rename ? "moved" : "copied"
@@ -358,8 +375,12 @@ public final class MonitorEngine {
         // Not news once this exact build has been opening this kind of credential for over a day (gh or a Homebrew
         // build reading its own config, every session). Until then repeats fold into one incident with every path.
         // A new build has a new hash and is reported again.
+        // Never quiet for the most sensitive kinds, script runtimes (they run whatever code they're given), or a
+        // program without a code hash (it can't be told apart from another).
         let knownFor = baseline[p.accessorKey + "|" + a.category.rawValue].map { a.time.timeIntervalSince($0.firstSeen) } ?? 0
-        if p.isUnattributed && a.category.isCredentialStore && !a.trust.isExpected && knownFor < config.unattributedQuietAfter {
+        let mayQuiet = p.cdhash != nil && StealerRules.runtime(forExecutable: p.executablePath) == nil
+            && ![.sshKey, .envKeys, .frangerData].contains(a.category)
+        if p.isUnattributed && a.category.isCredentialStore && !a.trust.isExpected && !(mayQuiet && knownFor >= config.unattributedQuietAfter) {
             raise(.unattributed, a.category == .envKeys || a.category == .sshKey || a.category == .frangerData ? .high : .medium,
                   "Unsigned program opened \(a.category.label)",
                   "\(p.displayName) has no developer signature (ad-hoc or unsigned), so nobody vouches for it. It opened \(path).", a, origin: origin)
