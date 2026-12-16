@@ -454,3 +454,97 @@ extension NoiseTests {
         #expect(!kinds.contains(.unattributed), "\(kinds)")
     }
 }
+
+extension NoiseTests {
+    @Test func securityCommandsAreClassified() {
+        func c(_ args: [String]) -> Behaviour? { StealerRules.classify(executable: "/usr/bin/security", signingID: "com.apple.security", args: ["security"] + args) }
+        #expect(c(["-i"]) == .keychainHidden)
+        #expect(c([]) == .keychainHidden)
+        #expect(c(["-qi"]) == .keychainHidden)
+        #expect(c(["-p", "pick item", "find-generic-password", "-s", "x"]) == .keychainLookup) // "i" in -p's value isn't -i
+        #expect(c(["find-generic-password", "-s", "x"]) == .keychainLookup)
+        #expect(c(["find-generic-password", "-a", "me", "-w", "-s", "Claude Code-credentials"]) == .keychainLookup)
+        #expect(c(["find-generic-password", "-w", "-s", "Chrome Safe Storage"]) == .keychainSecretRead)
+        #expect(c(["dump-keychain", "-d"]) == .keychainDump)
+        #expect(c(["set-key-partition-list", "-S", "apple:"]) == nil) // unrecognised: no trust, judged as usual
+    }
+
+    @Test func securityIsTrustedOnlyAfterARecognisedLookup() throws {
+        let sec = Fixture.Proc(path: "/usr/bin/security", signingID: "com.apple.security", pid: 700)
+        let launcher = Fixture.Proc(path: "/bin/zsh", signingID: "com.apple.zsh", pid: 700)
+        let lookup = try run([
+            Fixture.exec("/usr/bin/security", args: ["security", "find-generic-password", "-s", "x"], proc: launcher, seq: 1, global: 1),
+            Fixture.open(keychain, proc: sec, seq: 2, global: 2),
+        ]).drain()
+        #expect(lookup.accesses.map(\.trust) == [TrustPolicy.securityTool])
+        let unknown = try run([
+            Fixture.exec("/usr/bin/security", args: ["security", "set-key-partition-list"], proc: launcher, seq: 1, global: 1),
+            Fixture.open(keychain, proc: sec, seq: 2, global: 2),
+        ]).drain()
+        #expect(unknown.accesses.map(\.trust) == [.none])
+        let hidden = try run([
+            Fixture.exec("/usr/bin/security", args: ["security", "-i"], proc: launcher, seq: 1, global: 1),
+            Fixture.open(keychain, proc: sec, seq: 2, global: 2),
+        ]).drain()
+        #expect(hidden.accesses.map(\.trust) == [.none])
+        #expect(hidden.incidents.contains { $0.behaviour == .keychainHidden })
+    }
+
+    @Test func hidingFollowsTheEngine() {
+        let now = Date()
+        func excl(_ c: AssetCategory?, created: Date = Date(timeIntervalSince1970: 2000)) -> MonitorStore.Exclusion {
+            MonitorStore.Exclusion(id: 1, accessor: "k", category: c, createdAt: created, expiresAt: now.addingTimeInterval(3600), note: "")
+        }
+        func inc(_ cats: [AssetCategory], seen: Double = 1000, behaviour: Behaviour? = nil) -> Incident {
+            Incident(kind: .unattributed, severity: .high, title: "t", detail: "d", firstSeen: Date(timeIntervalSince1970: seen),
+                     lastSeen: Date(timeIntervalSince1970: seen), count: 1, accessorKey: "k", categories: cats, paths: [],
+                     process: ProcessIdentity(executablePath: "/x", pid: 1), responsiblePath: nil, origin: nil, behaviour: behaviour)
+        }
+        #expect(MonitorStore.hides([excl(.keychainFile)], inc([.keychainFile])))
+        #expect(!MonitorStore.hides([excl(.keychainFile)], inc([.keychainFile, .sshKey])))        // every kind must be covered
+        #expect(!MonitorStore.hides([excl(nil)], inc([.canary])))                               // decoys need their own
+        #expect(!MonitorStore.hides([excl(.keychainFile)], inc([.keychainFile], seen: 3000)))   // raised since: shown
+        #expect(!MonitorStore.hides([excl(nil)], inc([.keychainFile], behaviour: .keychainDump)))
+    }
+
+    @Test func clearingHidesKeepsAndRecords() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("franger-clear-\(UUID().uuidString)").path
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        let store = try MonitorStore(directory: dir)
+        func inc(_ t: Double) -> Incident {
+            Incident(kind: .unattributed, severity: .medium, title: "old", detail: "d", firstSeen: Date(timeIntervalSince1970: t),
+                     lastSeen: Date(timeIntervalSince1970: t), count: 1, accessorKey: "k", categories: [.keychainFile], paths: ["/a"],
+                     process: ProcessIdentity(executablePath: "/x", pid: 1), responsiblePath: nil, origin: nil)
+        }
+        _ = try store.upsert(inc(1000), dedupe: "same", window: 600)
+        try store.clearIncidents(by: "a test", now: Date(timeIntervalSince1970: 1100))
+        #expect(try store.incidents().map(\.title) == ["Alerts cleared"])
+        // Within the fold window, but after clearing: a new incident with a fresh count.
+        _ = try store.upsert(inc(1200), dedupe: "same", window: 600)
+        let shown = try store.incidents()
+        #expect(shown.first { $0.title == "old" }?.count == 1)
+        #expect(try store.incidents(includeCleared: true).count == 3)
+    }
+
+    @Test func aNewExclusionIsReported() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("franger-excl-\(UUID().uuidString)").path
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        let store = try MonitorStore(directory: dir)
+        let engine = try MonitorEngine(rules: Fixture.rules, trust: trust, store: store, config: Fixture.quick)
+        try store.addExclusion(accessor: "team:X:y", category: .keychainFile, days: 30, note: "from a test")
+        try engine.reloadExclusions(now: Date())
+        #expect(engine.drain().incidents.contains { $0.kind == .settingsChanged && $0.detail.contains("team:X:y") })
+    }
+
+    @Test func anAgentPrintingSomeoneElsesPasswordIsReported() throws {
+        let claude = Fixture.Proc(path: "/fixture/bin/claude", signingID: "claude", platform: false, flags: 0x2, pid: 800)
+        let shell = Fixture.Proc(path: "/bin/zsh", signingID: "com.apple.zsh", pid: 801, ppid: 800)
+        let lines = [
+            Fixture.exec("/fixture/bin/claude", args: ["claude"], proc: Fixture.Proc(path: "/bin/zsh", signingID: "com.apple.zsh", pid: 800), seq: 1, global: 1),
+            Fixture.exec("/usr/bin/security", args: ["security", "find-generic-password", "-w", "-s", "Chrome Safe Storage"], proc: shell, seq: 2, global: 2),
+        ]
+        _ = claude
+        let found = try run(lines).drain().incidents
+        #expect(found.contains { $0.behaviour == .keychainSecretRead }, "\(found.map(\.title))")
+    }
+}

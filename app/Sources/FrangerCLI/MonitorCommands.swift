@@ -21,7 +21,7 @@ import FrangerSecrets
 
 let monitorUsage = """
       frangerctl monitor --native | --stdin | --native-stdin | replay FILE [--watch DIR]... [--sim-home DIR] [--learning-hours N] [--duration SECS] [--quiet]
-      frangerctl monitor status | command [--native] | exclude ACCESSOR [--category C] [--days N] [--note TEXT]
+      frangerctl monitor status [--all] | clear | command [--native] | exclude ACCESSOR [--category C] [--days N] [--note TEXT]
       frangerctl monitor respond [INCIDENT_ID] [--export FILE]   incident mode: what to do after an alert
     """
 
@@ -37,7 +37,12 @@ func runMonitorCommand(_ args: [String]) -> Int32? {
             a.removeFirst()
             guard let file = a.first else { throw CLIError("replay needs a file") }
             try monitorRun(input: file, options: Array(a.dropFirst()))
-        case "status": return try monitorStatus()
+        case "status": return try monitorStatus(all: a.dropFirst().contains("--all"))
+        case "clear":
+            let store = try MonitorStore()
+            try store.clearIncidents(by: a.dropFirst().first == "--from-app" ? "the Franger app" : "frangerctl monitor clear")
+            print("Alerts cleared. They're kept, not deleted: `frangerctl monitor status --all` lists them.")
+            return 0
         case "respond": return try monitorRespond(Array(a.dropFirst()))
         case "exclude": return try monitorExclude(Array(a.dropFirst()))
         case "command":
@@ -318,7 +323,7 @@ func summary(_ h: MonitorHealth, engine: MonitorEngine?) -> String {
     return s
 }
 
-func monitorStatus() throws -> Int32 {
+func monitorStatus(all: Bool = false) throws -> Int32 {
     guard let store = MonitorStore(readOnlyDirectory: MonitorStore.defaultDirectory) else {
         print("The monitor has never run. Start it from a terminal with Full Disk Access:\n  \(Coverage.command(frangerctl: frangerctlInvocation()))")
         return 0
@@ -338,8 +343,9 @@ func monitorStatus() throws -> Int32 {
         print("Exclusions:")
         for e in excl { print("  " + IncidentResponse.visible("\(e.accessor) \(e.category?.rawValue ?? "all") until \(e.expiresAt.formatted()) — \(e.note)")) }
     }
-    let incidents = try store.incidents(limit: 20)
-    print("\nIncidents: \(incidents.isEmpty ? "none" : "")")
+    let incidents = try store.incidents(limit: 20, includeCleared: all)
+    let cleared = try store.clearedAt().map { " (cleared \($0.formatted()); --all shows earlier ones)" } ?? ""
+    print("\nIncidents\(all ? "" : cleared): \(incidents.isEmpty ? "none" : "")")
     for i in incidents {
         let p = i.process
         print("  [\(i.severity.label)] \(IncidentResponse.visible(i.title)) ×\(i.count) (last \(i.lastSeen.formatted()))")

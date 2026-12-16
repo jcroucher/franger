@@ -94,6 +94,7 @@ struct LiveMonitorView: View {
     @State private var copied = false
     @State private var respondTo: Incident?
     @State private var ignoreError: String?
+    @State private var confirmClear = false
 
     var snap: MonitorSnapshot { model.monitor.snapshot }
 
@@ -213,29 +214,39 @@ struct LiveMonitorView: View {
 
     /// Incidents not covered by an active exclusion (a program the user chose to ignore).
     var shownIncidents: [Incident] {
-        let now = Date()
-        let active = snap.exclusions.filter { $0.expiresAt > now }
-        return snap.incidents.filter { inc in
-            !active.contains { $0.accessor == inc.accessorKey && ($0.category == nil || inc.categories.contains($0.category!)) }
+        snap.incidents.filter { !MonitorStore.hides(snap.exclusions, $0) }
+    }
+
+    /// Ignores the incident's program for each kind of credential it lists, for 30 days, through frangerctl (the one
+    /// writer of the monitor's settings; the monitor reports each new exclusion). Not offered for techniques
+    /// (keychain dumps and the like), Franger's data, decoys, programs that run whatever they're given (shells,
+    /// script runtimes, Apple's general tools), or names with hidden characters.
+    func ignoreAction(for inc: Incident) -> (() -> Void)? {
+        let p = inc.process
+        guard inc.behaviour == nil, !inc.accessorKey.hasPrefix("behaviour:"), !inc.accessorKey.isEmpty,
+              IncidentResponse.visible(inc.accessorKey) == inc.accessorKey, !inc.categories.isEmpty,
+              !inc.categories.contains(.frangerData), !inc.categories.contains(.canary),
+              StealerRules.runtime(forExecutable: p.executablePath) == nil,
+              !(p.signingID.map { TrustPolicy.generalPurposeTools.contains($0) || TrustPolicy.isInterpreter($0) } ?? false),
+              !TrustPolicy.isCommandLineTool(p.executablePath) || p.teamID != nil else { return nil }
+        let calls = inc.categories.map {
+            ["monitor", "exclude", inc.accessorKey, "--days", "30", "--category", $0.rawValue, "--note", "Ignored from the Franger app: \(inc.title)"]
+        }
+        let tool = model.frangerctlPath
+        return {
+            Task {
+                var failed: Int32 = 0
+                for args in calls { let s = await Self.run(tool, args); if s != 0 { failed = s } }
+                ignoreError = failed == 0 ? nil : "Couldn't add the exclusion (frangerctl exit \(failed))."
+            }
         }
     }
 
-    /// Ignores the incident's program for this kind of credential for 30 days, through frangerctl (the one writer of
-    /// the monitor's settings, which also reports the change as an incident). Not offered when the program's name
-    /// has hidden characters, nor for Franger's own data.
-    func ignoreAction(for inc: Incident) -> (() -> Void)? {
-        guard IncidentResponse.visible(inc.accessorKey) == inc.accessorKey, !inc.categories.contains(.frangerData),
-              !inc.accessorKey.isEmpty else { return nil }
-        let category = inc.categories.count == 1 ? inc.categories.first : nil
-        return {
-            var args = ["monitor", "exclude", inc.accessorKey, "--days", "30", "--note", "Ignored from the Franger app: \(inc.title)"]
-            if let category { args += ["--category", category.rawValue] }
-            let tool = model.frangerctlPath
-            let finalArgs = args
-            Task {
-                let status = await Self.run(tool, finalArgs)
-                ignoreError = status == 0 ? nil : "Couldn't add the exclusion (frangerctl exit \(status))."
-            }
+    func clearAll() {
+        let tool = model.frangerctlPath
+        Task {
+            let s = await Self.run(tool, ["monitor", "clear", "--from-app"])
+            ignoreError = s == 0 ? nil : "Couldn't clear the alerts (frangerctl exit \(s))."
         }
     }
 
@@ -250,6 +261,19 @@ struct LiveMonitorView: View {
 
     var incidentsCard: some View {
         Card(title: "Incidents", symbol: "exclamationmark.shield") {
+            if !snap.incidents.isEmpty {
+                HStack {
+                    Spacer()
+                    Button("Clear all…") { confirmClear = true }
+                        .buttonStyle(.borderless)
+                        .confirmationDialog("Clear all alerts?", isPresented: $confirmClear) {
+                            Button("Clear alerts", role: .destructive, action: clearAll)
+                        } message: {
+                            Text("The list starts fresh, and new activity starts new alerts. Nothing is deleted: the alerts and the "
+                                 + "access history are kept (`frangerctl monitor status --all`), and clearing is itself recorded as an alert.")
+                        }
+                }
+            }
             if snap.incidents.isEmpty {
                 Text(snap.health == nil ? "Nothing yet: the monitor hasn't run." : "Nothing unusual seen.").foregroundStyle(.secondary)
             } else {
@@ -348,9 +372,11 @@ struct IncidentRow: View {
                                             isPresented: $confirmIgnore) {
                             Button("Ignore for 30 days", action: ignore)
                         } message: {
-                            Text("Its accesses to \(incident.categories.count == 1 ? incident.categories[0].label : "credentials") are still "
-                                 + "recorded, but no longer reported. Only do this for a program you know and expect to do this. "
-                                 + "A new build of it (different code) is reported again.")
+                            Text("Its access to " + incident.categories.map(\.label).joined(separator: ", ") + " is still recorded, but no "
+                                 + "longer reported. Only do this for a program you know and expect to do this. "
+                                 + (incident.accessorKey.hasPrefix("binary:")
+                                    ? "It has no developer signature, so this covers only this exact build: a changed one is reported again."
+                                    : "This covers every version signed by the same developer with the same ID."))
                         }
                 }
             }

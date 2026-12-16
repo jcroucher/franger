@@ -11,6 +11,9 @@ public enum Behaviour: String, Sendable, Codable, CaseIterable {
     case quarantineRemoval = "quarantine-removal"   // xattr removing com.apple.quarantine
     case shellFromRuntime = "shell-from-runtime"    // a script runtime starting curl/wget piped to a shell, or base64-decoding code
     case hiddenScript = "hidden-script"             // osascript fed through a pipe, so its script can't be read
+    case keychainHidden = "keychain-hidden"         // security -i or with no command: its commands come through a pipe
+    case keychainLookup = "keychain-lookup"         // a recognised security command (find, add, list...): not reported,
+                                                    // it lets this process open the keychain file without an alert
 
     public var title: String {
         switch self {
@@ -21,6 +24,8 @@ public enum Behaviour: String, Sendable, Codable, CaseIterable {
         case .quarantineRemoval: "Quarantine removed from a download"
         case .shellFromRuntime: "Downloaded code run by a script"
         case .hiddenScript: "AppleScript run from a pipe"
+        case .keychainHidden: "Keychain tool run without a visible command"
+        case .keychainLookup: "Keychain lookup"
         }
     }
 
@@ -40,6 +45,10 @@ public enum Behaviour: String, Sendable, Codable, CaseIterable {
             "A command fetched code from the internet and ran it, or decoded hidden code and ran it."
         case .hiddenScript:
             "osascript ran a script passed through a pipe, so Franger couldn't see what it does. Stealers use this to hide their password prompt."
+        case .keychainHidden:
+            "`security` ran interactively or with no command, so its commands came through a pipe and Franger couldn't see them. Scripts that want to hide a keychain dump do this."
+        case .keychainLookup:
+            "A recognised `security` command (a lookup, add or listing)."
         }
     }
 }
@@ -64,7 +73,12 @@ public enum StealerRules {
             // security [-hilqv] [-p prompt] command ...: skip options, and -p's value.
             var i = 0
             while i < lower.count, lower[i].hasPrefix("-") { i += lower[i] == "-p" ? 2 : 1 }
-            guard i < lower.count else { return nil }
+            // -i (interactive) or no command at all: the commands come through a pipe, unseen.
+            var flags: [String] = [], j = 0
+            while j < i { flags.append(lower[j]); j += lower[j] == "-p" ? 2 : 1 } // options only, not -p's value
+            if i >= lower.count || flags.contains(where: { $0.hasPrefix("-") && !$0.hasPrefix("--") && $0.contains("i") }) {
+                return .keychainHidden
+            }
             let command = lower[i], options = lower[(i + 1)...]
             if command == "dump-keychain" { return .keychainDump }
             if command == "export" { return .keychainSecretRead }
@@ -73,8 +87,14 @@ public enum StealerRules {
                     guard o.hasPrefix("-"), !o.hasPrefix("--") else { return false }
                     return o == "-w" || o == "-g" || (o.count > 2 && o.dropFirst().allSatisfy { "agwsclrdtjkpu".contains($0) } && (o.contains("w") || o.contains("g")))
                 }
+                // A tool reading its own token by its own service name is a lookup, not a secret grab: Claude Code
+                // ("Claude Code-credentials") and gh ("gh:github.com"). Any other printed password is reported
+                // when an agent or script code does it.
+                if shows, let s = options.firstIndex(of: "-s"), s + 1 < options.endIndex,
+                   ownTokenServices.contains(where: { options[s + 1].hasPrefix($0) }) { return .keychainLookup }
                 if shows { return .keychainSecretRead }
             }
+            if keychainLookups.contains(command) || command.hasPrefix("find-") { return .keychainLookup }
         }
         if names.contains("dscl"), lower.contains("-authonly") { return .passwordCheck }
         if names.contains("xattr") {
@@ -93,6 +113,15 @@ public enum StealerRules {
     }
 
     static let shells: Set<String> = ["sh", "bash", "zsh", "dash", "ksh", "fish"]
+
+    /// `security` commands that look up, add or list a single item or keychain: the opens they cause are API use.
+    /// Anything else (and dump-keychain, export) gets no such trust.
+    static let ownTokenServices = ["claude code", "gh:"]
+
+    static let keychainLookups: Set<String> = [
+        "add-generic-password", "add-internet-password", "add-certificates", "delete-generic-password", "delete-internet-password",
+        "list-keychains", "default-keychain", "login-keychain", "show-keychain-info", "verify-cert", "cms", "smartcard",
+    ]
 
     /// Whether a shell command pipes downloaded or base64-decoded data straight into a shell:
     /// `curl … | sh`, `wget … |/bin/bash`, `… | base64 -d | sudo zsh`, `sh -c "$(echo … | base64 -d)"`.

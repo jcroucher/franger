@@ -257,14 +257,14 @@ public struct TrustPolicy: Sendable {
     ]
 
     /// Folders that hold Apple's command-line tools (and Xcode's), as opposed to its apps and services.
-    static func isCommandLineTool(_ path: String) -> Bool {
+    public static func isCommandLineTool(_ path: String) -> Bool {
         let dir = (path as NSString).deletingLastPathComponent
         if ["/bin", "/sbin", "/usr/bin", "/usr/sbin", "/usr/local/bin", "/opt/homebrew/bin"].contains(dir) { return true }
         if dir.hasPrefix("/System/Cryptexes/"), dir.hasSuffix("/usr/bin") || dir.hasSuffix("/usr/sbin") || dir.hasSuffix("/bin") { return true }
         return path.hasPrefix("/Library/Developer/CommandLineTools/") || path.contains(".app/Contents/Developer/")
     }
 
-    static func isInterpreter(_ id: String) -> Bool {
+    public static func isInterpreter(_ id: String) -> Bool {
         ["com.apple.perl", "com.apple.python", "com.apple.ruby", "com.apple.bash", "com.apple.zsh", "com.apple.sh", "com.apple.ksh",
          "com.apple.tcsh", "com.apple.csh", "com.apple.dash", "com.apple.osascript", "com.apple.jsc", "com.apple.tclsh"]
             .contains { id == $0 || (id.hasPrefix($0) && id.dropFirst($0.count).first.map { $0.isNumber || $0 == "." } == true) }

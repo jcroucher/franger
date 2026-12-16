@@ -42,6 +42,7 @@ public final class MonitorEngine {
     var groupReported: [String: Int] = [:] // "pid:N" / "parent:N" → kinds already reported
     var unattributedPids: Set<Int> = []
     var recent: [String: Date] = [:]
+    var securityLookups: Set<Int> = []           // pids of `security` running a recognised lookup (StealerRules)
     var swept: [String: Date] = [:]              // pid|program|kind → when it was last seen sweeping
     var sweptReported: [String: (count: Int, at: Date, extra: Int)] = [:] // pid|program|kind → count and time at the last
                                                                            // doubling report, extra pattern-name reports since
@@ -63,7 +64,17 @@ public final class MonitorEngine {
     public var isLearning: Bool { learningStarted.addingTimeInterval(config.learningPeriod) > Date() }
 
     func reloadExclusions(now: Date) throws {
+        let previous = Set(exclusions.map(\.id))
         exclusions = try store?.exclusions(activeAt: now) ?? exclusions.filter { now < $0.expiresAt }
+        // A new exclusion, however it was added, is reported (from the second load on: the first is startup).
+        if exclusionsLoadedAt != .distantPast {
+            let added = exclusions.filter { !previous.contains($0.id) }
+            if !added.isEmpty {
+                settingsChanged(added.map { "now ignoring \($0.accessor) for \($0.category?.label ?? "all credentials except decoys") until "
+                                              + $0.expiresAt.formatted(date: .abbreviated, time: .shortened) + ($0.note.isEmpty ? "" : " (\($0.note))") },
+                                file: "exclusions", at: now)
+            }
+        }
         exclusionsLoadedAt = now
     }
 
@@ -103,6 +114,14 @@ public final class MonitorEngine {
                 lineage.record(pid: e.process.pid, exe: p, ppid: e.process.ppid, cwd: e.cwd, agent: .some(e.agent))
                 if !TrustPolicy.scannerCellars.contains(where: { p.hasPrefix($0) }) { frangerScanner.remove(e.process.pid) }
             }
+            // Which `security` process ran a recognised lookup: only its keychain opens count as API use. A later exec
+            // in the same pid replaces the image, so the mark goes with it.
+            if e.behaviour == .keychainLookup || e.behaviour == .keychainSecretRead {
+                securityLookups.insert(e.process.pid)
+                if securityLookups.count > config.maxRecent { securityLookups.removeAll() }
+            } else {
+                securityLookups.remove(e.process.pid)
+            }
             if let b = e.behaviour { behaviour(b, e) }
             trimProcessNames()
             return
@@ -135,6 +154,7 @@ public final class MonitorEngine {
         if top.category == .startupItem && !(e.write || e.kind.isCopyOrMove || e.kind == .create) { return }
 
         var t = trust.classify(e.process, category: top.category, path: subject)
+        if t == TrustPolicy.securityTool, !securityLookups.contains(e.process.pid) { t = .none } // its command wasn't a lookup
         if t == .none, TrustPolicy.readOnFrangersBehalf.contains(top.category), frangerScanner.contains(e.process.pid),
            trust.isFrangerScanner(e.process) { t = .franger }
         let access = SensitiveAccess(time: e.time, kind: e.kind, path: subject, destination: subject == primary.path ? destination : nil,
@@ -161,7 +181,8 @@ public final class MonitorEngine {
                     + "which runs again after every login or new terminal.", access)
         }
         // An access already reported as an agent read or package code isn't also reported as "unsigned program".
-        correlate(access, origin: origin, alreadyReported: incidents.count > before)
+        correlate(access, origin: origin,
+                  alreadyReported: incidents.dropFirst(before).contains { $0.accessorKey == access.process.accessorKey })
         learn(access)
         // Keychain API use is expected, but a copy of the file afterwards still isn't.
         if e.kind == .open, !e.write, !t.isExpected || t == TrustPolicy.keychainAPI, top.category.isCredentialStore || top.category == .dotenv {
@@ -362,13 +383,20 @@ public final class MonitorEngine {
         switch b {
         case .keychainDump, .passwordCheck: severity = .high
         case .passwordPrompt: severity = via == nil ? .medium : .high
-        case .keychainSecretRead, .shellFromRuntime:
+        case .keychainSecretRead:
+            // People print keychain passwords themselves; script code and AI agents doing so is reported.
+            let agent = lineage.agent(of: e.process.pid, live: config.liveProcessLookup)
+            guard via != nil || agent != nil else { return }
+            severity = .high
+        case .shellFromRuntime:
             guard via != nil else { return }
             severity = .high
         case .quarantineRemoval: severity = via == nil ? .low : .high
         case .hiddenScript:
             guard via != nil else { return } // editors and tools pipe AppleScript all the time; package code shouldn't
             severity = .medium
+        case .keychainHidden: severity = via == nil ? .medium : .high
+        case .keychainLookup: return // a marker for the keychain opens that follow, never an incident
         }
         let exe = e.paths.first?.path ?? e.process.executablePath
         var launched = e.process
