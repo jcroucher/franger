@@ -167,3 +167,16 @@ enum NSWorkspaceLookup {
         return urls.first
     }
 }
+
+/// Whether this process has Full Disk Access. Opening the user's privacy database (never reading it) only succeeds
+/// with it; macOS gives no API to ask directly.
+public enum FullDiskAccess {
+    public static func granted(realHome: String = NSHomeDirectory()) -> Bool {
+        let fd = open(realHome + PrivacyPermissions.userDatabase, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { return false }
+        close(fd)
+        return true
+    }
+
+    public static let settingsURL = "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"
+}

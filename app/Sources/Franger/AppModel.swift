@@ -110,6 +110,21 @@ final class AppModel {
 
     init() {
         roots = Self.loadRoots()
+        // Full Disk Access is turned on in System Settings; check again whenever the user comes back.
+        activation = NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.checkFullDiskAccess() }
+        }
+    }
+
+    @ObservationIgnored private var activation: NSObjectProtocol?
+    /// Without it, scans can't read the folders macOS protects (privacy permissions, Mail, Safari and others).
+    var hasFullDiskAccess = FullDiskAccess.granted()
+
+    func checkFullDiskAccess() {
+        let now = FullDiskAccess.granted()
+        // Newly granted: the sections it unlocks need a scan to show anything.
+        if now, !hasFullDiskAccess, result != nil, !isScanning { scan() }
+        hasFullDiskAccess = now
     }
 
     /// Checks to run and files to ignore (settings.json in Franger's data folder, shared with frangerctl).

@@ -1,3 +1,4 @@
+import AppKit
 import FrangerCore
 import SwiftUI
 
@@ -146,6 +147,14 @@ struct OverviewView: View {
                             text: model.result == nil ? "Secrets in project files: checking…"
                                 : gitleaks ? "Secrets in project files (Gitleaks, working tree; git history isn't scanned)"
                                            : "Secrets in project files: Gitleaks is missing or failed its check (see Trusted Components)")
+                CoverageRow(state: model.hasFullDiskAccess ? .pass : .warning,
+                            text: model.hasFullDiskAccess ? "Folders macOS protects: privacy permissions, Mail, Safari and others (Full Disk Access)"
+                                                          : "Folders macOS protects: not readable until you give Franger Full Disk Access")
+                if !model.hasFullDiskAccess {
+                    Button("Open Full Disk Access settings") { NSWorkspace.shared.open(URL(string: FullDiskAccess.settingsURL)!) }
+                        .buttonStyle(PillButtonStyle(colors: Section.overview.colors, compact: true))
+                        .padding(.leading, 26)
+                }
                 CoverageRow(state: .warning, text: "Listening ports: only your own processes are visible without elevated access")
                 CoverageRow(state: model.monitor.snapshot.isRunning ? .pass : .unknown,
                             text: model.monitor.snapshot.isRunning ? "Live credential-access monitoring: running"
