@@ -593,10 +593,30 @@ extension NoiseTests {
         let fakeGh = Fixture.Proc(path: "/private/tmp/x/gh", signingID: "gh", platform: false, flags: 0x2)
         let claude = Fixture.Proc(path: "/fixture/bin/claude", signingID: "com.anthropic.claude-code", teamID: "Q6L2SF6YDW", platform: false, flags: 0x1_0001)
         let shell = Fixture.Proc(path: "/bin/zsh", signingID: "com.apple.zsh")
-        #expect(try under(brewGh, gh).isEmpty)                                  // Homebrew's gh, its own token
+        #expect(!(try under(brewGh, gh).isEmpty))                               // a gh build Franger doesn't know yet
         #expect(!(try under(fakeGh, gh).isEmpty))                               // something named gh elsewhere
+        var otherTeam = claude
+        otherTeam.teamID = "ZZZZZZZZZZ"
+        #expect(!(try under(otherTeam, claudeToken).isEmpty))                   // Claude Code's ID, another team
         #expect(!(try under(brewGh, claudeToken).isEmpty))                      // gh reading Claude's token
         #expect(try under(claude, claudeToken).isEmpty)                         // Claude Code, its own token
         #expect(!(try under(shell, claudeToken).isEmpty))                       // a shell, even under an agent
+    }
+}
+
+extension NoiseTests {
+    @Test func aKnownGhBuildMayReadItsOwnToken() throws {
+        // Franger saw this gh build two days earlier (baseline), so its own token read under an agent is quiet.
+        var brewGh = Fixture.Proc(path: "/opt/homebrew/Cellar/gh/2.105.0/bin/gh", signingID: "a.out", platform: false, flags: 0x2)
+        brewGh.pid = 912
+        brewGh.ppid = 911
+        let lines = [
+            Fixture.open(h + "/.config/gh/hosts.yml", proc: brewGh, seq: 1, global: 1, time: "2026-12-09T04:18:53.000000000Z"),
+            Fixture.exec("/fixture/bin/codex", args: ["codex"], proc: Fixture.Proc(path: "/bin/zsh", signingID: "com.apple.zsh", pid: 910), seq: 2, global: 2),
+            Fixture.exec("/bin/zsh", args: ["zsh"], proc: Fixture.Proc(path: "/fixture/bin/codex", signingID: "codex", platform: false, flags: 0x2, pid: 911, ppid: 910), seq: 3, global: 3),
+            Fixture.exec("/usr/bin/security", args: ["security", "find-generic-password", "-s", "gh:github.com", "-wa", "me"], proc: brewGh, seq: 4, global: 4),
+        ]
+        let found = try run(lines).drain().incidents.filter { $0.kind == .stealerBehaviour }
+        #expect(found.isEmpty, "\(found.map(\.title))")
     }
 }

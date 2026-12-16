@@ -287,23 +287,29 @@ public final class MonitorEngine {
 
     /// Whether a `security` launch reading a tool's own token was started directly by that tool, by code identity:
     /// an exec event's process is the image being replaced, i.e. the forked copy of the program that launched it.
-    /// Claude Code's token: Anthropic's signed Claude Code. gh's token: gh signed by a developer team, or Homebrew's
-    /// gh build (it has no developer signature) with a code hash. No script runtime may be in between. Anything
-    /// else isn't the owner, so the read is reported.
+    /// - Claude Code's token: Claude Code signed by Anthropic's team (pinned).
+    /// - gh's token: a gh build Franger has known for over a day (its exact code hash, in the baseline). Homebrew's
+    ///   gh has no developer signature, so a known build is the strongest identity there is; a new or changed
+    ///   build is reported until it's known.
+    /// No script runtime may be in between. Anything else isn't the owner, so the read is reported.
     func launchedByTokenOwner(_ e: AccessEvent) -> Bool {
         guard lineage.origin(of: e.process.pid, live: config.liveProcessLookup)?.runtime == nil else { return false }
         let caller = e.process
         switch e.behaviour {
         case .keychainOwnToken:
-            return caller.signingID == "com.anthropic.claude-code" && caller.teamID != nil && !caller.platformBinary
+            return caller.signingID == "com.anthropic.claude-code" && caller.teamID == Self.anthropicTeam
+                && !caller.adhocSigned && !caller.platformBinary
         case .keychainGhToken:
-            if caller.teamID != nil, !caller.platformBinary, (caller.executablePath as NSString).lastPathComponent == "gh" { return true }
-            let p = caller.executablePath
-            return caller.cdhash != nil && (p.hasPrefix("/opt/homebrew/Cellar/gh/") || p.hasPrefix("/usr/local/Cellar/gh/")) && p.hasSuffix("/bin/gh")
+            guard caller.cdhash != nil, (caller.executablePath as NSString).lastPathComponent == "gh" else { return false }
+            let prefix = caller.accessorKey + "|"
+            return baseline.contains { $0.key.hasPrefix(prefix) && e.time.timeIntervalSince($0.value.firstSeen) >= config.unattributedQuietAfter }
         default:
             return false
         }
     }
+
+    /// Anthropic's Developer ID team, as signed on Claude Code's releases.
+    static let anthropicTeam = "Q6L2SF6YDW"
 
     func sweepKey(_ p: ProcessIdentity, _ c: AssetCategory) -> String { "\(p.pid)|\(p.accessorKey)|\(c.rawValue)" }
 
