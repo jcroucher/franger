@@ -30,7 +30,7 @@ for a in "$@"; do
     --developer-mode) DEVELOPER_MODE=1 ;;
     --ship) export FRANGER_REQUIRE_SOURCE_LIBS=1; SHIP=1 ;;
     --screenshots) SCREENSHOTS=1 ;;
-    --sign) SIGN=1 ;;
+    --sign) SIGN=1; SHIP=1; export FRANGER_REQUIRE_SOURCE_LIBS=1 ;; # a CCFuse-signed build is always a shipping build
     --check-signing) SIGN=1; CHECK_ONLY=1 ;;
     *) print -u2 "unknown option $a"; exit 2 ;;
   esac

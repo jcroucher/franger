@@ -146,7 +146,7 @@ if [[ -f $MACOS/frangerctl ]]; then
     cp $DEPS/src/openssl-$(ver openssl)/LICENSE.txt $LIC/openssl-LICENSE.txt
     v_fido=$(ver libfido2); v_cbor=$(ver libcbor); v_ssl=$(ver openssl)
   else
-    if [[ -n ${FRANGER_REQUIRE_SOURCE_LIBS:-} ]]; then
+    if [[ -n ${FRANGER_REQUIRE_SOURCE_LIBS:-} || -n ${VENDOR_SIGN_IDENTITY:-} ]]; then
       print -u2 "vendor: this build is meant to ship, but the YubiKey libraries haven't been built from source (scripts/build-deps.sh)"
       exit 1
     fi
