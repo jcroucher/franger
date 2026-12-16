@@ -117,7 +117,7 @@ public final class MonitorEngine {
             // Which `security` process ran a recognised lookup: only its keychain opens count as API use. A later exec
             // in the same pid replaces the image, so the mark goes with it.
             // An own-token read counts only when no script code launched it (behaviour() reports it otherwise).
-            let ownToken = e.behaviour == .keychainOwnToken && launchedByTokenOwner(e)
+            let ownToken = (e.behaviour == .keychainOwnToken || e.behaviour == .keychainGhToken) && launchedByTokenOwner(e)
             if e.behaviour == .keychainLookup || ownToken {
                 securityLookups.insert(e.process.pid)
                 if securityLookups.count > config.maxRecent { securityLookups.removeAll() }
@@ -285,13 +285,24 @@ public final class MonitorEngine {
         return 0
     }
 
-    /// Whether a `security` launch reading a tool's own token was started by that tool: its parent is gh, or it runs
-    /// inside Claude Code (whose agent lineage Franger tracks), with no script runtime in between.
+    /// Whether a `security` launch reading a tool's own token was started directly by that tool, by code identity:
+    /// an exec event's process is the image being replaced, i.e. the forked copy of the program that launched it.
+    /// Claude Code's token: Anthropic's signed Claude Code. gh's token: gh signed by a developer team, or Homebrew's
+    /// gh build (it has no developer signature) with a code hash. No script runtime may be in between. Anything
+    /// else isn't the owner, so the read is reported.
     func launchedByTokenOwner(_ e: AccessEvent) -> Bool {
         guard lineage.origin(of: e.process.pid, live: config.liveProcessLookup)?.runtime == nil else { return false }
-        let parent = e.process.ppid.flatMap { processNames[$0] }.map { ($0 as NSString).lastPathComponent }
-        if parent == "gh" { return true }
-        return lineage.agent(of: e.process.pid, live: config.liveProcessLookup)?.name == "Claude Code"
+        let caller = e.process
+        switch e.behaviour {
+        case .keychainOwnToken:
+            return caller.signingID == "com.anthropic.claude-code" && caller.teamID != nil && !caller.platformBinary
+        case .keychainGhToken:
+            if caller.teamID != nil, !caller.platformBinary, (caller.executablePath as NSString).lastPathComponent == "gh" { return true }
+            let p = caller.executablePath
+            return caller.cdhash != nil && (p.hasPrefix("/opt/homebrew/Cellar/gh/") || p.hasPrefix("/usr/local/Cellar/gh/")) && p.hasSuffix("/bin/gh")
+        default:
+            return false
+        }
     }
 
     func sweepKey(_ p: ProcessIdentity, _ c: AssetCategory) -> String { "\(p.pid)|\(p.accessorKey)|\(c.rawValue)" }
@@ -408,7 +419,7 @@ public final class MonitorEngine {
             severity = .medium
         case .keychainHidden: severity = via == nil ? .medium : .high
         case .keychainLookup: return // a marker for the keychain opens that follow, never an incident
-        case .keychainOwnToken:
+        case .keychainOwnToken, .keychainGhToken:
             // Quiet only when the tool that owns the token launched it, with no script code in between; otherwise
             // it's a printed password like any other (reported under script code or an agent).
             if via == nil, launchedByTokenOwner(e) { return }

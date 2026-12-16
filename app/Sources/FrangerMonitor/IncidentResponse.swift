@@ -124,10 +124,10 @@ public enum IncidentResponse {
                                items: familiar(paths(.keychainFile)), commands: [], links: []))
         }
 
-        if behaviours.contains(.keychainOwnToken) {
+        if behaviours.contains(.keychainOwnToken) || behaviours.contains(.keychainGhToken) {
             steps.append(.init(id: "tokens", title: "Revoke the login tokens that were read",
-                               detail: "Script code printed the login token Claude Code or GitHub's gh keeps in the Keychain. Revoke it: sign gh out and back in (`gh auth logout`, then `gh auth login`) and check GitHub's list of authorised apps and tokens; sign Claude Code out (`/logout`) and back in.",
-                               items: [], commands: ["gh auth logout", "gh auth login"],
+                               detail: "A login token that Claude Code or GitHub's gh keeps in the Keychain was printed by something other than that tool. Signing out on this Mac doesn't cancel a copied token. For gh, first revoke \"GitHub CLI\" under Authorized OAuth Apps on GitHub (or delete the token under Tokens), then run `gh auth login` for a new one. For Claude Code, sign out (`/logout`) and back in, and revoke old sessions in your Anthropic account settings.",
+                               items: [], commands: ["gh auth login"],
                                links: [.init(title: "GitHub: authorised apps", url: "https://github.com/settings/applications"),
                                        .init(title: "GitHub: tokens", url: "https://github.com/settings/tokens")]))
         }

@@ -465,7 +465,7 @@ extension NoiseTests {
         #expect(c(["-qpi", "find-generic-password", "-s", "x"]) == .keychainLookup)              // -p's value attached: "i"
         #expect(c(["find-generic-password", "-s", "x"]) == .keychainLookup)
         #expect(c(["find-generic-password", "-a", "me", "-w", "-s", "Claude Code-credentials"]) == .keychainOwnToken)
-        #expect(c(["find-generic-password", "-s", "gh:github.com", "-wa", "me"]) == .keychainOwnToken)
+        #expect(c(["find-generic-password", "-s", "gh:github.com", "-wa", "me"]) == .keychainGhToken)
         // Any other shape is a printed password: extra options, attached values, a stray argument, a different command.
         #expect(c(["find-generic-password", "-w", "-s", "Claude Code-credentials", "-l", "x"]) == .keychainSecretRead)
         #expect(c(["find-generic-password", "-w", "-sClaude Code-credentials"]) == .keychainSecretRead)
@@ -575,20 +575,28 @@ extension NoiseTests {
 
 extension NoiseTests {
     @Test func ownTokenReadsAreQuietOnlyFromTheOwningTool() throws {
-        let args = ["security", "find-generic-password", "-s", "gh:github.com", "-wa", "me"]
-        let gh = Fixture.Proc(path: "/opt/homebrew/bin/gh", signingID: "gh", platform: false, flags: 0x2, pid: 900, ppid: 1)
-        let fromGh = try run([
-            Fixture.exec("/opt/homebrew/bin/gh", args: ["gh", "auth", "status"], proc: Fixture.Proc(path: "/bin/zsh", signingID: "com.apple.zsh", pid: 900, ppid: 1), seq: 1, global: 1),
-            Fixture.exec("/usr/bin/security", args: args, proc: Fixture.Proc(path: "/opt/homebrew/bin/gh", signingID: "gh", platform: false, flags: 0x2, pid: 901, ppid: 900), seq: 2, global: 2),
-        ]).drain().incidents
-        _ = gh
-        #expect(!fromGh.contains { $0.kind == .stealerBehaviour })
-        // The same command from an agent's shell (parent zsh, not gh) is a printed password.
-        let fromAgent = try run([
-            Fixture.exec("/fixture/bin/codex", args: ["codex"], proc: Fixture.Proc(path: "/bin/zsh", signingID: "com.apple.zsh", pid: 910), seq: 1, global: 1),
-            Fixture.exec("/bin/zsh", args: ["zsh"], proc: Fixture.Proc(path: "/fixture/bin/codex", signingID: "codex", platform: false, flags: 0x2, pid: 911, ppid: 910), seq: 2, global: 2),
-            Fixture.exec("/usr/bin/security", args: args, proc: Fixture.Proc(path: "/bin/zsh", signingID: "com.apple.zsh", pid: 912, ppid: 911), seq: 3, global: 3),
-        ]).drain().incidents
-        #expect(fromAgent.contains { $0.behaviour == .keychainOwnToken }, "\(fromAgent.map(\.title))")
+        // All under an AI agent (codex), where a printed password is reported unless its owner launched it.
+        func under(_ caller: Fixture.Proc, _ args: [String]) throws -> [Incident] {
+            var c = caller
+            c.pid = 912
+            c.ppid = 911
+            return try run([
+                Fixture.exec("/fixture/bin/codex", args: ["codex"], proc: Fixture.Proc(path: "/bin/zsh", signingID: "com.apple.zsh", pid: 910), seq: 1, global: 1),
+                Fixture.exec("/bin/zsh", args: ["zsh"], proc: Fixture.Proc(path: "/fixture/bin/codex", signingID: "codex", platform: false, flags: 0x2, pid: 911, ppid: 910), seq: 2, global: 2),
+                Fixture.exec(caller.path, args: [(caller.path as NSString).lastPathComponent], proc: Fixture.Proc(path: "/bin/zsh", signingID: "com.apple.zsh", pid: 912, ppid: 911), seq: 3, global: 3),
+                Fixture.exec("/usr/bin/security", args: args, proc: c, seq: 4, global: 4),
+            ]).drain().incidents.filter { $0.kind == .stealerBehaviour }
+        }
+        let gh = ["security", "find-generic-password", "-s", "gh:github.com", "-wa", "me"]
+        let claudeToken = ["security", "find-generic-password", "-a", "me", "-w", "-s", "Claude Code-credentials"]
+        let brewGh = Fixture.Proc(path: "/opt/homebrew/Cellar/gh/2.105.0/bin/gh", signingID: "a.out", platform: false, flags: 0x2)
+        let fakeGh = Fixture.Proc(path: "/private/tmp/x/gh", signingID: "gh", platform: false, flags: 0x2)
+        let claude = Fixture.Proc(path: "/fixture/bin/claude", signingID: "com.anthropic.claude-code", teamID: "Q6L2SF6YDW", platform: false, flags: 0x1_0001)
+        let shell = Fixture.Proc(path: "/bin/zsh", signingID: "com.apple.zsh")
+        #expect(try under(brewGh, gh).isEmpty)                                  // Homebrew's gh, its own token
+        #expect(!(try under(fakeGh, gh).isEmpty))                               // something named gh elsewhere
+        #expect(!(try under(brewGh, claudeToken).isEmpty))                      // gh reading Claude's token
+        #expect(try under(claude, claudeToken).isEmpty)                         // Claude Code, its own token
+        #expect(!(try under(shell, claudeToken).isEmpty))                       // a shell, even under an agent
     }
 }

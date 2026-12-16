@@ -290,9 +290,14 @@ public final class MonitorStore {
                             + "They're kept, not deleted: `frangerctl monitor status --all` lists them. If you didn't clear them, check what else ran.",
                          firstSeen: t, lastSeen: t, count: 1, accessorKey: "franger-settings", categories: [], paths: [],
                          process: ProcessIdentity(executablePath: who, pid: 0), responsiblePath: nil, origin: nil)
-        // One record for all clearings: it keeps the highest severity and counts them, so repeated clears can't
-        // push it out of view.
-        _ = try upsert(i, dedupe: Self.clearedDedupe, window: .infinity)
+        // One record for all clearings: it keeps the highest severity, counts them, and keeps the earlier clearings
+        // in its detail (newest first), so repeated clears neither push it out of view nor overwrite who did what.
+        var earlier = ""
+        try query("SELECT detail FROM incidents WHERE dedupe = ? LIMIT 1", [.text(Self.clearedDedupe)]) { earlier = $0.text(0) }
+        var record = i
+        let stamp = now.formatted(date: .abbreviated, time: .standard)
+        record.detail = "\(stamp): " + i.detail + (earlier.isEmpty ? "" : "\n\nEarlier:\n" + String(earlier.prefix(4000)))
+        _ = try upsert(record, dedupe: Self.clearedDedupe, window: .infinity)
       }
     }
 
