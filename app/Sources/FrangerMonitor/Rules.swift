@@ -229,6 +229,7 @@ public struct TrustPolicy: Sendable {
     }
 
     public static let keychainAPI = Trust.owner("the macOS keychain")
+    public static let securityTool = Trust.owner("Apple's security tool (its command is checked when it starts)")
 
     /// Apple-signed tools that read or send arbitrary files: never keychain API use.
     public static let generalPurposeTools: Set<String> = [
@@ -309,6 +310,12 @@ public struct TrustPolicy: Sendable {
         // (StealerRules) are reported either way.
         // Fails closed: only Apple apps and services where macOS keeps them (SIP-protected system folders; a copy
         // of an Apple binary elsewhere keeps Apple's signature), never a command-line tool, whatever its name.
+        // Apple's `security` tool at its real path opens the keychain file to do whatever its command asks. The
+        // command is what matters, and StealerRules judges it at launch: a dump is always reported, printing a
+        // password from a script runtime too. Claude Code, gh and others run it to look up their own tokens.
+        if category == .keychainFile, p.platformBinary, p.signingID == "com.apple.security", p.executablePath == "/usr/bin/security" {
+            return Self.securityTool
+        }
         if category == .keychainFile, p.platformBinary, let id = p.signingID {
             if Self.generalPurposeTools.contains(id) || Self.isInterpreter(id) || Self.isCommandLineTool(p.executablePath)
                 || StealerRules.runtime(forExecutable: p.executablePath) != nil || !Self.isSystemLocation(p.executablePath, id: id) { return .none }

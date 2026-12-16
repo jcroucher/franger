@@ -148,6 +148,7 @@ public final class MonitorEngine {
             canaryTouched(access, origin: origin)
             return
         }
+        let before = incidents.count
         if let agent = lineage.agent(of: e.process.pid, live: config.liveProcessLookup) {
             agentRead(access, agent: agent.name, agentPid: agent.pid)
             if agent.runtimeAbove, let origin { fromRuntime(access, origin: origin) }
@@ -159,7 +160,8 @@ public final class MonitorEngine {
                   "\(e.process.displayName) has no developer signature and \(e.kind == .unlink ? "deleted" : "wrote") \(access.displayPath), "
                     + "which runs again after every login or new terminal.", access)
         }
-        correlate(access, origin: origin)
+        // An access already reported as an agent read or package code isn't also reported as "unsigned program".
+        correlate(access, origin: origin, alreadyReported: incidents.count > before)
         learn(access)
         // Keychain API use is expected, but a copy of the file afterwards still isn't.
         if e.kind == .open, !e.write, !t.isExpected || t == TrustPolicy.keychainAPI, top.category.isCredentialStore || top.category == .dotenv {
@@ -463,7 +465,7 @@ public final class MonitorEngine {
                 + "AGENTS.md) and MCP servers for something telling it to.", a, dedupeKey: "\(agentPid)|\(a.category.rawValue)")
     }
 
-    func correlate(_ a: SensitiveAccess, origin: Origin? = nil) {
+    func correlate(_ a: SensitiveAccess, origin: Origin? = nil, alreadyReported: Bool = false) {
         let via = origin?.runtime
         let p = a.process
         guard !excluded(p.accessorKey, a.category, at: a.time) else { return }
@@ -491,7 +493,8 @@ public final class MonitorEngine {
         let knownFor = baseline[p.accessorKey + "|" + a.category.rawValue].map { a.time.timeIntervalSince($0.firstSeen) } ?? 0
         let mayQuiet = p.cdhash != nil && StealerRules.runtime(forExecutable: p.executablePath) == nil
             && ![.sshKey, .envKeys, .frangerData].contains(a.category)
-        if p.isUnattributed && a.category.isCredentialStore && !a.trust.isExpected && !(mayQuiet && knownFor >= config.unattributedQuietAfter) {
+        if p.isUnattributed && a.category.isCredentialStore && !a.trust.isExpected && !alreadyReported
+            && !(mayQuiet && knownFor >= config.unattributedQuietAfter) {
             raise(.unattributed, a.category == .envKeys || a.category == .sshKey || a.category == .frangerData ? .high : .medium,
                   "Unsigned program opened \(a.category.label)",
                   "\(p.displayName) has no developer signature (ad-hoc or unsigned), so nobody vouches for it. It opened \(path).", a, origin: origin)

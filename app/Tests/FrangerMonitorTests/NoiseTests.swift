@@ -174,7 +174,10 @@ extension NoiseTests {
         #expect(trust("com.apple.unlisted", path: "/usr/bin/unlisted") == .none)
         #expect(trust("com.apple.unlisted", path: "/private/tmp/unlisted") == .none)
         #expect(trust("com.apple.unlisted", path: "/Library/Developer/CommandLineTools/usr/bin/unlisted") == .none)
-        #expect(trust("com.apple.security", path: "/usr/bin/security") == .none)
+        // Apple's security tool at its real path is judged by its command at launch (StealerRules), not by the open;
+        // a copy of it elsewhere isn't.
+        #expect(trust("com.apple.security", path: "/usr/bin/security") == TrustPolicy.securityTool)
+        #expect(trust("com.apple.security", path: "/private/tmp/security") == .none)
         for tool in ["com.apple.curl", "com.apple.nc", "com.apple.scp", "com.apple.cat", "com.apple.osascript", "com.apple.python3",
                      "com.apple.perl5.34", "com.apple.zsh"] {
             #expect(trust(tool) == .none, "\(tool)")
@@ -430,5 +433,24 @@ extension NoiseTests {
         _ = try store.upsert(incident([key, key, key, key, rsa]), dedupe: "d", window: 600)
         let paths = try store.incidents().first?.paths ?? []
         #expect(Set(paths) == [key, rsa])
+    }
+}
+
+extension NoiseTests {
+    @Test func oneAccessIsReportedOnceNotAlsoAsUnsigned() throws {
+        // An unsigned program started by node opens the keychain: "code started by node", not also "unsigned program".
+        let nodeProc = Fixture.Proc(path: "/opt/homebrew/bin/node", signingID: "node", teamID: "HX7739G8FX", platform: false,
+                                    flags: 0x1_0001, pid: 600, ppid: 100)
+        var child = testingChrome
+        child.pid = 601
+        child.ppid = 600
+        let engine = try run([
+            Fixture.exec("/opt/homebrew/bin/node", args: ["node", "test.js"], proc: Fixture.Proc(path: "/bin/zsh", signingID: "com.apple.zsh", pid: 600, ppid: 100), seq: 1, global: 1),
+            Fixture.exec(testingChrome.path, args: ["chrome"], proc: nodeProc, seq: 2, global: 2),
+            Fixture.open(keychain, proc: child, seq: 3, global: 3),
+        ])
+        let kinds = engine.drain().incidents.map(\.kind)
+        #expect(kinds.contains(.packageScript), "\(kinds)")
+        #expect(!kinds.contains(.unattributed), "\(kinds)")
     }
 }

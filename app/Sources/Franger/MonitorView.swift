@@ -93,6 +93,7 @@ struct LiveMonitorView: View {
     @State private var unexpectedOnly = true
     @State private var copied = false
     @State private var respondTo: Incident?
+    @State private var ignoreError: String?
 
     var snap: MonitorSnapshot { model.monitor.snapshot }
 
@@ -210,22 +211,62 @@ struct LiveMonitorView: View {
 
     // MARK: incidents
 
+    /// Incidents not covered by an active exclusion (a program the user chose to ignore).
+    var shownIncidents: [Incident] {
+        let now = Date()
+        let active = snap.exclusions.filter { $0.expiresAt > now }
+        return snap.incidents.filter { inc in
+            !active.contains { $0.accessor == inc.accessorKey && ($0.category == nil || inc.categories.contains($0.category!)) }
+        }
+    }
+
+    /// Ignores the incident's program for this kind of credential for 30 days, through frangerctl (the one writer of
+    /// the monitor's settings, which also reports the change as an incident). Not offered when the program's name
+    /// has hidden characters, nor for Franger's own data.
+    func ignoreAction(for inc: Incident) -> (() -> Void)? {
+        guard IncidentResponse.visible(inc.accessorKey) == inc.accessorKey, !inc.categories.contains(.frangerData),
+              !inc.accessorKey.isEmpty else { return nil }
+        let category = inc.categories.count == 1 ? inc.categories.first : nil
+        return {
+            var args = ["monitor", "exclude", inc.accessorKey, "--days", "30", "--note", "Ignored from the Franger app: \(inc.title)"]
+            if let category { args += ["--category", category.rawValue] }
+            let tool = model.frangerctlPath
+            let finalArgs = args
+            Task {
+                let status = await Self.run(tool, finalArgs)
+                ignoreError = status == 0 ? nil : "Couldn't add the exclusion (frangerctl exit \(status))."
+            }
+        }
+    }
+
+    @concurrent nonisolated static func run(_ tool: String, _ args: [String]) async -> Int32 {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: tool)
+        p.arguments = args
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        do { try p.run(); p.waitUntilExit(); return p.terminationStatus } catch { return -1 }
+    }
+
     var incidentsCard: some View {
         Card(title: "Incidents", symbol: "exclamationmark.shield") {
             if snap.incidents.isEmpty {
                 Text(snap.health == nil ? "Nothing yet: the monitor hasn't run." : "Nothing unusual seen.").foregroundStyle(.secondary)
             } else {
                 VStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(snap.incidents.prefix(25).enumerated()), id: \.element.id) { i, inc in
+                    ForEach(Array(shownIncidents.prefix(25).enumerated()), id: \.element.id) { i, inc in
                         if i > 0 { Divider().padding(.vertical, 10) }
-                        IncidentRow(incident: inc) { respondTo = inc }
+                        IncidentRow(incident: inc, respond: { respondTo = inc }, ignore: ignoreAction(for: inc))
                     }
                 }
             }
             if !snap.exclusions.isEmpty {
-                Text("\(snap.exclusions.count) exclusion(s) active, each with an expiry. Excluded programs are still recorded, just not reported.")
+                let hidden = snap.incidents.count - shownIncidents.count
+                Text("\(snap.exclusions.count) exclusion(s) active, each with an expiry. Excluded programs are still recorded, just not reported."
+                     + (hidden > 0 ? " \(hidden) earlier alert(s) from them are hidden." : "") + " See them with `frangerctl monitor status`.")
                     .font(.caption).foregroundStyle(.secondary)
             }
+            if let ignoreError { Text(ignoreError).font(.caption).foregroundStyle(.red) }
         }
     }
 
@@ -276,7 +317,9 @@ func signer(_ p: ProcessIdentity) -> String {
 struct IncidentRow: View {
     let incident: Incident
     var respond: (() -> Void)?
+    var ignore: (() -> Void)?
     @State private var expanded = false
+    @State private var confirmIgnore = false
 
     var body: some View {
         let p = incident.process
@@ -293,9 +336,23 @@ struct IncidentRow: View {
                 Text(incident.lastSeen.formatted(.relative(presentation: .named))).font(.caption).foregroundStyle(.secondary)
             }
             Text(incident.detail).font(.callout)
-            if incident.severity >= .medium, let respond {
-                Button(action: respond) { Label("What to do", systemImage: "list.bullet.clipboard") }
-                    .buttonStyle(PillButtonStyle(colors: Section.secrets.colors, compact: true))
+            HStack(spacing: 10) {
+                if incident.severity >= .medium, let respond {
+                    Button(action: respond) { Label("What to do", systemImage: "list.bullet.clipboard") }
+                        .buttonStyle(PillButtonStyle(colors: Section.secrets.colors, compact: true))
+                }
+                if let ignore {
+                    Button("Ignore this program…") { confirmIgnore = true }
+                        .buttonStyle(.borderless)
+                        .confirmationDialog("Ignore \(incident.process.signingID ?? incident.process.displayName) for 30 days?",
+                                            isPresented: $confirmIgnore) {
+                            Button("Ignore for 30 days", action: ignore)
+                        } message: {
+                            Text("Its accesses to \(incident.categories.count == 1 ? incident.categories[0].label : "credentials") are still "
+                                 + "recorded, but no longer reported. Only do this for a program you know and expect to do this. "
+                                 + "A new build of it (different code) is reported again.")
+                        }
+                }
             }
             DisclosureGroup(isExpanded: $expanded) {
                 Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 4) {
