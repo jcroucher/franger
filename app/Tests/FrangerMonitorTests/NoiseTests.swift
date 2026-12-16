@@ -620,3 +620,29 @@ extension NoiseTests {
         #expect(found.isEmpty, "\(found.map(\.title))")
     }
 }
+
+extension NoiseTests {
+    @Test func onlyAKnownHomebrewGhBuildQualifies() throws {
+        func underAgent(_ caller: Fixture.Proc, learnedFrom: String) throws -> [Incident] {
+            var c = caller
+            c.pid = 912
+            c.ppid = 911
+            return try run([
+                Fixture.open(learnedFrom, proc: c, seq: 1, global: 1, time: "2026-12-09T04:18:53.000000000Z"),
+                Fixture.exec("/fixture/bin/codex", args: ["codex"], proc: Fixture.Proc(path: "/bin/zsh", signingID: "com.apple.zsh", pid: 910), seq: 2, global: 2),
+                Fixture.exec("/bin/zsh", args: ["zsh"], proc: Fixture.Proc(path: "/fixture/bin/codex", signingID: "codex", platform: false, flags: 0x2, pid: 911, ppid: 910), seq: 3, global: 3),
+                Fixture.exec("/usr/bin/security", args: ["security", "find-generic-password", "-s", "gh:github.com", "-wa", "me"], proc: c, seq: 4, global: 4),
+            ]).drain().incidents.filter { $0.kind == .stealerBehaviour }
+        }
+        let hosts = h + "/.config/gh/hosts.yml"
+        // A day-old fake gh outside the Cellar, a renamed Apple shell, a renamed team-signed binary: all reported.
+        #expect(!(try underAgent(Fixture.Proc(path: "/private/tmp/x/bin/gh", signingID: "gh", platform: false, flags: 0x2), learnedFrom: hosts).isEmpty))
+        #expect(!(try underAgent(Fixture.Proc(path: "/opt/homebrew/Cellar/gh/1/bin/gh", signingID: "com.apple.zsh"), learnedFrom: hosts).isEmpty))
+        #expect(!(try underAgent(Fixture.Proc(path: "/opt/homebrew/Cellar/gh/1/bin/gh", signingID: "x", teamID: "ZZZZZZZZZZ", platform: false,
+                                               flags: 0x1_0001), learnedFrom: hosts).isEmpty))
+        // Homebrew's gh known only from reading a different credential: not enough.
+        let brewGh = Fixture.Proc(path: "/opt/homebrew/Cellar/gh/2.105.0/bin/gh", signingID: "a.out", platform: false, flags: 0x2)
+        #expect(!(try underAgent(brewGh, learnedFrom: h + "/.aws/credentials").isEmpty))
+        #expect(try underAgent(brewGh, learnedFrom: hosts).isEmpty)
+    }
+}
