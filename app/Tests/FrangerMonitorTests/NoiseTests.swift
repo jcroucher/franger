@@ -20,6 +20,7 @@ struct NoiseTests {
         var t = TrustPolicy()
         t.home = Fixture.home
         t.containerTeam = { ["com.microsoft.teams2": "UBF8T346G9"][$0] }
+        t.ghBuilds = ["/opt/homebrew/Cellar/gh/2.105.0/bin/gh": String(repeating: "A1", count: 20)]
         return t
     }
 
@@ -593,7 +594,10 @@ extension NoiseTests {
         let fakeGh = Fixture.Proc(path: "/private/tmp/x/gh", signingID: "gh", platform: false, flags: 0x2)
         let claude = Fixture.Proc(path: "/fixture/bin/claude", signingID: "com.anthropic.claude-code", teamID: "Q6L2SF6YDW", platform: false, flags: 0x1_0001)
         let shell = Fixture.Proc(path: "/bin/zsh", signingID: "com.apple.zsh")
-        #expect(!(try under(brewGh, gh).isEmpty))                               // a gh build Franger doesn't know yet
+        #expect(try under(brewGh, gh).isEmpty)                                  // the gh Homebrew installed
+        var changed = brewGh
+        changed.cdhash = String(repeating: "B2", count: 20)
+        #expect(!(try under(changed, gh).isEmpty))                              // same path, different code
         #expect(!(try under(fakeGh, gh).isEmpty))                               // something named gh elsewhere
         var otherTeam = claude
         otherTeam.teamID = "ZZZZZZZZZZ"
@@ -640,9 +644,8 @@ extension NoiseTests {
         #expect(!(try underAgent(Fixture.Proc(path: "/opt/homebrew/Cellar/gh/1/bin/gh", signingID: "com.apple.zsh"), learnedFrom: hosts).isEmpty))
         #expect(!(try underAgent(Fixture.Proc(path: "/opt/homebrew/Cellar/gh/1/bin/gh", signingID: "x", teamID: "ZZZZZZZZZZ", platform: false,
                                                flags: 0x1_0001), learnedFrom: hosts).isEmpty))
-        // Homebrew's gh known only from reading a different credential: not enough.
-        let brewGh = Fixture.Proc(path: "/opt/homebrew/Cellar/gh/2.105.0/bin/gh", signingID: "a.out", platform: false, flags: 0x2)
-        #expect(!(try underAgent(brewGh, learnedFrom: h + "/.aws/credentials").isEmpty))
-        #expect(try underAgent(brewGh, learnedFrom: hosts).isEmpty)
+        // Another binary placed in Homebrew's gh folder, learned from ~/.npmrc for days: not the installed gh.
+        let planted = Fixture.Proc(path: "/opt/homebrew/Cellar/gh/9.9.9/bin/gh", signingID: "a.out", platform: false, flags: 0x2)
+        #expect(!(try underAgent(planted, learnedFrom: h + "/.npmrc").isEmpty))
     }
 }

@@ -150,6 +150,7 @@ func monitorTrust() -> TrustPolicy {
         // Hashes are taken now: a Franger binary replaced while the monitor runs is no longer trusted.
         t.frangerBinaries = TrustPolicy.frangerBinaries(inFolder: (PathDisplay.canonical(exe) as NSString).deletingLastPathComponent)
         t.scannerHashes = TrustPolicy.homebrewScannerHashes()
+        t.ghBuilds = TrustPolicy.homebrewGhBuilds()
     }
     return t
 }

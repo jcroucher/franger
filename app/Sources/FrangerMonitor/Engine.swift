@@ -288,10 +288,9 @@ public final class MonitorEngine {
     /// Whether a `security` launch reading a tool's own token was started directly by that tool, by code identity:
     /// an exec event's process is the image being replaced, i.e. the forked copy of the program that launched it.
     /// - Claude Code's token: Claude Code signed by Anthropic's team (pinned).
-    /// - gh's token: Homebrew's gh build at its Cellar path, whose exact path and code hash Franger has known for
-    ///   over a day reading gh's own config. It has no developer signature, so a known build is the strongest
-    ///   identity there is; a new or changed build is reported until it's known. (A build is learned from its
-    ///   reads; one that first appears while Franger is learning is trusted after a day, like any baseline entry.)
+    /// - gh's token: the gh Homebrew has installed (its Cellar path and code hash, taken when the monitor started).
+    ///   It has no developer signature, so its exact build is the strongest identity there is; a different or
+    ///   changed binary is reported (an upgrade is picked up when the monitor next starts).
     /// No script runtime may be in between. Anything else isn't the owner, so the read is reported.
     func launchedByTokenOwner(_ e: AccessEvent) -> Bool {
         guard lineage.origin(of: e.process.pid, live: config.liveProcessLookup)?.runtime == nil else { return false }
@@ -307,9 +306,8 @@ public final class MonitorEngine {
             guard !caller.platformBinary, caller.teamID == nil, let hash = caller.cdhash,
                   caller.accessorKey == "binary:\(p)#\(hash)",
                   p.hasPrefix("/opt/homebrew/Cellar/gh/") || p.hasPrefix("/usr/local/Cellar/gh/"), p.hasSuffix("/bin/gh") else { return false }
-            // Known for over a day reading gh's own config (package tokens: ~/.config/gh/hosts.yml), not any credential.
-            return baseline[caller.accessorKey + "|" + AssetCategory.packageTokens.rawValue]
-                .map { e.time.timeIntervalSince($0.firstSeen) >= config.unattributedQuietAfter } ?? false
+            // The gh Homebrew has installed, by its code hash taken when the monitor started (as for gitleaks).
+            return trust.ghBuilds[p] == hash
         default:
             return false
         }

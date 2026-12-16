@@ -219,6 +219,8 @@ public struct TrustPolicy: Sendable {
     /// `frangerBinaries` already). Homebrew's folder is the user's, so it's pinned like Franger's own binaries: the
     /// cdhash must be one recorded when the monitor started, not just the path.
     public var scannerHashes: Set<String> = []
+    /// Homebrew's installed gh, path → cdhash, taken when the monitor starts (ghBuilds()).
+    public var ghBuilds: [String: String] = [:]
     public static let scannerCellars = ["/opt/homebrew/Cellar/gitleaks/", "/usr/local/Cellar/gitleaks/"]
 
     public func isFrangerScanner(_ p: ProcessIdentity) -> Bool {
@@ -284,6 +286,17 @@ public struct TrustPolicy: Sendable {
         if p.platformBinary { return container.hasPrefix("com.apple.") ? container : nil }
         guard let team = p.teamID, !p.adhocSigned, containerTeam(container) == team else { return nil }
         return container
+    }
+
+    /// Homebrew's gh as installed now: the links resolved into the Cellar, with their cdhash.
+    public static func homebrewGhBuilds() -> [String: String] {
+        var out: [String: String] = [:]
+        for link in ["/opt/homebrew/bin/gh", "/usr/local/bin/gh"] {
+            let real = (link as NSString).resolvingSymlinksInPath
+            if real.hasPrefix("/opt/homebrew/Cellar/gh/") || real.hasPrefix("/usr/local/Cellar/gh/"),
+               let h = CodeHash.cdhash(ofFileAt: real) { out[real] = h }
+        }
+        return out
     }
 
     /// The cdhash of Homebrew's gitleaks as installed now (the links resolved into the Cellar).
