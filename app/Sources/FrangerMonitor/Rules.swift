@@ -240,11 +240,20 @@ public struct TrustPolicy: Sendable {
     ]
 
     /// Where Apple's apps and services live, protected by System Integrity Protection (the sealed system volume).
-    static func isSystemLocation(_ path: String) -> Bool {
+    /// /usr/libexec also holds helpers that read any path they're given (sftp-server), so there only the named
+    /// keychain daemons count.
+    static func isSystemLocation(_ path: String, id: String) -> Bool {
         let p = (path as NSString).standardizingPath
+        if p.hasPrefix("/usr/libexec/") { return libexecKeychainDaemons[id] == p }
         return p.hasPrefix("/System/Library/") || p.hasPrefix("/System/Applications/") || p.hasPrefix("/System/Cryptexes/")
-            || p.hasPrefix("/usr/libexec/") || p.hasPrefix("/Applications/Safari.app/")
+            || p.hasPrefix("/Applications/Safari.app/")
     }
+
+    static let libexecKeychainDaemons: [String: String] = [
+        "com.apple.secd": "/usr/libexec/secd", "com.apple.trustd": "/usr/libexec/trustd", "com.apple.sharingd": "/usr/libexec/sharingd",
+        "com.apple.securityd": "/usr/libexec/securityd", "com.apple.akd": "/usr/libexec/akd",
+        "com.apple.keychainsharingmessagingd": "/usr/libexec/keychainsharingmessagingd",
+    ]
 
     /// Folders that hold Apple's command-line tools (and Xcode's), as opposed to its apps and services.
     static func isCommandLineTool(_ path: String) -> Bool {
@@ -302,7 +311,7 @@ public struct TrustPolicy: Sendable {
         // of an Apple binary elsewhere keeps Apple's signature), never a command-line tool, whatever its name.
         if category == .keychainFile, p.platformBinary, let id = p.signingID {
             if Self.generalPurposeTools.contains(id) || Self.isInterpreter(id) || Self.isCommandLineTool(p.executablePath)
-                || StealerRules.runtime(forExecutable: p.executablePath) != nil || !Self.isSystemLocation(p.executablePath) { return .none }
+                || StealerRules.runtime(forExecutable: p.executablePath) != nil || !Self.isSystemLocation(p.executablePath, id: id) { return .none }
             return Self.keychainAPI
         }
         if p.platformBinary, let s = p.signingID, let n = platformIndexers[s] { return .platformIndexer(n) }
