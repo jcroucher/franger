@@ -594,7 +594,7 @@ extension NoiseTests {
         let fakeGh = Fixture.Proc(path: "/private/tmp/x/gh", signingID: "gh", platform: false, flags: 0x2)
         let claude = Fixture.Proc(path: "/fixture/bin/claude", signingID: "com.anthropic.claude-code", teamID: "Q6L2SF6YDW", platform: false, flags: 0x1_0001)
         let shell = Fixture.Proc(path: "/bin/zsh", signingID: "com.apple.zsh")
-        #expect(try under(brewGh, gh).isEmpty)                                  // the gh Homebrew installed
+        #expect(!(try under(brewGh, gh).isEmpty))                               // installed, but not known for a day yet
         var changed = brewGh
         changed.cdhash = String(repeating: "B2", count: 20)
         #expect(!(try under(changed, gh).isEmpty))                              // same path, different code
@@ -647,5 +647,8 @@ extension NoiseTests {
         // Another binary placed in Homebrew's gh folder, learned from ~/.npmrc for days: not the installed gh.
         let planted = Fixture.Proc(path: "/opt/homebrew/Cellar/gh/9.9.9/bin/gh", signingID: "a.out", platform: false, flags: 0x2)
         #expect(!(try underAgent(planted, learnedFrom: h + "/.npmrc").isEmpty))
+        // The installed gh, known for days: its own token read is quiet.
+        let brewGh = Fixture.Proc(path: "/opt/homebrew/Cellar/gh/2.105.0/bin/gh", signingID: "a.out", platform: false, flags: 0x2)
+        #expect(try underAgent(brewGh, learnedFrom: hosts).isEmpty)
     }
 }

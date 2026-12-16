@@ -290,7 +290,7 @@ public final class MonitorEngine {
     /// - Claude Code's token: Claude Code signed by Anthropic's team (pinned).
     /// - gh's token: the gh Homebrew has installed (its Cellar path and code hash, taken when the monitor started).
     ///   It has no developer signature, so its exact build is the strongest identity there is; a different or
-    ///   changed binary is reported (an upgrade is picked up when the monitor next starts).
+    ///   changed binary is reported, and a newly installed build only counts once known for over a day.
     /// No script runtime may be in between. Anything else isn't the owner, so the read is reported.
     func launchedByTokenOwner(_ e: AccessEvent) -> Bool {
         guard lineage.origin(of: e.process.pid, live: config.liveProcessLookup)?.runtime == nil else { return false }
@@ -306,8 +306,12 @@ public final class MonitorEngine {
             guard !caller.platformBinary, caller.teamID == nil, let hash = caller.cdhash,
                   caller.accessorKey == "binary:\(p)#\(hash)",
                   p.hasPrefix("/opt/homebrew/Cellar/gh/") || p.hasPrefix("/usr/local/Cellar/gh/"), p.hasSuffix("/bin/gh") else { return false }
-            // The gh Homebrew has installed, by its code hash taken when the monitor started (as for gitleaks).
-            return trust.ghBuilds[p] == hash
+            // The gh Homebrew has installed (its code hash, taken when the monitor started, as for gitleaks), and that
+            // build known for over a day: the folder is the user's, so a binary swapped in before a restart isn't
+            // trusted at once.
+            guard trust.ghBuilds[p] == hash else { return false }
+            return baseline[caller.accessorKey + "|" + AssetCategory.packageTokens.rawValue]
+                .map { e.time.timeIntervalSince($0.firstSeen) >= config.unattributedQuietAfter } ?? false
         default:
             return false
         }
