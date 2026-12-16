@@ -43,7 +43,7 @@ public final class MonitorEngine {
     var unattributedPids: Set<Int> = []
     var recent: [String: Date] = [:]
     var swept: [String: Date] = [:]              // pid|program|kind → when it was last seen sweeping
-    var sweptReported: [String: Int] = [:]       // pid|program|kind → file count when last reported
+    var sweptReported: [String: (count: Int, at: Date)] = [:] // pid|program|kind → file count and time when last reported
     var lastRead: [Int: [SensitiveAccess]] = [:] // pid → its last few reads of credential files, within copyWindow
     var pending: [SensitiveAccess] = []
     var pendingIncidents: [(Incident, String)] = []
@@ -178,7 +178,23 @@ public final class MonitorEngine {
                 if files.count > 16 { sweep(access, files: files, origin: origin) }
                 kept += files.count > 512 ? Array(files.prefix(256) + files.suffix(256)) : files
             }
-            if kept.count > 2048 { kept = kept.sorted { $0.time < $1.time }.suffix(2048).map { $0 } } // all kinds together
+            // All kinds together are capped at 2048, trimming only the kinds being swept (over 16 files), each to an
+            // equal share, keeping its first and last files and every well-known credential file. Kinds below the
+            // sweep threshold are never trimmed.
+            if kept.count > 2048 {
+                let byKind = Dictionary(grouping: kept, by: \.category)
+                let big = byKind.filter { $0.value.count > 16 }
+                let small = byKind.filter { $0.value.count <= 16 }.values.flatMap { $0 }
+                let share = max(16, (2048 - small.count) / max(1, big.count))
+                kept = small
+                for (_, files) in big {
+                    let sorted = files.sorted { $0.time < $1.time }
+                    let known = sorted.filter { Self.isWellKnown($0.path) }
+                    let rest = sorted.filter { !Self.isWellKnown($0.path) }
+                    let room = max(0, share - known.count)
+                    kept += known + (rest.count > room ? Array(rest.prefix(room / 2) + rest.suffix(room - room / 2)) : rest)
+                }
+            }
             reads = kept.sorted { $0.time < $1.time }
             lastRead[e.process.pid] = reads
             if lastRead.count > config.maxGroups {
@@ -250,11 +266,14 @@ public final class MonitorEngine {
             sweptReported = sweptReported.filter { swept[$0.key] != nil }
         }
         swept[key] = a.time
-        // Reported when first seen and again each time the count doubles (same dedupe key, so the store folds them
-        // into one incident), so a huge sweep costs a handful of incidents, not one per file.
-        let last = isSweeping(a.process, a.category, at: a.time) ? sweptReported[key, default: 0] : 0
-        guard files.count >= last * 2 else { return }
-        sweptReported[key] = files.count
+        // Reported when first seen, again each time the count doubles (same dedupe key, so the store folds them into
+        // one incident), and again once the last report is older than the dedupe window, however continuous the
+        // sweep: a huge or endless sweep costs a handful of incidents, not one per file, and is never silenced.
+        // A well-known credential file (a private key, the login keychain) joining the sweep is reported straight
+        // away, so it's named even between doublings.
+        if let last = sweptReported[key], a.time.timeIntervalSince(last.at) < config.dedupeWindow, files.count < last.count * 2,
+           !Self.isWellKnown(a.path) { return }
+        sweptReported[key] = (files.count, a.time)
         let who = a.process.signingID ?? a.process.displayName
         // The files named are the well-known credential files first, then the earliest: the order of reads is the
         // reader's choice, so it mustn't decide which real files are shown.

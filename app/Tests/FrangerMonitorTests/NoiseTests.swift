@@ -320,3 +320,55 @@ extension NoiseTests {
         #expect(try run(lines).drain().incidents.filter { $0.kind == .copied }.count == 1)
     }
 }
+
+extension NoiseTests {
+    @Test func floodsOfOtherKindsDoNotEvictOneKeyRead() throws {
+        func t(_ ms: Int) -> String { String(format: "2026-12-11T04:18:53.%03d000000Z", ms) }
+        let key = h + "/.ssh/id_work"
+        var lines = [Fixture.open(key, proc: node, seq: 1, global: 1, time: t(0))]
+        var n = 2
+        let folders = [h + "/Library/Keychains", h + "/.aws", h + "/.config/gh", h + "/.docker"]
+        for (k, dir) in folders.enumerated() {
+            for i in 0..<512 {
+                let name = dir.hasSuffix("Keychains") ? "f\(i).keychain-db" : (dir.hasSuffix(".aws") ? "credentials\(i)" : "f\(i)")
+                lines.append(Fixture.open(dir + "/" + name, proc: node, seq: n, global: n, time: t(1 + k * 200 + i / 3)))
+                n += 1
+            }
+        }
+        lines.append(Fixture.create("/private/tmp/out", name: "id_work", proc: node, seq: n, global: n, time: "2026-12-11T04:18:54.500000000Z"))
+        let copies = try run(lines).drain().incidents.filter { $0.kind == .copied }
+        #expect(copies.contains { $0.paths.contains(key) })
+    }
+
+    @Test func aSweepIsReportedAgainAfterTheDedupeWindow() throws {
+        var lines: [String] = []
+        for i in 0..<20 {
+            lines.append(Fixture.open(h + "/Library/Keychains/a\(i).keychain-db", proc: node, seq: 1 + i, global: 1 + i,
+                                      time: String(format: "2026-12-11T04:18:53.%03d000000Z", i * 10)))
+        }
+        for i in 0..<20 { // the same process, the same files, 20 minutes later
+            lines.append(Fixture.open(h + "/Library/Keychains/a\(i).keychain-db", proc: node, seq: 100 + i, global: 100 + i,
+                                      time: String(format: "2026-12-11T04:38:53.%03d000000Z", i * 10)))
+        }
+        let sweeps = try run(lines).drain().incidents.filter { $0.kind == .stealerBehaviour }
+        #expect(sweeps.count == 2)
+    }
+
+    @Test func storedSweepListsNameTheRealFileEvenAfterManyDecoys() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("franger-sweep-store-\(UUID().uuidString)").path
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        let store = try MonitorStore(directory: dir)
+        let engine = try MonitorEngine(rules: Fixture.rules, trust: trust, store: store, config: Fixture.quick)
+        func t(_ ms: Int) -> String { String(format: "2026-12-11T04:18:53.%03d000000Z", ms) }
+        var lines: [String] = []
+        for i in 0..<60 {
+            let path = i == 50 ? keychain : h + "/Library/Keychains/decoy\(i).keychain-db"
+            lines.append(Fixture.open(path, proc: node, seq: 1 + i, global: 1 + i, time: t(i * 10)))
+        }
+        let (provider, _) = try Fixture.run(lines, engine: engine)
+        try engine.flush(health: provider.health)
+        let stored = try store.incidents().filter { $0.kind == .stealerBehaviour }
+        #expect(stored.count == 1)
+        #expect(stored.first?.paths.first == keychain)
+    }
+}

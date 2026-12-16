@@ -194,8 +194,11 @@ public final class MonitorStore {
         try query("SELECT id, count, paths FROM incidents WHERE dedupe = ? AND last_seen >= ? ORDER BY last_seen DESC LIMIT 1",
                   [.text(dedupe), .real(i.lastSeen.timeIntervalSince1970 - window)]) { existing = ($0.int64(0), $0.int(1), $0.text(2)) }
         if let (id, count, paths) = existing {
-            var all = paths.split(separator: "\n").map(String.init)
-            for p in i.paths where !all.contains(p) && all.count < 20 { all.append(p) }
+            // At most 20 paths: well-known credential files first, then the newest report's, then older ones, so a
+            // reader can't fill the list with decoys before the real file shows up.
+            var merged: [String] = []
+            for p in i.paths + paths.split(separator: "\n").map(String.init) where !merged.contains(p) { merged.append(p) }
+            let all = (merged.filter(MonitorEngine.isWellKnown) + merged.filter { !MonitorEngine.isWellKnown($0) }).prefix(20)
             // Latest wording wins (a growing multi-category incident lists more kinds each time).
             try run("""
                 UPDATE incidents SET last_seen = ?, count = ?, paths = ?, severity = MAX(severity, ?), title = ?, detail = ?, categories = ?,
