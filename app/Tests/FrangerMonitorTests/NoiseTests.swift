@@ -465,6 +465,11 @@ extension NoiseTests {
         #expect(c(["find-generic-password", "-s", "x"]) == .keychainLookup)
         #expect(c(["find-generic-password", "-a", "me", "-w", "-s", "Claude Code-credentials"]) == .keychainLookup)
         #expect(c(["find-generic-password", "-w", "-s", "Chrome Safe Storage"]) == .keychainSecretRead)
+        // Only one plain -s, with the exact name: security uses the last -s, so repeats or combined flags don't count.
+        #expect(c(["find-generic-password", "-w", "-s", "Claude Code-credentials", "-s", "Chrome Safe Storage"]) == .keychainSecretRead)
+        #expect(c(["find-generic-password", "-ws", "Claude Code-credentials"]) == .keychainSecretRead)
+        #expect(c(["find-generic-password", "-w", "-s", "Claude Code-credentials-evil"]) == .keychainSecretRead)
+        #expect(c(["find-generic-password", "-a", "-s", "-w", "-s", "Chrome Safe Storage"]) == .keychainSecretRead) // "-s" as -a's value
         #expect(c(["dump-keychain", "-d"]) == .keychainDump)
         #expect(c(["set-key-partition-list", "-S", "apple:"]) == nil) // unrecognised: no trust, judged as usual
     }

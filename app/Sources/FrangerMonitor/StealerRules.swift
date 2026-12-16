@@ -90,8 +90,7 @@ public enum StealerRules {
                 // A tool reading its own token by its own service name is a lookup, not a secret grab: Claude Code
                 // ("Claude Code-credentials") and gh ("gh:github.com"). Any other printed password is reported
                 // when an agent or script code does it.
-                if shows, let s = options.firstIndex(of: "-s"), s + 1 < options.endIndex,
-                   ownTokenServices.contains(where: { options[s + 1].hasPrefix($0) }) { return .keychainLookup }
+                if shows, let service = singleService(Array(options)), ownTokenServices.contains(service) { return .keychainLookup }
                 if shows { return .keychainSecretRead }
             }
             if keychainLookups.contains(command) || command.hasPrefix("find-") { return .keychainLookup }
@@ -116,7 +115,29 @@ public enum StealerRules {
 
     /// `security` commands that look up, add or list a single item or keychain: the opens they cause are API use.
     /// Anything else (and dump-keychain, export) gets no such trust.
-    static let ownTokenServices = ["claude code", "gh:"]
+    /// Exact service names (lowercased) of tools' own tokens.
+    static let ownTokenServices: Set<String> = ["claude code-credentials", "gh:github.com"]
+
+    /// The service (-s) a find-*-password command names, walking its options as getopt does (options taking a value
+    /// consume the next argument). Nil unless exactly one plain `-s VALUE` is given: security uses the last -s, so a
+    /// repeated or combined one (-ws, -s a -s b) could name a different item than the one checked.
+    static func singleService(_ options: [String]) -> String? {
+        let takesValue = Set("acCDGjlrstTk")
+        var service: String?, count = 0, k = 0
+        while k < options.count {
+            let o = options[k]
+            guard o.hasPrefix("-"), !o.hasPrefix("--"), o.count > 1 else { k += 1; continue }
+            let letters = Array(o.dropFirst())
+            if letters.contains("s") {
+                count += 1
+                guard letters == ["s"], k + 1 < options.count else { return nil } // combined or missing value
+                service = options[k + 1]
+            }
+            // An option taking a value consumes the next argument (only when it's the last letter of the group).
+            k += letters.last.map { takesValue.contains($0) } == true ? 2 : 1
+        }
+        return count == 1 ? service : nil
+    }
 
     static let keychainLookups: Set<String> = [
         "add-generic-password", "add-internet-password", "add-certificates", "delete-generic-password", "delete-internet-password",
