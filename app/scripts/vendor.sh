@@ -52,9 +52,14 @@ OPENGREP_LICENSE_SHA256=20c17d8b8c48a600800dfd14f95d5cb9ff47066a9641ddeab48dc54a
 
 sha() { shasum -a 256 "$1" | cut -d' ' -f1 }
 entries=()
-# Signs the file (ad hoc; Developer ID in M5) and records it. Hashes are taken after signing, so they match what ships.
+# Signs the file (ad hoc, or Developer ID with the hardened runtime when build-app.sh --sign passes
+# VENDOR_SIGN_IDENTITY) and records it. Hashes are taken after signing, so they match what ships.
 entry() { # name version source licence file [upstream-sha256]
-  codesign --force --sign - --timestamp=none $5
+  if [[ -n ${VENDOR_SIGN_IDENTITY:-} ]]; then
+    codesign --force --sign $VENDOR_SIGN_IDENTITY --options runtime --timestamp $5
+  else
+    codesign --force --sign - --timestamp=none $5
+  fi
   entries+=("{\"name\":\"$1\",\"version\":\"$2\",\"source\":\"$3\",\"licence\":\"$4\",\"file\":\"${5#$APP/}\",\"sha256\":\"$(sha $5)\",\"upstreamSha256\":\"${6:-}\"}")
 }
 

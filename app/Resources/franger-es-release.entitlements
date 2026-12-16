@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Developer ID build (scripts/build-app.sh --sign): the Endpoint Security system extension. Allowed by Apple's
+     "Franger ES Developer ID" provisioning profile embedded in the extension, so it runs with SIP on. -->
+<plist version="1.0">
+<dict>
+  <key>com.apple.application-identifier</key><string>W6G9R6W5R8.com.shincro.franger.es</string>
+  <key>com.apple.developer.team-identifier</key><string>W6G9R6W5R8</string>
+  <key>com.apple.developer.endpoint-security.client</key><true/>
+</dict>
+</plist>
