@@ -190,8 +190,8 @@ public final class MonitorEngine {
                 kept = small
                 for (_, files) in big {
                     let sorted = files.sorted { $0.time < $1.time }
-                    let known = sorted.filter { Self.isWellKnown($0.path) }
-                    let rest = sorted.filter { !Self.isWellKnown($0.path) }
+                    let known = sorted.filter { Self.isWellKnown($0.path, home: trust.home) }
+                    let rest = sorted.filter { !Self.isWellKnown($0.path, home: trust.home) }
                     let room = max(0, share - known.count)
                     kept += known + (rest.count > room ? Array(rest.prefix(room / 2) + rest.suffix(room - room / 2)) : rest)
                 }
@@ -245,15 +245,18 @@ public final class MonitorEngine {
 
     /// A process read many credential files of one kind within copyWindow (a stealer sweeping ~/.ssh or the keychains).
     /// Files that are credentials by their usual name: private keys, the login keychain, cloud credentials, .env.keys.
-    static func isWellKnown(_ path: String) -> Bool { wellKnownRank(path) > 0 }
+    static func isWellKnown(_ path: String, home: String) -> Bool { wellKnownRank(path, home: home) > 0 }
 
-    /// 2 for the canonical names (which a reader can't invent more of), 1 for name patterns (id_*, *.pem, *.key: a
-    /// reader can create any number of decoys with these), 0 otherwise.
-    static func wellKnownRank(_ path: String) -> Int {
+    /// 2 for the canonical files at their real place in the home folder (one of each exists, so a reader can't
+    /// invent more), 1 for credential-like names anywhere else (id_*, *.pem, *.key, a copy of id_ed25519 in another
+    /// folder: a reader can create any number of decoys with these), 0 otherwise.
+    static func wellKnownRank(_ path: String, home: String) -> Int {
+        let canonical = ["/.ssh/id_rsa", "/.ssh/id_ed25519", "/.ssh/id_ecdsa", "/.ssh/id_dsa", "/.ssh/id_ed25519_sk", "/.ssh/id_ecdsa_sk",
+                         "/Library/Keychains/login.keychain-db", "/.aws/credentials"].map { home + $0 }
+        if canonical.contains(path) { return 2 }
         let name = (path as NSString).lastPathComponent
-        if ["id_rsa", "id_ed25519", "id_ecdsa", "id_dsa", "id_ed25519_sk", "id_ecdsa_sk", "login.keychain-db", ".env.keys"].contains(name)
-            || path.hasSuffix("/.aws/credentials") { return 2 }
-        if (name.hasPrefix("id_") && !name.hasSuffix(".pub")) || name == "credentials" || name.hasSuffix(".pem") || name.hasSuffix(".key") { return 1 }
+        if (name.hasPrefix("id_") && !name.hasSuffix(".pub")) || name == "credentials" || name == "login.keychain-db" || name == ".env.keys"
+            || name.hasSuffix(".pem") || name.hasSuffix(".key") { return 1 }
         return 0
     }
 
@@ -278,7 +281,7 @@ public final class MonitorEngine {
         // sweep: a huge or endless sweep costs a handful of incidents, not one per file, and is never silenced.
         // A well-known credential file joining the sweep is reported straight away, so it's named even between
         // doublings: always for a canonical name, at most 8 times per window for pattern names (decoys can match).
-        let rank = Self.wellKnownRank(a.path)
+        let rank = Self.wellKnownRank(a.path, home: trust.home)
         if let last = sweptReported[key], a.time.timeIntervalSince(last.at) < config.dedupeWindow, files.count < last.count * 2 {
             guard rank == 2 || (rank == 1 && last.extra < 8) else { return }
             sweptReported[key] = (last.count, last.at, last.extra + (rank == 1 ? 1 : 0))
@@ -291,10 +294,11 @@ public final class MonitorEngine {
         // The files named are the well-known credential files first, then the earliest: the order of reads is the
         // reader's choice, so it mustn't decide which real files are shown.
         // The file that triggered this report first when it's well-known, then canonical names, pattern names, the rest.
-        let ordered = files.sorted { (-Self.wellKnownRank($0.path), $0.time) < (-Self.wellKnownRank($1.path), $1.time) }.map(\.path)
-        let paths = ((Self.isWellKnown(a.path) ? [a.path] : []) + ordered.filter { $0 != a.path || !Self.isWellKnown(a.path) }).prefix(20).map { $0 }
+        let ordered = files.sorted { (-Self.wellKnownRank($0.path, home: trust.home), $0.time) < (-Self.wellKnownRank($1.path, home: trust.home), $1.time) }.map(\.path)
+        let paths = ((Self.isWellKnown(a.path, home: trust.home) ? [a.path] : []) + ordered.filter { $0 != a.path || !Self.isWellKnown(a.path, home: trust.home) }).prefix(20).map { $0 }
         let omitted = files.count - paths.count
-        let shown = omitted > 0 ? " \(omitted) more aren't listed (well-known credential files first)." : ""
+        let shown = omitted > 0 ? " \(omitted) more aren't listed here (credential files at their usual place first); every "
+            + "file read is in the monitor's access history." : ""
         raise(.stealerBehaviour, .high, "\(who) read many \(a.category.label) files at once",
               "\(who) opened \(files.count) different \(a.category.label) files within \(Int(config.copyWindow))s, which is what a "
                 + "program sweeping a folder for credentials looks like.\(shown) If this wasn't you, treat every \(a.category.label) "

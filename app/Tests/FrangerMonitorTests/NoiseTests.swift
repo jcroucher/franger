@@ -358,6 +358,7 @@ extension NoiseTests {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("franger-sweep-store-\(UUID().uuidString)").path
         defer { try? FileManager.default.removeItem(atPath: dir) }
         let store = try MonitorStore(directory: dir)
+        store.home = Fixture.home
         let engine = try MonitorEngine(rules: Fixture.rules, trust: trust, store: store, config: Fixture.quick)
         func t(_ ms: Int) -> String { String(format: "2026-12-11T04:18:53.%03d000000Z", ms) }
         var lines: [String] = []
@@ -399,6 +400,16 @@ extension NoiseTests {
         _ = try store.upsert(incident((0..<30).map { "/late/\($0)" }, 1010), dedupe: "d", window: 600)
         let paths = try store.incidents().first?.paths ?? []
         #expect(paths.count == 20)
-        #expect(Array(paths.prefix(2)) == ["/early/a", "/early/b"])
+        #expect(paths.contains("/early/a") && paths.contains("/early/b")) // earlier evidence kept
+        #expect(paths.contains("/late/0"))                                 // and the newest report's trigger
+    }
+}
+
+extension NoiseTests {
+    @Test func onlyTheRealLocationIsCanonical() {
+        #expect(MonitorEngine.wellKnownRank(h + "/.ssh/id_ed25519", home: h) == 2)
+        #expect(MonitorEngine.wellKnownRank("/private/tmp/a/.ssh/id_ed25519", home: h) == 1)
+        #expect(MonitorEngine.wellKnownRank(h + "/x/login.keychain-db", home: h) == 1)
+        #expect(MonitorEngine.wellKnownRank(h + "/.ssh/config", home: h) == 0)
     }
 }

@@ -5,6 +5,8 @@ import SQLite3
 /// Same care as the history database: 0700 folder, 0600 file, opened by real path with NOFOLLOW.
 /// Holds paths, code-signing identities, pids and counters only: never file contents or command lines.
 public final class MonitorStore {
+    /// The home folder whose credential files are ranked first in an incident's paths.
+    public var home = NSHomeDirectory()
     let db: OpaquePointer
     public let path: String
     static let retentionDays: Double = 30
@@ -199,8 +201,10 @@ public final class MonitorStore {
             // names, then the newest report's, then the rest.
             let old = paths.split(separator: "\n").map(String.init)
             var all: [String] = []
-            let rank = MonitorEngine.wellKnownRank
-            for p in (old + i.paths).filter({ rank($0) == 2 }) + old.prefix(10) + (old + i.paths).filter({ rank($0) == 1 }) + i.paths + old
+            // The newest report's first path (the file that triggered it) always gets a slot too.
+            let rank = { MonitorEngine.wellKnownRank($0, home: self.home) }
+            let canonical = (old + i.paths).filter { rank($0) == 2 }.prefix(8)
+            for p in canonical + i.paths.prefix(1) + old.prefix(10) + (old + i.paths).filter({ rank($0) == 1 }) + i.paths + old
             where !all.contains(p) && all.count < 20 { all.append(p) }
             // Latest wording wins (a growing multi-category incident lists more kinds each time).
             try run("""
