@@ -245,3 +245,15 @@ extension NoiseTests {
         #expect(try copies(lines).map(\.categories) == [[.keychainFile]])
     }
 }
+
+extension NoiseTests {
+    @Test func otherKeychainFilesDoNotPushOutTheLoginKeychain() throws {
+        var lines = [Fixture.open(keychain, proc: node, seq: 1, global: 1)]
+        for i in 0..<6 { lines.append(Fixture.open(h + "/Library/Keychains/other\(i).keychain-db", proc: node, seq: 2 + i, global: 2 + i)) }
+        for i in 0..<6 { lines.append(Fixture.open(h + "/Library/Keychains/other0.keychain-db", proc: node, seq: 10 + i, global: 10 + i)) }
+        lines.append(Fixture.create("/private/tmp/out", name: "login.keychain-db", proc: node, seq: 30, global: 30))
+        let found = try copies(lines)
+        #expect(found.count == 1)
+        #expect(found.first?.paths.contains(keychain) == true)
+    }
+}

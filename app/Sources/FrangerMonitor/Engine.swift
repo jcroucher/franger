@@ -163,10 +163,15 @@ public final class MonitorEngine {
             // A few recent reads per process, so a later read (say the keychain) can't hide an SSH key read just before.
             var reads = lastRead[e.process.pid, default: []].filter { e.time.timeIntervalSince($0.time) < config.copyWindow }
             reads.append(access)
-            // The last 2 reads of each kind of credential (a fixed, small number of kinds), so reads of one kind
-            // can never push out another.
+            // One entry per file (its latest read), and up to 16 files of each kind of credential, so neither repeats
+            // nor other files of the same kind or reads of another kind can push a file out. Entries expire after
+            // copyWindow, so this stays small.
+            var latest: [String: SensitiveAccess] = [:]
+            for r in reads { latest[r.path] = r }
             var kept: [SensitiveAccess] = []
-            for c in Set(reads.map(\.category)) { kept += reads.filter { $0.category == c }.suffix(2) }
+            for c in Set(latest.values.map(\.category)) {
+                kept += latest.values.filter { $0.category == c }.sorted { $0.time < $1.time }.suffix(16)
+            }
             reads = kept.sorted { $0.time < $1.time }
             lastRead[e.process.pid] = reads
             if lastRead.count > config.maxGroups {
