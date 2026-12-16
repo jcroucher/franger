@@ -35,7 +35,10 @@ fi
 [[ -d $APP ]] || { print -u2 "install: $APP doesn't exist; build first"; exit 1 }
 # Only install a build signed by CCFuse: the extension can't be installed otherwise.
 codesign --verify --strict --deep $APP
-codesign -dv $APP 2>&1 | grep -q "TeamIdentifier=W6G9R6W5R8" \
+# Captured first, not piped into grep -q: grep -q stops reading at the first match, codesign then fails on a
+# closed pipe, and with pipefail the check failed on a good build.
+SIG=$(codesign -dv $APP 2>&1)
+[[ $SIG == *"TeamIdentifier=W6G9R6W5R8"* ]] \
   || { print -u2 "install: $APP isn't signed with CCFuse's Developer ID (build with --notarize or --sign)"; exit 1 }
 
 # --- 2. Stop the running copy -----------------------------------------------------------------------------------

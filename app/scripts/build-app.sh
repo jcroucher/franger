@@ -203,7 +203,7 @@ fi
 codesign --force --sign - --options runtime --timestamp=none \
   --entitlements Resources/frangerctl-developer.entitlements $APP/Contents/MacOS/frangerctl
 if (( DEVELOPER_MODE )); then
-  if csrutil status 2>/dev/null | grep -q "status: enabled"; then
+  if [[ "$(csrutil status 2>/dev/null)" == *"status: enabled"* ]]; then
     print -u2 "note: SIP is on here, so macOS will kill this franger-es at launch. Run the app on a Mac (or VM) with SIP off."
   fi
   codesign --force --sign - --options runtime --timestamp=none \
