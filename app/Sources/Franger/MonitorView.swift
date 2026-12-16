@@ -157,7 +157,9 @@ struct LiveMonitorView: View {
                 }
             }
             ModeLine(mode: model.monitor.runMode)
-            if !snap.isRunning {
+            if model.extensions.isBundled {
+                ExtensionPanel(ext: model.extensions, health: snap.health)
+            } else if !snap.isRunning {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(model.monitor.nativeClientPossible
                          ? (NativeClientInstall.installed != nil
@@ -325,5 +327,67 @@ struct IncidentRow: View {
             Text(k).foregroundStyle(.secondary)
             Text(verbatim: v).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
         }
+    }
+}
+
+/// Full mode: install and allow the extension, then the app runs the monitor in the background.
+struct ExtensionPanel: View {
+    let ext: ExtensionManager
+    let health: MonitorHealth?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            switch ext.state {
+            case .notBundled:
+                EmptyView()
+            case .checking:
+                Label("Checking Franger's extension…", systemImage: "hourglass").font(.callout)
+            case .needsApplicationsFolder:
+                step("Move Franger to your Applications folder, then open it from there. macOS only installs Franger's monitoring extension for apps in Applications.",
+                     symbol: "folder")
+            case .notInstalled:
+                step("Franger watches which programs open your credentials with its Endpoint Security extension. It runs in the background, needs no Terminal or admin password, and only reports to you.",
+                     symbol: "shield.lefthalf.filled")
+                Button("Install the extension") { ext.install() }
+                    .buttonStyle(PillButtonStyle(colors: Section.monitor.colors, compact: true))
+            case .installing:
+                Label("Asking macOS to install the extension…", systemImage: "hourglass").font(.callout)
+            case .awaitingApproval:
+                step("Allow it in System Settings › General › Login Items & Extensions › Endpoint Security Extensions, then come back here.",
+                     symbol: "hand.raised")
+                HStack {
+                    Button("Open System Settings") { ext.openLoginItemsSettings() }
+                        .buttonStyle(PillButtonStyle(colors: Section.monitor.colors, compact: true))
+                    Button("Check again") { ext.refresh() }
+                }
+            case .active:
+                Toggle("Monitor in the background while Franger runs", isOn: Binding(get: { ext.monitorEnabled }, set: { ext.monitorEnabled = $0 }))
+                    .toggleStyle(.switch)
+                if needsFullDiskAccess {
+                    step("The extension needs Full Disk Access to see file access: System Settings › Privacy & Security › Full Disk Access › turn on Franger Endpoint Security. Monitoring starts by itself once it's on.",
+                         symbol: "lock.shield")
+                    Button("Open Full Disk Access settings") { ext.openFullDiskAccessSettings() }
+                        .buttonStyle(PillButtonStyle(colors: Section.monitor.colors, compact: true))
+                } else if let problem = ext.monitorProblem, !ext.monitorRunning, ext.monitorEnabled {
+                    Text(verbatim: problem).font(.callout).foregroundStyle(.orange)
+                }
+            case .failed(let why):
+                step(why, symbol: "exclamationmark.triangle")
+                HStack {
+                    Button("Try again") { ext.install() }
+                        .buttonStyle(PillButtonStyle(colors: Section.monitor.colors, compact: true))
+                    Button("Open System Settings") { ext.openLoginItemsSettings() }
+                }
+            }
+        }
+    }
+
+    var needsFullDiskAccess: Bool {
+        let text = (ext.monitorProblem ?? "") + " " + (health?.lastError ?? "")
+        return text.contains("Full Disk Access") && !(health.map { $0.state == .running && !$0.isStale() } ?? false)
+    }
+
+    func step(_ text: String, symbol: String) -> some View {
+        Label { Text(text).font(.callout) } icon: { Image(systemName: symbol) }
     }
 }

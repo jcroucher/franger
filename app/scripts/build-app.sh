@@ -128,7 +128,8 @@ VENDOR_SIGN_IDENTITY=$IDENTITY scripts/vendor.sh $APP
 if (( SIGN )); then
   # One team signs everything, so library validation stays on (no entitlements for frangerctl).
   dev_id() { codesign --force --sign $IDENTITY --options runtime --timestamp "$@" }
-  dev_id $APP/Contents/MacOS/frangerctl
+  # Its identifier is one the extension accepts connections from (ExtensionLink.frangerctlID).
+  dev_id -i $APP_ID.frangerctl $APP/Contents/MacOS/frangerctl
   # The copy next to the app has no entitlement (as in other builds): `franger-es probe` and developer mode use it.
   dev_id $APP/Contents/MacOS/franger-es
 
@@ -151,6 +152,7 @@ if (( SIGN )); then
   <key>CFBundleShortVersionString</key><string>0.1.0</string>
   <key>CFBundleVersion</key><string>$BUILD</string>
   <key>LSMinimumSystemVersion</key><string>15.0</string>
+  <key>NSEndpointSecurityMachServiceName</key><string>$TEAM_ID.$ES_ID.xpc</string>
   <key>NSSystemExtensionUsageDescription</key><string>Franger watches which programs open your credentials and secrets, so it can warn you and block known stealer behaviour.</string>
 </dict>
 </plist>

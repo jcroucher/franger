@@ -74,6 +74,8 @@ final class AppModel {
     var history = HistoryState()
     var heldKeys: [KeyStore.Entry] = [] // projects/files whose keys Franger holds
     let monitor = MonitorModel()        // live-monitor state, polled from the monitor database
+    /// The Endpoint Security system extension and the background monitor (signed builds only).
+    let extensions = ExtensionManager(frangerctl: AppModel.bundledFrangerctl ?? "frangerctl")
 
     /// Key entries store the realpath; discovery paths may differ in spelling (e.g. /tmp vs /private/tmp).
     func keysHeld(for project: Project) -> [KeyStore.Entry] {
@@ -237,9 +239,11 @@ final class AppModel {
     }
 
     /// frangerctl inside the app bundle when present, else the name for one on PATH.
-    var frangerctlPath: String {
+    var frangerctlPath: String { Self.bundledFrangerctl ?? "frangerctl" }
+
+    nonisolated static var bundledFrangerctl: String? {
         let bundled = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/frangerctl").path
-        return FileManager.default.isExecutableFile(atPath: bundled) ? bundled : "frangerctl"
+        return FileManager.default.isExecutableFile(atPath: bundled) ? bundled : nil
     }
 
     func reveal(_ path: String) {

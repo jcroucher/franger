@@ -5,6 +5,12 @@ import FrangerMonitor
 /// Franger's native Endpoint Security client (PLAN §5.5, §7.1). The same code runs in both modes that have one:
 /// signed with Apple's entitlement (full), or built from source on a Mac with SIP off (developer).
 /// Notifications only for now; AUTH (blocking) comes with the gatekeeper (M6/M7).
+/// The users a process runs as (from its audit token), for routing events in the system extension.
+public struct ProcessUsers: Sendable, Equatable {
+    public let euid: uid_t
+    public let ruid: uid_t
+}
+
 public final class NativeClient: @unchecked Sendable {
     /// Why a client couldn't be created, in terms of the run modes.
     public enum Status: Sendable, Equatable {
@@ -81,7 +87,7 @@ public final class NativeClient: @unchecked Sendable {
     /// passed on, as eslogger's are, because the monitor uses them for process lineage and possible copies.
     /// `handle` runs on Endpoint Security's queue and must be quick.
     public func start(mode: RunMode, interest: @escaping @Sendable (String) -> Bool,
-                      handle: @escaping @Sendable (AccessEvent) -> Void) -> Status {
+                      handle: @escaping @Sendable (AccessEvent, ProcessUsers) -> Void) -> Status {
         counters.mode = mode.rawValue
         var c: OpaquePointer?
         let r = es_new_client(&c) { [weak self] _, message in
@@ -103,11 +109,15 @@ public final class NativeClient: @unchecked Sendable {
     }
 
     public func stop() {
-        lock.lock(); defer { lock.unlock() }
-        if let c = client {
+        lock.lock()
+        let c = client
+        client = nil
+        lastGlobalSeq = nil // a later start isn't a gap
+        lock.unlock()
+        // Outside the lock: deleting the client can wait for a message being handled, and the handler takes it.
+        if let c {
             _ = es_unsubscribe_all(c)
             es_delete_client(c)
-            client = nil
         }
     }
 
@@ -118,7 +128,7 @@ public final class NativeClient: @unchecked Sendable {
 
     // MARK: - Messages
 
-    private func receive(_ m: UnsafePointer<es_message_t>, interest: (String) -> Bool, handle: (AccessEvent) -> Void) {
+    private func receive(_ m: UnsafePointer<es_message_t>, interest: (String) -> Bool, handle: (AccessEvent, ProcessUsers) -> Void) {
         let msg = m.pointee
         guard let kind = Self.kind(msg.event_type) else { return }
         var truncated = 0
@@ -160,8 +170,10 @@ public final class NativeClient: @unchecked Sendable {
             agent = AgentRules.agent(executable: exe, args: args)
         }
         let childPid = kind == .fork ? Self.pid(msg.event.fork.child.pointee.audit_token) : nil
+        let token = msg.process.pointee.audit_token
         handle(AccessEvent(kind: kind, time: time, process: Self.identity(msg.process.pointee, version: msg.version),
-                           paths: paths, write: write, behaviour: behaviour, cwd: cwd, childPid: childPid, agent: agent))
+                           paths: paths, write: write, behaviour: behaviour, cwd: cwd, childPid: childPid, agent: agent),
+               ProcessUsers(euid: uid_t(token.val.1), ruid: uid_t(token.val.3)))
     }
 
     static func kind(_ t: es_event_type_t) -> EventKind? {

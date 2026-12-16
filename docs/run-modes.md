@@ -14,13 +14,20 @@ The native client is the same code in both of the first two modes. Only how macO
 
 ## Full mode
 
-For the signed release, once Apple grants the entitlement (requested 12 Dec 2026, see `docs/entitlement-request.md`) and M5/M6 ship the background extension:
+For the build signed with CCFuse's Developer ID (`scripts/build-app.sh --sign`), which carries Apple's Endpoint Security entitlement:
 
-1. Install Franger and open it.
-2. Allow its extension when macOS asks: System Settings › General › Login Items & Extensions.
-3. Give it Full Disk Access when asked.
+1. Put Franger in your Applications folder and open it from there. macOS only installs system extensions for apps in Applications.
+2. Open **Live Monitor** and click **Install the extension**. macOS asks you to allow it once: System Settings › General › Login Items & Extensions › Endpoint Security Extensions.
+3. Give **Franger Endpoint Security** Full Disk Access when Live Monitor asks (System Settings › Privacy & Security › Full Disk Access).
 
-Until the extension ships, the signed release runs the same client from Terminal, as in developer mode steps 3–5.
+After that, monitoring runs in the background whenever Franger is open. There's no Terminal command and no admin password. The switch on Live Monitor turns it off.
+
+How the parts fit:
+
+- macOS runs the extension as root from a folder only it can change (`/Library/SystemExtensions`). It holds no keys, writes nothing to disk and has no UI. It serves one private XPC service, and only to Franger's own app and `frangerctl` signed by CCFuse (team `W6G9R6W5R8`). XPC checks the signature on every message.
+- The app starts `frangerctl monitor --native`, which runs as you, subscribes for your home folder and keeps the database, as in the other modes. The extension checks that the home folder is yours. It leaves out any watched folder that isn't in your home or owned by you. It passes on only events about your files, plus the process starts and file creations of programs running as you. Another account on the same Mac never sees what you run.
+- You can also run `frangerctl monitor --native` from a terminal yourself. Only one monitor runs per data folder, so stop the app's first (the Live Monitor switch).
+- The extension logs to the unified log, without paths: `log stream --predicate 'subsystem == "com.shincro.franger.es"'`.
 
 ## Developer mode (from source, SIP off)
 

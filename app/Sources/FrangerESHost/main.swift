@@ -78,7 +78,7 @@ func stream(_ args: [String]) -> Never {
     let mode: RunMode = sipEnabled() == false ? .developer : .full
     let client = NativeClient()
     let queue = DispatchQueue(label: "franger-es.out")
-    let status = client.start(mode: mode, interest: { rules.isInteresting($0) }) { event in
+    let status = client.start(mode: mode, interest: { rules.isInteresting($0) }) { event, _ in
         let d = NativeStream.encode(.init(event: event))
         queue.async { emit(d, client) }
     }
@@ -132,6 +132,11 @@ func emit(_ d: Data, _ client: NativeClient?) {
 }
 
 let args = Array(CommandLine.arguments.dropFirst())
+// Started by macOS as a system extension (full mode): serve Franger over XPC until macOS stops it.
+if args.isEmpty, Bundle.main.bundlePath.hasSuffix(".systemextension") {
+    refuseUnsafeRoot()
+    ExtensionServer(mode: sipEnabled() == false ? .developer : .full).run()
+}
 switch args.first {
 case "probe": probe()
 case "stream": stream(Array(args.dropFirst()))

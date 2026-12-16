@@ -5,12 +5,14 @@ import FrangerSecrets
 
 // frangerctl monitor --stdin [options]        read eslogger JSON from stdin (pipe from `sudo /usr/bin/eslogger ...`)
 // frangerctl monitor --native-stdin [options] read Franger's native client from stdin (pipe from `sudo franger-es stream ...`)
+// frangerctl monitor --native [options]       read from Franger's system extension (signed release; no sudo)
 // frangerctl monitor replay FILE [options]    the same, from a saved eslogger capture
 //     --watch DIR          also watch a folder (repeatable)
 //     --sim-home DIR       also apply the home-folder rules to DIR (live check with synthetic files)
 //     --learning-hours N   baseline learning before "new accessor" alerts (default 168 = 7 days)
 //     --duration SECS      stop after SECS
 //     --quiet              print incidents only
+//     --exit-with-parent   stop when the program that started it exits (the app uses this)
 // frangerctl monitor status                   health, coverage gaps, recent incidents
 // frangerctl monitor exclude ACCESSOR [--category C] [--days N] [--note TEXT]
 // frangerctl monitor command [--native]       print the pipeline to run (eslogger, or franger-es)
@@ -18,7 +20,7 @@ import FrangerSecrets
 // The monitor runs as you. Only eslogger needs sudo; frangerctl refuses to run as root.
 
 let monitorUsage = """
-      frangerctl monitor --stdin | --native-stdin | replay FILE [--watch DIR]... [--sim-home DIR] [--learning-hours N] [--duration SECS] [--quiet]
+      frangerctl monitor --native | --stdin | --native-stdin | replay FILE [--watch DIR]... [--sim-home DIR] [--learning-hours N] [--duration SECS] [--quiet]
       frangerctl monitor status | command [--native] | exclude ACCESSOR [--category C] [--days N] [--note TEXT]
       frangerctl monitor respond [INCIDENT_ID] [--export FILE]   incident mode: what to do after an alert
     """
@@ -30,6 +32,7 @@ func runMonitorCommand(_ args: [String]) -> Int32? {
         switch a.first {
         case "--stdin": try monitorRun(input: nil, options: Array(a.dropFirst()))
         case "--native-stdin": try monitorRun(input: nil, native: true, options: Array(a.dropFirst()))
+        case "--native": try monitorRun(input: nil, native: true, viaExtension: true, options: Array(a.dropFirst()))
         case "replay":
             a.removeFirst()
             guard let file = a.first else { throw CLIError("replay needs a file") }
@@ -73,6 +76,7 @@ struct MonitorOptions {
     var learningHours: Double = 168
     var duration: Double?
     var quiet = false
+    var exitWithParent = false
 
     init(_ args: [String]) throws {
         var i = 0
@@ -92,6 +96,7 @@ struct MonitorOptions {
                 guard let d = Double(try value()), d > 0 else { throw CLIError("--duration needs a number of seconds") }
                 duration = d
             case "--quiet": quiet = true
+            case "--exit-with-parent": exitWithParent = true
             default: throw CLIError("unknown option \(args[i])")
             }
             i += 1
@@ -99,12 +104,15 @@ struct MonitorOptions {
     }
 }
 
-func monitorRules(_ o: MonitorOptions) -> RuleSet {
+/// The monitor's rules, and the extra paths (watched folders, protected env files, decoys) the extension's
+/// pre-filter must also pass on.
+func monitorRules(_ o: MonitorOptions) -> (rules: RuleSet, extraPaths: [String]) {
     let protected = KeyStore.heldEntries().map { PathDisplay.canonical($0.projectPath) + "/" + $0.fileName }
+    let decoys = monitorDecoys().map(PathDisplay.canonical)
     var rules = RuleSet.defaults(frangerData: PathDisplay.canonical(MonitorStore.defaultDirectory), protectedEnvFiles: protected,
-                                 watched: o.watch, canaries: monitorDecoys().map(PathDisplay.canonical))
+                                 watched: o.watch, canaries: decoys)
     if let sim = o.simHome { rules = rules.merged(with: .defaults(home: sim, frangerData: nil)) }
-    return rules
+    return (rules, o.watch + protected + decoys + (o.simHome.map { [$0] } ?? []))
 }
 
 /// Decoys to watch: only those still holding exactly what Franger wrote. A damaged list is reported, not read as empty.
@@ -134,17 +142,21 @@ func monitorTrust() -> TrustPolicy {
 }
 
 /// Live (stdin) or replay.
-func monitorRun(input: String?, native: Bool = false, options: [String]) throws -> Never {
+func monitorRun(input: String?, native: Bool = false, viaExtension: Bool = false, options: [String]) throws -> Never {
     let o = try MonitorOptions(options)
     let store = try MonitorStore()
-    let rules = monitorRules(o)
+    if input == nil { try MonitorLock.acquire(directory: (store.path as NSString).deletingLastPathComponent) }
+    let (rules, extraPaths) = monitorRules(o)
     var config = MonitorEngine.Config()
     config.learningPeriod = o.learningHours * 3600
     config.liveProcessLookup = input == nil // pids in a saved capture belong to processes long gone
     let engine = try MonitorEngine(rules: rules, trust: monitorTrust(), store: store, config: config)
 
     let fd: Int32
-    if let input {
+    if viaExtension {
+        fd = try ExtensionFeed.connect(home: PathDisplay.canonical(NSHomeDirectory()),
+                                       data: PathDisplay.canonical(MonitorStore.defaultDirectory), watch: extraPaths)
+    } else if let input {
         fd = open(input, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
         guard fd >= 0 else { throw CLIError("cannot open \(input): \(String(cString: strerror(errno)))") }
     } else {
@@ -175,6 +187,7 @@ final class MonitorSession: @unchecked Sendable {
     var lastReport = Date()
     var sources: [DispatchSourceSignal] = []
     var timer: DispatchSourceTimer?
+    var parentWatch: DispatchSourceProcess?
     /// Live only: a replay of a saved capture is judged without today's settings.
     var settingsWatch: MonitorSettingsWatch?
 
@@ -196,6 +209,15 @@ final class MonitorSession: @unchecked Sendable {
 
     func start() -> Never {
         signal(SIGPIPE, SIG_IGN)
+        if o.exitWithParent {
+            // Started by the app: if it quits or crashes, stop cleanly instead of running on unseen.
+            let parent = getppid()
+            let s = DispatchSource.makeProcessSource(identifier: parent, eventMask: .exit, queue: .main)
+            s.setEventHandler { self.finish("Franger quit") }
+            s.resume()
+            parentWatch = s
+            if parent == 1 || kill(parent, 0) != 0 { finish("Franger quit") }
+        }
         for sig in [SIGINT, SIGTERM, SIGHUP] {
             signal(sig, SIG_IGN)
             let s = DispatchSource.makeSignalSource(signal: sig, queue: .main)
@@ -390,4 +412,20 @@ func monitorRespond(_ args: [String]) throws -> Int32 {
     }
     print("\n" + plan.limits)
     return 0
+}
+
+/// One live monitor per data folder: two would write the same database and double every alert.
+enum MonitorLock {
+    nonisolated(unsafe) static var fd: Int32 = -1 // held until the process exits
+
+    static func acquire(directory: String) throws {
+        let path = directory + "/monitor.lock"
+        let f = open(path, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard f >= 0 else { throw CLIError("cannot open \(path): \(String(cString: strerror(errno)))") }
+        guard flock(f, LOCK_EX | LOCK_NB) == 0 else {
+            close(f)
+            throw CLIError("another Franger monitor is already running for \(PathDisplay.familiar(directory)) (Franger's app may have started it)")
+        }
+        fd = f
+    }
 }
