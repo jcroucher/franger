@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import FrangerES
 import FrangerMonitor
@@ -30,6 +31,8 @@ final class ExtensionServer: NSObject, NSXPCListenerDelegate, @unchecked Sendabl
     static let maxTotal = 32
     let listener = NSXPCListener(machServiceName: ExtensionLink.machService)
     let client = NativeClient()
+    /// For ExtensionRouting.hiddenProgram. Held only in memory; a new one each time macOS starts the extension.
+    let pathKey = SymmetricKey(size: .bits256)
     let mode: RunMode
     private let lock = NSLock()
     private var subscribers: [ObjectIdentifier: Subscriber] = [:]
@@ -159,7 +162,7 @@ final class ExtensionServer: NSObject, NSXPCListenerDelegate, @unchecked Sendabl
         var encoded: [AccessEvent: Data] = [:] // usually one shape for everyone
         for sub in subscribers.values {
             guard let out = ExtensionRouting.deliver(e, euid: users.euid, ruid: users.ruid, owners: users.owners,
-                                                     to: sub.subscription, rules: sub.rules) else { continue }
+                                                     to: sub.subscription, rules: sub.rules, key: pathKey) else { continue }
             let line = encoded[out] ?? NativeStream.encode(.init(event: out))
             encoded[out] = line
             if sub.buffer.count + line.count > ExtensionLink.maxBuffered { sub.dropped += 1 } else { sub.buffer.append(line) }

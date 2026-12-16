@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// How the app and frangerctl talk to Franger's Endpoint Security system extension (full mode, PLAN §7.1).
@@ -116,9 +117,21 @@ public enum ExtensionRouting {
     /// Stands in for a path that isn't the subscriber's. Not absolute, so no rule matches it.
     public static let hidden = "(another account's file)"
 
+    /// Stands in for another account's program: a code derived from its path with the extension's in-memory key
+    /// (stable while it runs, different for each program, and not reversible to the path), so baselines and
+    /// exclusions don't merge different programs. A script runtime keeps its name (node, python, ...), which the
+    /// monitor's lineage rules go by.
+    public static func hiddenProgram(_ path: String, key: SymmetricKey) -> String {
+        let mac = HMAC<SHA256>.authenticationCode(for: Data(path.utf8), using: key)
+        let code = mac.prefix(8).map { String(format: "%02x", $0) }.joined()
+        let label = "(another account's program " + code + ")"
+        return StealerRules.runtime(forExecutable: path).map { label + "/" + $0 } ?? label
+    }
+
     /// - owners: each path's owner from the event itself (never looked up afterwards).
+    /// - key: the extension's in-memory key for `hiddenProgram`.
     public static func deliver(_ e: AccessEvent, euid: uid_t, ruid: uid_t, owners: [String: uid_t],
-                               to s: ExtensionSubscription, rules: RuleSet) -> AccessEvent? {
+                               to s: ExtensionSubscription, rules: RuleSet, key: SymmetricKey) -> AccessEvent? {
         if euid == s.uid || ruid == s.uid {
             if e.paths.contains(where: { rules.isInteresting($0.path) }) { return e }
             switch e.kind {
@@ -133,7 +146,9 @@ public enum ExtensionRouting {
         // some other account's home folder; the working folder only when it's the subscriber's; the launch details
         // (behaviour, agent, child) never.
         var process = e.process
-        if !theirs(process.executablePath), inOtherHome(process.executablePath, of: s) { process.executablePath = hidden }
+        if !theirs(process.executablePath), inOtherHome(process.executablePath, of: s) {
+            process.executablePath = hiddenProgram(process.executablePath, key: key)
+        }
         return AccessEvent(kind: e.kind, time: e.time, process: process,
                            paths: e.paths.map { theirs($0.path) ? $0 : EventPath(role: $0.role, path: hidden) },
                            write: e.write, behaviour: nil, cwd: e.cwd.flatMap { theirs($0) ? $0 : nil }, childPid: nil, agent: nil)

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Security
 import Testing
@@ -11,6 +12,7 @@ struct ExtensionLinkTests {
     let homes: [uid_t: String] = [501: "/Users/me", 502: "/Users/other"]
     /// Symlinks, as realpath would resolve them.
     let links = ["/Users/me/link-out": "/Users/other/.ssh", "/home/me": "/Users/me", "/tmp/mine": "/private/tmp/mine"]
+    let key = SymmetricKey(data: Data(repeating: 7, count: 32))
     let owners: [String: uid_t] = ["/private/tmp/mine": 501, "/private/tmp/theirs": 502, "/Volumes/Work/proj": 501]
 
     func validate(uid: uid_t? = nil, home: String = "/Users/me", data: String? = "/Users/me/Library/Application Support/Franger",
@@ -57,7 +59,7 @@ struct ExtensionLinkTests {
 
     func delivers(_ e: AccessEvent, euid: uid_t, ruid: uid_t? = nil, to s: ExtensionSubscription,
                   owners: [String: uid_t] = [:]) -> Bool {
-        ExtensionRouting.deliver(e, euid: euid, ruid: ruid ?? euid, owners: owners, to: s, rules: s.rules) != nil
+        ExtensionRouting.deliver(e, euid: euid, ruid: ruid ?? euid, owners: owners, to: s, rules: s.rules, key: key) != nil
     }
 
     @Test func eventsGoOnlyToTheUserTheyConcern() throws {
@@ -95,17 +97,17 @@ struct ExtensionLinkTests {
                                   paths: [EventPath(role: .source, path: "/Users/me/.ssh/id_ed25519"),
                                           EventPath(role: .destination, path: "/Users/other/loot/id_ed25519")], write: true)
             let got = try #require(ExtensionRouting.deliver(out, euid: other, ruid: other, owners: ["/Users/other/loot/id_ed25519": other],
-                                                           to: mine, rules: mine.rules))
+                                                           to: mine, rules: mine.rules, key: key))
             #expect(got.paths == [EventPath(role: .source, path: "/Users/me/.ssh/id_ed25519"),
                                   EventPath(role: .destination, path: ExtensionRouting.hidden)], "\(kind)")
             // The other way round (their key into my folder): the destination is mine, their source stays hidden.
             let into = AccessEvent(kind: kind, time: Date(timeIntervalSince1970: 0), process: ProcessIdentity(executablePath: "/usr/bin/x", pid: 10),
                                    paths: [EventPath(role: .source, path: "/Users/other/.ssh/id_ed25519"),
                                            EventPath(role: .destination, path: "/Users/me/.ssh/id_other")], write: true)
-            let got2 = try #require(ExtensionRouting.deliver(into, euid: other, ruid: other, owners: [:], to: mine, rules: mine.rules))
+            let got2 = try #require(ExtensionRouting.deliver(into, euid: other, ruid: other, owners: [:], to: mine, rules: mine.rules, key: key))
             #expect(got2.paths.map(\.path) == [ExtensionRouting.hidden, "/Users/me/.ssh/id_other"], "\(kind)")
             // My own process copying out: I see everything.
-            #expect(ExtensionRouting.deliver(out, euid: me, ruid: me, owners: [:], to: mine, rules: mine.rules) == out)
+            #expect(ExtensionRouting.deliver(out, euid: me, ruid: me, owners: [:], to: mine, rules: mine.rules, key: key) == out)
         }
         #expect(!ExtensionRouting.hidden.hasPrefix("/"))
     }
@@ -117,8 +119,9 @@ struct ExtensionLinkTests {
         let e = AccessEvent(kind: .open, time: Date(timeIntervalSince1970: 0), process: proc,
                             paths: [EventPath(role: .file, path: "/Users/me/.ssh/id_ed25519")], write: false,
                             behaviour: .keychainDump, cwd: "/Users/other/secret-project", childPid: 11, agent: "Claude Code")
-        let got = try #require(ExtensionRouting.deliver(e, euid: other, ruid: other, owners: [:], to: mine, rules: mine.rules))
-        #expect(got.process.executablePath == ExtensionRouting.hidden)
+        let got = try #require(ExtensionRouting.deliver(e, euid: other, ruid: other, owners: [:], to: mine, rules: mine.rules, key: key))
+        #expect(got.process.executablePath == ExtensionRouting.hiddenProgram("/Users/other/tools/grab", key: key))
+        #expect(got.process.executablePath.hasPrefix("(another account's program ") && !got.process.executablePath.contains("grab"))
         #expect(got.process.signingID == "grab" && got.process.teamID == "ABCDE12345" && got.process.cdhash == "ab12" && got.process.pid == 10)
         #expect(got.cwd == nil && got.behaviour == nil && got.agent == nil && got.childPid == nil)
         #expect(got.paths == e.paths)
@@ -126,10 +129,19 @@ struct ExtensionLinkTests {
         var sys = e
         sys.process.executablePath = "/usr/bin/scp"
         sys.cwd = "/Users/me/Projects"
-        let got2 = try #require(ExtensionRouting.deliver(sys, euid: other, ruid: other, owners: [:], to: mine, rules: mine.rules))
+        let got2 = try #require(ExtensionRouting.deliver(sys, euid: other, ruid: other, owners: [:], to: mine, rules: mine.rules, key: key))
         #expect(got2.process.executablePath == "/usr/bin/scp" && got2.cwd == "/Users/me/Projects")
+        // Different programs stay different (baselines and exclusions don't merge them); the same one stays the same.
+        let a = ExtensionRouting.hiddenProgram("/Users/other/tools/a", key: key)
+        #expect(a == ExtensionRouting.hiddenProgram("/Users/other/tools/a", key: key))
+        #expect(a != ExtensionRouting.hiddenProgram("/Users/other/tools/b", key: key))
+        #expect(a != ExtensionRouting.hiddenProgram("/Users/other/tools/a", key: SymmetricKey(size: .bits256)))
+        // A script runtime keeps its name, so lineage rules still see it.
+        let node = ExtensionRouting.hiddenProgram("/Users/other/.nvm/versions/node/v22/bin/node", key: key)
+        #expect(StealerRules.runtime(forExecutable: node) == "node" && !node.contains("nvm"))
+        #expect(!node.hasPrefix("/"))
         // My own events are passed on whole.
-        #expect(ExtensionRouting.deliver(e, euid: me, ruid: me, owners: [:], to: mine, rules: mine.rules) == e)
+        #expect(ExtensionRouting.deliver(e, euid: me, ruid: me, owners: [:], to: mine, rules: mine.rules, key: key) == e)
     }
 
     @Test func requirementsAreValidAndPinTheTeam() throws {
