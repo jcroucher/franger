@@ -113,6 +113,7 @@ func stream(_ args: [String]) -> Never {
 }
 
 nonisolated(unsafe) var signalSources: [DispatchSourceSignal] = []
+nonisolated(unsafe) var extensionServer: ExtensionServer?
 
 /// Writes a line to stdout. When the monitor goes away (EPIPE), stops the client and exits quietly.
 func emit(_ d: Data, _ client: NativeClient?) {
@@ -135,7 +136,9 @@ let args = Array(CommandLine.arguments.dropFirst())
 // Started by macOS as a system extension (full mode): serve Franger over XPC until macOS stops it.
 if args.isEmpty, Bundle.main.bundlePath.hasSuffix(".systemextension") {
     refuseUnsafeRoot()
-    ExtensionServer(mode: sipEnabled() == false ? .developer : .full).run()
+    // Held for the life of the process: the XPC listener's delegate reference is weak.
+    extensionServer = ExtensionServer(mode: sipEnabled() == false ? .developer : .full)
+    extensionServer!.run()
 }
 switch args.first {
 case "probe": probe()
