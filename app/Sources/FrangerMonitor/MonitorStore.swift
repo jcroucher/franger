@@ -194,11 +194,14 @@ public final class MonitorStore {
         try query("SELECT id, count, paths FROM incidents WHERE dedupe = ? AND last_seen >= ? ORDER BY last_seen DESC LIMIT 1",
                   [.text(dedupe), .real(i.lastSeen.timeIntervalSince1970 - window)]) { existing = ($0.int64(0), $0.int(1), $0.text(2)) }
         if let (id, count, paths) = existing {
-            // At most 20 paths: well-known credential files first, then the newest report's, then older ones, so a
-            // reader can't fill the list with decoys before the real file shows up.
-            var merged: [String] = []
-            for p in i.paths + paths.split(separator: "\n").map(String.init) where !merged.contains(p) { merged.append(p) }
-            let all = (merged.filter(MonitorEngine.isWellKnown) + merged.filter { !MonitorEngine.isWellKnown($0) }).prefix(20)
+            // At most 20 paths, by priority: canonical credential files (id_ed25519, login.keychain-db, ...), then the
+            // first 10 already recorded (earlier evidence is never pushed out by later reads), then other well-known
+            // names, then the newest report's, then the rest.
+            let old = paths.split(separator: "\n").map(String.init)
+            var all: [String] = []
+            let rank = MonitorEngine.wellKnownRank
+            for p in (old + i.paths).filter({ rank($0) == 2 }) + old.prefix(10) + (old + i.paths).filter({ rank($0) == 1 }) + i.paths + old
+            where !all.contains(p) && all.count < 20 { all.append(p) }
             // Latest wording wins (a growing multi-category incident lists more kinds each time).
             try run("""
                 UPDATE incidents SET last_seen = ?, count = ?, paths = ?, severity = MAX(severity, ?), title = ?, detail = ?, categories = ?,

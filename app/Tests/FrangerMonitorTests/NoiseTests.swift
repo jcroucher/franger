@@ -372,3 +372,33 @@ extension NoiseTests {
         #expect(stored.first?.paths.first == keychain)
     }
 }
+
+extension NoiseTests {
+    @Test func patternDecoysCannotOutrankOrDrownTheRealKey() throws {
+        func t(_ ms: Int) -> String { String(format: "2026-12-11T04:18:53.%03d000000Z", ms) }
+        var lines: [String] = []
+        for i in 0..<60 { // id_decoyN match the id_* pattern; the real id_ed25519 comes late
+            let path = i == 55 ? h + "/.ssh/id_ed25519" : h + "/.ssh/id_decoy\(i)"
+            lines.append(Fixture.open(path, proc: node, seq: 1 + i, global: 1 + i, time: t(i * 10)))
+        }
+        let sweeps = try run(lines).drain().incidents.filter { $0.kind == .stealerBehaviour }
+        #expect(sweeps.count <= 2 + 8 + 2, "\(sweeps.count) \(Set(sweeps.map(\.title)))") // doublings + capped pattern reports + the canonical one
+        #expect(sweeps.last?.paths.first == h + "/.ssh/id_ed25519")
+    }
+
+    @Test func foldingKeepsEarlierEvidence() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("franger-fold-\(UUID().uuidString)").path
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        let store = try MonitorStore(directory: dir)
+        func incident(_ paths: [String], _ s: Int) -> Incident {
+            Incident(kind: .multiCategory, severity: .high, title: "t", detail: "d", firstSeen: Date(timeIntervalSince1970: Double(s)),
+                     lastSeen: Date(timeIntervalSince1970: Double(s)), count: 1, accessorKey: "k", categories: [], paths: paths,
+                     process: ProcessIdentity(executablePath: "/x", pid: 1), responsiblePath: nil, origin: nil)
+        }
+        _ = try store.upsert(incident(["/early/a", "/early/b"], 1000), dedupe: "d", window: 600)
+        _ = try store.upsert(incident((0..<30).map { "/late/\($0)" }, 1010), dedupe: "d", window: 600)
+        let paths = try store.incidents().first?.paths ?? []
+        #expect(paths.count == 20)
+        #expect(Array(paths.prefix(2)) == ["/early/a", "/early/b"])
+    }
+}

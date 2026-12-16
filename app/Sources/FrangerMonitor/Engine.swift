@@ -43,7 +43,8 @@ public final class MonitorEngine {
     var unattributedPids: Set<Int> = []
     var recent: [String: Date] = [:]
     var swept: [String: Date] = [:]              // pid|program|kind → when it was last seen sweeping
-    var sweptReported: [String: (count: Int, at: Date)] = [:] // pid|program|kind → file count and time when last reported
+    var sweptReported: [String: (count: Int, at: Date, extra: Int)] = [:] // pid|program|kind → count and time at the last
+                                                                           // doubling report, extra pattern-name reports since
     var lastRead: [Int: [SensitiveAccess]] = [:] // pid → its last few reads of credential files, within copyWindow
     var pending: [SensitiveAccess] = []
     var pendingIncidents: [(Incident, String)] = []
@@ -244,10 +245,16 @@ public final class MonitorEngine {
 
     /// A process read many credential files of one kind within copyWindow (a stealer sweeping ~/.ssh or the keychains).
     /// Files that are credentials by their usual name: private keys, the login keychain, cloud credentials, .env.keys.
-    static func isWellKnown(_ path: String) -> Bool {
+    static func isWellKnown(_ path: String) -> Bool { wellKnownRank(path) > 0 }
+
+    /// 2 for the canonical names (which a reader can't invent more of), 1 for name patterns (id_*, *.pem, *.key: a
+    /// reader can create any number of decoys with these), 0 otherwise.
+    static func wellKnownRank(_ path: String) -> Int {
         let name = (path as NSString).lastPathComponent
-        return (name.hasPrefix("id_") && !name.hasSuffix(".pub")) || name == "login.keychain-db" || name == "credentials"
-            || name == ".env.keys" || name.hasSuffix(".pem") || name.hasSuffix(".key")
+        if ["id_rsa", "id_ed25519", "id_ecdsa", "id_dsa", "id_ed25519_sk", "id_ecdsa_sk", "login.keychain-db", ".env.keys"].contains(name)
+            || path.hasSuffix("/.aws/credentials") { return 2 }
+        if (name.hasPrefix("id_") && !name.hasSuffix(".pub")) || name == "credentials" || name.hasSuffix(".pem") || name.hasSuffix(".key") { return 1 }
+        return 0
     }
 
     func sweepKey(_ p: ProcessIdentity, _ c: AssetCategory) -> String { "\(p.pid)|\(p.accessorKey)|\(c.rawValue)" }
@@ -269,17 +276,25 @@ public final class MonitorEngine {
         // Reported when first seen, again each time the count doubles (same dedupe key, so the store folds them into
         // one incident), and again once the last report is older than the dedupe window, however continuous the
         // sweep: a huge or endless sweep costs a handful of incidents, not one per file, and is never silenced.
-        // A well-known credential file (a private key, the login keychain) joining the sweep is reported straight
-        // away, so it's named even between doublings.
-        if let last = sweptReported[key], a.time.timeIntervalSince(last.at) < config.dedupeWindow, files.count < last.count * 2,
-           !Self.isWellKnown(a.path) { return }
-        sweptReported[key] = (files.count, a.time)
+        // A well-known credential file joining the sweep is reported straight away, so it's named even between
+        // doublings: always for a canonical name, at most 8 times per window for pattern names (decoys can match).
+        let rank = Self.wellKnownRank(a.path)
+        if let last = sweptReported[key], a.time.timeIntervalSince(last.at) < config.dedupeWindow, files.count < last.count * 2 {
+            guard rank == 2 || (rank == 1 && last.extra < 8) else { return }
+            sweptReported[key] = (last.count, last.at, last.extra + (rank == 1 ? 1 : 0))
+        } else {
+            // A doubling keeps the pattern-name allowance used in this window; a new window starts it again.
+            let extra = sweptReported[key].map { a.time.timeIntervalSince($0.at) < config.dedupeWindow ? $0.extra : 0 } ?? 0
+            sweptReported[key] = (files.count, a.time, extra)
+        }
         let who = a.process.signingID ?? a.process.displayName
         // The files named are the well-known credential files first, then the earliest: the order of reads is the
         // reader's choice, so it mustn't decide which real files are shown.
-        let paths = files.sorted { (Self.isWellKnown($0.path) ? 0 : 1, $0.time) < (Self.isWellKnown($1.path) ? 0 : 1, $1.time) }
-            .prefix(20).map(\.path)
-        let shown = files.count > 20 ? " Only 20 are listed (well-known credential files first)." : ""
+        // The file that triggered this report first when it's well-known, then canonical names, pattern names, the rest.
+        let ordered = files.sorted { (-Self.wellKnownRank($0.path), $0.time) < (-Self.wellKnownRank($1.path), $1.time) }.map(\.path)
+        let paths = ((Self.isWellKnown(a.path) ? [a.path] : []) + ordered.filter { $0 != a.path || !Self.isWellKnown(a.path) }).prefix(20).map { $0 }
+        let omitted = files.count - paths.count
+        let shown = omitted > 0 ? " \(omitted) more aren't listed (well-known credential files first)." : ""
         raise(.stealerBehaviour, .high, "\(who) read many \(a.category.label) files at once",
               "\(who) opened \(files.count) different \(a.category.label) files within \(Int(config.copyWindow))s, which is what a "
                 + "program sweeping a folder for credentials looks like.\(shown) If this wasn't you, treat every \(a.category.label) "
