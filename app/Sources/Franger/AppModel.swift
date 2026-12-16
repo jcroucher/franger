@@ -158,6 +158,25 @@ final class AppModel {
 
     func count(_ severity: Severity) -> Int { findings.filter { $0.severity == severity }.count }
 
+    /// When the results on screen were restored from the last saved scan (nil once a scan of this session finishes).
+    var restoredFrom: Date?
+    private var started = false
+
+    /// At launch: shows the last saved scan at once (it survives updates), then checks again in the background.
+    func startup() {
+        guard !started else { return }
+        started = true
+        Task {
+            let (saved, h) = await Task.detached(priority: .userInitiated) { HistoryState.restore() }.value
+            if self.result == nil, let saved {
+                self.result = saved
+                self.history = h
+                self.restoredFrom = saved.finishedAt ?? saved.startedAt
+            }
+            self.scan()
+        }
+    }
+
     func scan() {
         guard !isScanning else { return }
         // A dependency re-check has already moved the inventory baseline: let it finish and show its changes first.
@@ -182,6 +201,7 @@ final class AppModel {
             }.value
             self.result = r
             self.history = h
+            self.restoredFrom = nil
             self.heldKeys = await Task.detached { KeyStore.heldEntries() }.value
             self.isScanning = false
             self.scanProgress = nil
@@ -286,6 +306,24 @@ struct HistoryState: Sendable {
             .sorted { ($0.severity, $1.title) > ($1.severity, $0.title) }
     }
 
+    /// The last saved scan and the history timeline, for the launch screen. Nothing in snapshot runs.
+    nonisolated static func restore() -> (ScanResult?, HistoryState) {
+        let env = ProcessInfo.processInfo.environment
+        if env["FRANGER_SNAPSHOT_DIR"] != nil && env["FRANGER_DATA_DIR"] == nil { return (nil, HistoryState(disabled: true)) }
+        var h = HistoryState()
+        do {
+            let store = try HistoryStore()
+            let saved = try store.lastScan()
+            h.scans = try store.recentScans()
+            h.trackingSince = try store.trackingSince()
+            h.activity = try store.recentActivity()
+            return (saved, h)
+        } catch {
+            h.error = "\(error)"
+            return (nil, h)
+        }
+    }
+
     nonisolated static func record(_ r: inout ScanResult) -> HistoryState {
         let env = ProcessInfo.processInfo.environment
         if env["FRANGER_SNAPSHOT_DIR"] != nil && env["FRANGER_DATA_DIR"] == nil { return HistoryState(disabled: true) }
@@ -295,6 +333,7 @@ struct HistoryState: Sendable {
             let store = try HistoryStore()
             let outcome = try store.record(r)
             r.findings = r.findings.map { f in outcome.firstSeen[f.id].map(f.withFirstSeen) ?? f }
+            try store.saveLastScan(r) // shown at once on the next launch
             h.lastOutcome = outcome
             h.scans = try store.recentScans()
             h.trackingSince = try store.trackingSince()

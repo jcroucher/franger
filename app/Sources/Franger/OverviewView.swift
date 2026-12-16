@@ -43,6 +43,10 @@ struct OverviewView: View {
                     .contentTransition(.numericText())
                 if model.isScanning {
                     VStack(alignment: .leading, spacing: 8) {
+                        if let when = model.restoredFrom {
+                            Text("Showing the results from \(when.formatted(.relative(presentation: .named))) while it checks again.")
+                                .font(.callout).foregroundStyle(.secondary)
+                        }
                         Text((model.scanProgress?.step ?? "Starting the scan") + (model.scanProgress?.detail.map { " · " + $0 } ?? ""))
                             .font(.title3).foregroundStyle(.secondary)
                         ProgressView(value: model.scanProgress?.fraction ?? 0).progressViewStyle(.linear).frame(maxWidth: 420)

@@ -12,7 +12,7 @@ struct MenuBarIcon: View {
         icon
             .accessibilityLabel(model.needsAttention ? "Franger: needs attention" : "Franger")
             // The window may never open (Franger can start in the menu bar), so the first scan starts here.
-            .task { if model.result == nil { model.scan() } }
+            .task { model.startup() }
     }
 
     private var icon: Image {

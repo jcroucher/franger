@@ -2,7 +2,7 @@ import Foundation
 
 /// One inventoried thing in an audit area: a startup file, a permission grant, a browser extension.
 /// Text comes from the Mac (names, paths, comments) and is shown verbatim, never as Markdown.
-public struct AuditEntry: Identifiable, Sendable, Hashable {
+public struct AuditEntry: Identifiable, Sendable, Hashable, Codable {
     public var id: String
     public let title: String
     public let detail: String
@@ -23,8 +23,8 @@ public struct AuditEntry: Identifiable, Sendable, Hashable {
 }
 
 /// An audit area from PLAN §5.4 (persistence, privacy permissions, browsers).
-public struct AuditSection: Identifiable, Sendable {
-    public enum Coverage: Sendable, Equatable {
+public struct AuditSection: Identifiable, Sendable, Codable {
+    public enum Coverage: Sendable, Equatable, Codable {
         case complete
         case partial(String)     // checked, with a named gap
         case unavailable(String) // couldn't check at all: its findings' absence proves nothing

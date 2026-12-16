@@ -29,7 +29,7 @@ struct FrangerApp: App {
                 .environment(model)
                 .frame(minWidth: 1080, minHeight: 700)
                 .preferredColorScheme(.dark)
-                .task { if model.result == nil { model.scan() } }
+                .task { model.startup() }
         }
         .windowStyle(.hiddenTitleBar)
         .windowBackgroundDragBehavior(.enabled)

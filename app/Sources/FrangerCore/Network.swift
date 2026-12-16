@@ -1,6 +1,6 @@
 import Foundation
 
-public struct ListeningService: Identifiable, Sendable, Hashable {
+public struct ListeningService: Identifiable, Sendable, Hashable, Codable {
     public var id: String { "\(pid):\(address):\(port)" }
     public let pid: Int
     public let command: String

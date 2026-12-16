@@ -2,12 +2,12 @@ import Foundation
 
 /// One place in the home folder where credentials live (PLAN §5.2, credential inventory).
 /// Holds counts, names and hosts only, never a credential value (PLAN §4).
-public struct CredentialItem: Identifiable, Sendable, Hashable {
-    public enum Kind: String, Sendable {
+public struct CredentialItem: Identifiable, Sendable, Hashable, Codable {
+    public enum Kind: String, Sendable, Codable {
         case tokenFile = "Token file", shellHistory = "Shell history", shellConfig = "Shell startup file", sshKey = "SSH key"
     }
 
-    public enum State: String, Sendable {
+    public enum State: String, Sendable, Codable {
         case plaintext = "Plaintext"            // a usable credential is stored unencrypted
         case temporary = "Temporary"            // plaintext, but short-lived (session tokens)
         case helper = "Credential helper"       // the file defers to the Keychain, a helper or env variables

@@ -10,9 +10,9 @@ public enum SSHInventory {
     // MARK: Model
 
     /// How sure Franger is of a property (plan §10).
-    public enum Evidence: String, Sendable { case verified, reportedByProvider, inferred, unknown, notApplicable }
+    public enum Evidence: String, Sendable, Codable { case verified, reportedByProvider, inferred, unknown, notApplicable }
 
-    public enum Storage: String, Sendable {
+    public enum Storage: String, Sendable, Codable {
         case softwareFile = "Key file"
         case securityKey = "Security key (FIDO2)"
         case secureEnclave = "Secure Enclave"
@@ -21,14 +21,14 @@ public enum SSHInventory {
         case publicOnly = "Public key only"
     }
 
-    public enum Protection: String, Sendable {
+    public enum Protection: String, Sendable, Codable {
         case encrypted = "Passphrase"
         case unencrypted = "No passphrase"
         case notApplicable = "Not a key file"
         case unknown = "Unknown"
     }
 
-    public struct FileFacts: Sendable, Hashable {
+    public struct FileFacts: Sendable, Hashable, Codable {
         public let path: String
         public let displayPath: String
         public let mode: Int
@@ -39,15 +39,15 @@ public enum SSHInventory {
         public let modified: Date?
     }
 
-    public struct KeyFile: Sendable, Hashable {
-        public enum Role: String, Sendable { case privateKey = "Private key", publicKey = "Public key", certificate = "Certificate" }
+    public struct KeyFile: Sendable, Hashable, Codable {
+        public enum Role: String, Sendable, Codable { case privateKey = "Private key", publicKey = "Public key", certificate = "Certificate" }
         public let role: Role
         public let facts: FileFacts
         public let format: String          // "OpenSSH", "PEM RSA", "PKCS#8", "public", "certificate"
         public let protection: Protection  // private keys only
     }
 
-    public struct Certificate: Sendable, Hashable {
+    public struct Certificate: Sendable, Hashable, Codable {
         public let path: String
         public let displayPath: String
         public let isUserCertificate: Bool
@@ -57,9 +57,9 @@ public enum SSHInventory {
         public let validBefore: Date?      // nil: valid forever
     }
 
-    public enum AgentPresence: Sendable, Hashable { case loaded, notLoaded, unknown }
+    public enum AgentPresence: Sendable, Hashable, Codable { case loaded, notLoaded, unknown }
 
-    public struct Key: Identifiable, Sendable, Hashable {
+    public struct Key: Identifiable, Sendable, Hashable, Codable {
         public var id: String { fingerprint ?? "file:" + (files.first?.facts.path ?? "?") }
         public var fingerprint: String?               // SHA256:…, nil when it can't be read without unlocking
         public var fingerprintEvidence: Evidence
@@ -87,11 +87,11 @@ public enum SSHInventory {
         public var isLoaded: Bool { agents.values.contains(.loaded) }
     }
 
-    public struct Agent: Identifiable, Sendable, Hashable {
-        public enum Kind: String, Sendable {
+    public struct Agent: Identifiable, Sendable, Hashable, Codable {
+        public enum Kind: String, Sendable, Codable {
             case macOS = "macOS ssh-agent", secretive = "Secretive", onePassword = "1Password", gpg = "GnuPG agent", franger = "Franger SSH agent", other = "SSH agent"
         }
-        public enum State: Sendable, Hashable {
+        public enum State: Sendable, Hashable, Codable {
             case listed(Int)
             case notQueried(String)
             case unavailable(String)
@@ -108,7 +108,7 @@ public enum SSHInventory {
         public var name: String { kind.rawValue }
     }
 
-    public struct ConfigSummary: Sendable, Hashable {
+    public struct ConfigSummary: Sendable, Hashable, Codable {
         public var files: [String] = []                 // display paths read
         public var forwardAgentAll = false              // ForwardAgent on for every host (global or Host *)
         public var forwardAgentHosts: [String] = []
@@ -123,7 +123,7 @@ public enum SSHInventory {
         public var problems: [String] = []
     }
 
-    public struct Report: Sendable {
+    public struct Report: Sendable, Codable {
         public var keys: [Key] = []
         public var agents: [Agent] = []
         public var config = ConfigSummary()
@@ -137,7 +137,7 @@ public enum SSHInventory {
         public init() {}
     }
 
-    public struct ConfigLine: Sendable, Hashable {
+    public struct ConfigLine: Sendable, Hashable, Codable {
         public let path: String
         public let displayPath: String
         public let line: Int

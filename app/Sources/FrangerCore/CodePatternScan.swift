@@ -13,7 +13,7 @@ import Foundation
 /// - output parsed strictly: unknown rule IDs or paths outside the project discard the report; snippets are cleaned
 ///   and token-like runs redacted.
 public enum CodePatternScan {
-    public struct Tool: Sendable {
+    public struct Tool: Sendable, Codable {
         public let path: String
         public let version: String
     }

@@ -13,7 +13,7 @@ public struct HistorySecret: Sendable, Hashable {
 }
 
 public struct GitHistoryScan: Sendable, Hashable {
-    public enum State: Sendable, Hashable { case clean, found, incomplete(String) }
+    public enum State: Sendable, Hashable, Codable { case clean, found, incomplete(String) }
     public var state: State
     public var secrets: [HistorySecret] = []
     public var hasSuppressionFile = false

@@ -1,7 +1,7 @@
 import Foundation
 
-public struct LaunchItem: Identifiable, Sendable, Hashable {
-    public enum Scope: String, Sendable { case userAgent = "User agent", systemAgent = "System agent", daemon = "System daemon" }
+public struct LaunchItem: Identifiable, Sendable, Hashable, Codable {
+    public enum Scope: String, Sendable, Codable { case userAgent = "User agent", systemAgent = "System agent", daemon = "System daemon" }
     public var id: String { plistPath }
     public let plistPath: String
     public let scope: Scope
@@ -73,7 +73,9 @@ public enum Persistence {
                 rule: onlyMissing ? "persistence.orphaned" : "persistence.unusual-location",
                 title: onlyMissing ? "Launch item points to a missing program" : "Launch item runs from an unusual location",
                 severity: onlyMissing ? .low : .medium, confidence: .possible, category: .persistence,
-                asset: item.label, evidence: "\(item.scope.rawValue) \(item.plistPath) → \(item.program ?? "–"): \(reasons.joined(separator: ", "))",
+                // The label plus where it is: the same label can be installed in more than one folder (Google's
+                // updater is in both the user's and the system's LaunchAgents), and the finding id comes from the asset.
+                asset: "\(item.label) (\(item.scope.rawValue))", evidence: "\(item.scope.rawValue) \(item.plistPath) → \(item.program ?? "–"): \(reasons.joined(separator: ", "))",
                 why: onlyMissing ? "Leftovers from uninstalled apps are harmless but clutter; a missing target could later be replaced."
                     : "Malware commonly persists through launch agents that run scripts from temporary or hidden locations.",
                 recommendation: onlyMissing ? "Remove the plist if you no longer use the app." : "Check what installed this item. Remove it if you don't recognise it.", path: item.plistPath)

@@ -1,10 +1,10 @@
 import Foundation
 
-public enum CheckStatus: String, Sendable {
+public enum CheckStatus: String, Sendable, Codable {
     case pass, warning, fail, unknown
 }
 
-public struct AuditCheck: Identifiable, Sendable {
+public struct AuditCheck: Identifiable, Sendable, Codable {
     public var id: String { key }
     public let key: String
     public let title: String

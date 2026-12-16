@@ -1,6 +1,6 @@
 import Foundation
 
-public struct Project: Identifiable, Sendable, Hashable {
+public struct Project: Identifiable, Sendable, Hashable, Codable {
     public var id: String { path }
     public let path: String
     public let name: String

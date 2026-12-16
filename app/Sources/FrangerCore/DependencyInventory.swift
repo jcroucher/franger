@@ -44,7 +44,7 @@ public struct DependencyInventory: Sendable {
         var checkedAt: Double
     }
 
-    public struct Changes: Sendable, Equatable {
+    public struct Changes: Sendable, Equatable, Codable {
         public var firstCheck = false
         public var added: [DependencyScan.Package] = []
         public var removed: [DependencyScan.Package] = []
@@ -53,10 +53,10 @@ public struct DependencyInventory: Sendable {
         public var newHosts: [String] = []
         public var isEmpty: Bool { added.isEmpty && removed.isEmpty && updated.isEmpty && newHosts.isEmpty }
 
-        public struct Update: Sendable, Equatable { public let name, from, to: String }
+        public struct Update: Sendable, Equatable, Codable { public let name, from, to: String }
     }
 
-    public struct Record: Sendable {
+    public struct Record: Sendable, Codable {
         public var changes: [String: Changes] = [:]             // lockfile path → changes
         var firstSeen: [String: [String: Double]] = [:]          // lockfile path → package key → time
         public func firstSeen(_ lockfile: String, _ package: DependencyScan.Package) -> Date? {

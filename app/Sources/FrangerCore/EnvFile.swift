@@ -1,8 +1,8 @@
 import Foundation
 
 /// Summary of one environment file. Holds variable NAMES and counts only — never values (PLAN §5.3, §4.3).
-public struct EnvFile: Identifiable, Sendable, Hashable {
-    public enum Kind: String, Sendable {
+public struct EnvFile: Identifiable, Sendable, Hashable, Codable {
+    public enum Kind: String, Sendable, Codable {
         case template = "Template"         // .env.example, .env.sample …
         case environment = "Environment"   // .env, .env.local, .env.production …
         case dotenvxKeys = "Private keys"  // .env.keys — dotenvx decryption keys in plaintext

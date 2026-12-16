@@ -40,7 +40,9 @@ var result = Scanner.run(roots: args, settings: settings)
 var historyNote: String?
 if recordHistory {
     do {
-        let outcome = try HistoryStore().record(result)
+        let store = try HistoryStore()
+        let outcome = try store.record(result)
+        try store.saveLastScan(result)
         historyNote = outcome.isBaseline ? "History: first scan recorded (baseline)"
             : "History: \(outcome.newFindings) new, \(outcome.resolvedFindings) resolved since the last recorded scan"
     } catch {

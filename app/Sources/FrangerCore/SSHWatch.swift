@@ -23,8 +23,8 @@ public enum SSHWatch {
         public var savedAt = Date()
     }
 
-    public struct Change: Sendable, Hashable {
-        public enum Kind: String, Sendable { case added, removed, modified }
+    public struct Change: Sendable, Hashable, Codable {
+        public enum Kind: String, Sendable, Codable { case added, removed, modified }
         public let kind: Kind
         public let path: String
         public let displayPath: String

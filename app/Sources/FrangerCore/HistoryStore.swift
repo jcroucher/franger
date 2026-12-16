@@ -84,7 +84,34 @@ public final class HistoryStore {
             CREATE INDEX IF NOT EXISTS events_scan ON events(scan_id);
             CREATE TABLE IF NOT EXISTS activity(id INTEGER PRIMARY KEY, at REAL NOT NULL, kind TEXT NOT NULL,
                 project TEXT NOT NULL, detail TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS last_scan(id INTEGER PRIMARY KEY CHECK (id = 1), saved_at REAL NOT NULL,
+                format INTEGER NOT NULL, body TEXT NOT NULL);
             """)
+    }
+
+    // MARK: - Last scan
+
+    /// Bumped when ScanResult's stored shape changes: an older saved scan is then ignored (the next scan replaces it).
+    public static let lastScanFormat = 1
+
+    /// Keeps the latest full scan result, so the app shows it at once on the next launch (after an update too)
+    /// instead of starting empty. Same rules as the rest of this database: names, paths and states, never secret
+    /// values (no type in a ScanResult carries one; SavedScanTests checks a real scan of planted secrets).
+    public func saveLastScan(_ r: ScanResult, at now: Date = Date()) throws {
+        let body = String(decoding: try JSONEncoder().encode(r), as: UTF8.self)
+        try run("INSERT INTO last_scan(id, saved_at, format, body) VALUES(1,?,?,?) "
+                + "ON CONFLICT(id) DO UPDATE SET saved_at = excluded.saved_at, format = excluded.format, body = excluded.body",
+                [.real(now.timeIntervalSince1970), .int(Int64(Self.lastScanFormat)), .text(body)])
+    }
+
+    /// The saved scan, or nil when there's none or it's from an older format.
+    public func lastScan() throws -> ScanResult? {
+        var out: ScanResult?
+        try query("SELECT format, body FROM last_scan WHERE id = 1", []) { row in
+            guard row.int(0) == Self.lastScanFormat else { return }
+            out = try? JSONDecoder().decode(ScanResult.self, from: Data(row.text(1).utf8))
+        }
+        return out
     }
 
     deinit { sqlite3_close(db) }
@@ -120,7 +147,10 @@ public final class HistoryStore {
             var firstSeen: [String: Date] = [:]
             var newCount = 0, resolvedCount = 0
             let currentIDs = Set(r.findings.map(\.id))
-            for f in r.findings {
+            // One row per finding id: a scan that reports the same finding twice (two checks agreeing) records it once
+            // instead of failing the whole scan's history.
+            var recorded = Set<String>()
+            for f in r.findings where recorded.insert(f.id).inserted {
                 if let s = stored[f.id] {
                     firstSeen[f.id] = Date(timeIntervalSince1970: s.firstSeen)
                     if s.resolved { events.append((.reopened, "finding", f.title, f.asset, f.severity, nil)) ; newCount += 1 }

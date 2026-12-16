@@ -1,6 +1,6 @@
 import Foundation
 
-public struct ScanResult: Sendable {
+public struct ScanResult: Sendable, Codable {
     public var startedAt = Date()
     public var roots: [String] = [] // resolved folders that were scanned for projects
     public var finishedAt: Date?

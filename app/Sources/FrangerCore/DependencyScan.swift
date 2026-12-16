@@ -13,7 +13,7 @@ import Foundation
 ///   checked. A lockfile whose ecosystem has no downloaded data is reported as unchecked, never as clean (the scanner
 ///   itself just leaves such packages out of its report).
 public enum DependencyScan {
-    public struct Tool: Sendable {
+    public struct Tool: Sendable, Codable {
         public let path: String
         public let version: String
     }

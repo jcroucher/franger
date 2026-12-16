@@ -1,7 +1,7 @@
 import Foundation
 
 /// One secret-like match in a project's files. Location and rule only: never the value (PLAN §5.2).
-public struct CodeSecret: Sendable, Hashable {
+public struct CodeSecret: Sendable, Hashable, Codable {
     public let relativePath: String
     public let rule: String
     public let line: Int
@@ -9,8 +9,8 @@ public struct CodeSecret: Sendable, Hashable {
     public let decoded: Bool     // found after base64/hex/percent decoding
 }
 
-public struct CodeScan: Sendable, Hashable {
-    public enum State: Sendable, Hashable {
+public struct CodeScan: Sendable, Hashable, Codable {
+    public enum State: Sendable, Hashable, Codable {
         case clean, found
         case incomplete(String) // reason, written by Franger (never scanner output)
     }
@@ -39,7 +39,7 @@ public struct CodeScan: Sendable, Hashable {
 /// Known gap: the upstream build always applies a `.gitleaksignore` in the project root. Franger flags
 /// that file so its results are not trusted silently; a patched build removes the gap later.
 public enum SecretScan {
-    public struct Tool: Sendable {
+    public struct Tool: Sendable, Codable {
         public let path: String
         public let version: String
     }

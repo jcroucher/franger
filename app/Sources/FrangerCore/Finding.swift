@@ -31,7 +31,7 @@ public enum FindingCategory: String, Sendable, Codable, CaseIterable {
 }
 
 /// A finding never carries secret values: evidence is a redacted, human-readable description.
-public struct Finding: Identifiable, Sendable, Hashable {
+public struct Finding: Identifiable, Sendable, Hashable, Codable {
     public let id: String // stable: derived from rule + asset, so rescans update rather than duplicate
     public let rule: String
     public let title: String
