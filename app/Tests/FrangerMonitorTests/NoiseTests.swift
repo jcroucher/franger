@@ -162,7 +162,10 @@ extension NoiseTests {
                        category: .keychainFile, path: h + "/Library/Keychains/login.keychain-db")
         }
         #expect(trust("com.apple.sharingd") == TrustPolicy.keychainAPI)
-        #expect(trust("com.apple.mail") == TrustPolicy.keychainAPI)
+        #expect(trust("com.apple.mail", path: "/System/Applications/Mail.app/Contents/MacOS/Mail") == TrustPolicy.keychainAPI)
+        // An Apple binary copied anywhere else keeps Apple's signature, so location decides.
+        #expect(trust("com.apple.sharingd", path: "/private/tmp/sharingd") == .none)
+        #expect(trust("com.apple.mail", path: "/fixture/home/Mail.app/Contents/MacOS/Mail") == .none)
         // Tools that could send the raw file away, interpreters, and any third-party program: judged as usual.
         // Command-line tool folders fail closed, whatever the name; Apple's `security` tool is never the keychain itself.
         #expect(trust("com.apple.unlisted", path: "/usr/bin/unlisted") == .none)
@@ -214,5 +217,18 @@ extension NoiseTests {
         for i in 0..<6 { lines.append(Fixture.open(h + "/p\(i)/.env", proc: node, seq: 2 + i, global: 2 + i)) }
         lines.append(Fixture.create("/private/tmp/stage", name: "a1", proc: node, seq: 9, global: 9))
         #expect(try copies(lines).map(\.categories) == [[.sshKey]])
+    }
+}
+
+extension NoiseTests {
+    @Test func keyReadsDoNotPushOutAKeychainRead() throws {
+        var lines: [String] = []
+        for i in 0..<5 { lines.append(Fixture.open(h + "/.ssh/id_\(i)", proc: node, seq: 1 + i, global: 1 + i)) }
+        lines.append(Fixture.open(keychain, proc: node, seq: 7, global: 7))
+        for i in 0..<5 { lines.append(Fixture.open(h + "/.aws/cfg\(i)", proc: node, seq: 8 + i, global: 8 + i)) }
+        lines.append(Fixture.create(h + "/Library/Caches/x", name: "login.keychain-db", proc: node, seq: 20, global: 20))
+        let found = try copies(lines)
+        #expect(found.map(\.categories) == [[.keychainFile]])
+        #expect(found.first?.severity == .high)
     }
 }

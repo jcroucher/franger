@@ -163,11 +163,11 @@ public final class MonitorEngine {
             // A few recent reads per process, so a later read (say the keychain) can't hide an SSH key read just before.
             var reads = lastRead[e.process.pid, default: []].filter { e.time.timeIntervalSince($0.time) < config.copyWindow }
             reads.append(access)
-            // Over the limit, drop the oldest less sensitive read first, so .env reads can't push out an SSH key read.
-            while reads.count > 4 {
-                let i = reads.firstIndex { !Self.fileCredentials.contains($0.category) } ?? 0
-                reads.remove(at: i)
-            }
+            // Separate quotas: the last 4 reads of SSH keys, .env.keys and cloud credentials, and the last 4 of
+            // anything else, so neither kind can push out the other.
+            let sensitive = reads.filter { Self.fileCredentials.contains($0.category) }.suffix(4)
+            let other = reads.filter { !Self.fileCredentials.contains($0.category) }.suffix(4)
+            reads = (sensitive + other).sorted { $0.time < $1.time }
             lastRead[e.process.pid] = reads
             if lastRead.count > config.maxGroups {
                 lastRead = lastRead.filter { e.time.timeIntervalSince($0.value.last?.time ?? .distantPast) < config.copyWindow }

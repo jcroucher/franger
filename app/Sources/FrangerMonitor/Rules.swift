@@ -239,6 +239,13 @@ public struct TrustPolicy: Sendable {
         "com.apple.cpio", "com.apple.head", "com.apple.tail", "com.apple.less", "com.apple.more", "com.apple.od", "com.apple.uuencode",
     ]
 
+    /// Where Apple's apps and services live, protected by System Integrity Protection (the sealed system volume).
+    static func isSystemLocation(_ path: String) -> Bool {
+        let p = (path as NSString).standardizingPath
+        return p.hasPrefix("/System/Library/") || p.hasPrefix("/System/Applications/") || p.hasPrefix("/System/Cryptexes/")
+            || p.hasPrefix("/usr/libexec/") || p.hasPrefix("/Applications/Safari.app/")
+    }
+
     /// Folders that hold Apple's command-line tools (and Xcode's), as opposed to its apps and services.
     static func isCommandLineTool(_ path: String) -> Bool {
         let dir = (path as NSString).deletingLastPathComponent
@@ -291,10 +298,11 @@ public struct TrustPolicy: Sendable {
         // raw file away: curl -F file=@…, nc, scp) and script interpreters are not API use, nor is any third-party
         // program (a stealer can be Developer ID signed). Copies (possibleCopy) and dump-keychain-style launches
         // (StealerRules) are reported either way.
-        // Fails closed: anything in a command-line tool folder is never API use, whatever its name.
+        // Fails closed: only Apple apps and services where macOS keeps them (SIP-protected system folders; a copy
+        // of an Apple binary elsewhere keeps Apple's signature), never a command-line tool, whatever its name.
         if category == .keychainFile, p.platformBinary, let id = p.signingID {
             if Self.generalPurposeTools.contains(id) || Self.isInterpreter(id) || Self.isCommandLineTool(p.executablePath)
-                || StealerRules.runtime(forExecutable: p.executablePath) != nil { return .none }
+                || StealerRules.runtime(forExecutable: p.executablePath) != nil || !Self.isSystemLocation(p.executablePath) { return .none }
             return Self.keychainAPI
         }
         if p.platformBinary, let s = p.signingID, let n = platformIndexers[s] { return .platformIndexer(n) }
