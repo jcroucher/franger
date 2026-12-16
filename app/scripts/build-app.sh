@@ -153,7 +153,8 @@ if (( SIGN )); then
   EXT=$APP/Contents/Library/SystemExtensions/$ES_ID.systemextension
   mkdir -p $EXT/Contents/MacOS
   cp $BINDIR/franger-es $EXT/Contents/MacOS/$ES_ID
-  BUILD=$(git rev-list --count HEAD 2>/dev/null || echo 1)
+  # Commit count, then the build time: every build is newer, so macOS replaces the extension even within one commit.
+  BUILD=$(git rev-list --count HEAD 2>/dev/null || echo 1).$(date +%s)
   cat > $EXT/Contents/Info.plist <<EXTPLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
