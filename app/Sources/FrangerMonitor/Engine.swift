@@ -42,6 +42,7 @@ public final class MonitorEngine {
     var groupReported: [String: Int] = [:] // "pid:N" / "parent:N" → kinds already reported
     var unattributedPids: Set<Int> = []
     var recent: [String: Date] = [:]
+    var swept: Set<String> = []                  // pid:kind already reported as a sweep
     var lastRead: [Int: [SensitiveAccess]] = [:] // pid → its last few reads of credential files, within copyWindow
     var pending: [SensitiveAccess] = []
     var pendingIncidents: [(Incident, String)] = []
@@ -163,14 +164,21 @@ public final class MonitorEngine {
             // A few recent reads per process, so a later read (say the keychain) can't hide an SSH key read just before.
             var reads = lastRead[e.process.pid, default: []].filter { e.time.timeIntervalSince($0.time) < config.copyWindow }
             reads.append(access)
-            // One entry per file (its latest read), and up to 16 files of each kind of credential, so neither repeats
-            // nor other files of the same kind or reads of another kind can push a file out. Entries expire after
-            // copyWindow, so this stays small.
+            // One entry per file (its latest read), per kind of credential, so neither repeats nor reads of another
+            // kind can push a file out. Entries expire after copyWindow. More than 16 files of one kind within it is
+            // itself what a stealer sweeping a folder looks like: reported, and the first 8 and last 8 are kept, so
+            // decoys read before or after a real file can't hide it.
             var latest: [String: SensitiveAccess] = [:]
             for r in reads { latest[r.path] = r }
             var kept: [SensitiveAccess] = []
             for c in Set(latest.values.map(\.category)) {
-                kept += latest.values.filter { $0.category == c }.sorted { $0.time < $1.time }.suffix(16)
+                let files = latest.values.filter { $0.category == c }.sorted { $0.time < $1.time }
+                if files.count > 16 {
+                    kept += files.prefix(8) + files.suffix(8)
+                    sweep(access, files: files.count)
+                } else {
+                    kept += files
+                }
             }
             reads = kept.sorted { $0.time < $1.time }
             lastRead[e.process.pid] = reads
@@ -218,6 +226,19 @@ public final class MonitorEngine {
     static let copyTools: Set<String> = ["com.apple.cp", "com.apple.ditto", "com.apple.rsync", "com.apple.cat", "com.apple.bsdtar",
                                          "com.apple.zip", "com.apple.dd", "com.apple.scp", "com.apple.sftp", "com.apple.gzip",
                                          "com.apple.tee", "com.apple.sqlite3", "com.apple.pax", "com.apple.cpio"]
+
+    /// A process read many credential files of one kind within copyWindow (a stealer sweeping ~/.ssh or the keychains).
+    func sweep(_ a: SensitiveAccess, files: Int) {
+        let key = "\(a.process.pid):\(a.category.rawValue)"
+        // Apple's own keychain services (from SIP-protected locations) manage many keychain files at once.
+        guard a.trust != TrustPolicy.keychainAPI, !swept.contains(key), !excluded(a.process.accessorKey, a.category, at: a.time) else { return }
+        if swept.count > config.maxRecent { swept.removeAll() }
+        swept.insert(key)
+        let who = a.process.signingID ?? a.process.displayName
+        raise(.stealerBehaviour, .high, "\(who) read \(files)+ \(a.category.label) files at once",
+              "\(who) opened \(files) different \(a.category.label) files within \(Int(config.copyWindow))s, which is what a "
+                + "program sweeping a folder for credentials looks like.", a, dedupeKey: "sweep:\(a.process.pid):\(a.category.rawValue)")
+    }
 
     enum CopyStrength {
         case none, weak, strong

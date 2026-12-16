@@ -248,12 +248,35 @@ extension NoiseTests {
 
 extension NoiseTests {
     @Test func otherKeychainFilesDoNotPushOutTheLoginKeychain() throws {
-        var lines = [Fixture.open(keychain, proc: node, seq: 1, global: 1)]
-        for i in 0..<6 { lines.append(Fixture.open(h + "/Library/Keychains/other\(i).keychain-db", proc: node, seq: 2 + i, global: 2 + i)) }
-        for i in 0..<6 { lines.append(Fixture.open(h + "/Library/Keychains/other0.keychain-db", proc: node, seq: 10 + i, global: 10 + i)) }
-        lines.append(Fixture.create("/private/tmp/out", name: "login.keychain-db", proc: node, seq: 30, global: 30))
+        // Increasing times within the copy window, so "latest" is well defined.
+        func t(_ ms: Int) -> String { String(format: "2026-12-11T04:18:53.%03d000000Z", ms) }
+        var lines = [Fixture.open(keychain, proc: node, seq: 1, global: 1, time: t(0))]
+        for i in 0..<6 {
+            lines.append(Fixture.open(h + "/Library/Keychains/other\(i).keychain-db", proc: node, seq: 2 + i, global: 2 + i, time: t(10 + i * 10)))
+        }
+        for i in 0..<6 {
+            lines.append(Fixture.open(h + "/Library/Keychains/other0.keychain-db", proc: node, seq: 10 + i, global: 10 + i, time: t(100 + i * 10)))
+        }
+        lines.append(Fixture.create("/private/tmp/out", name: "login.keychain-db", proc: node, seq: 30, global: 30,
+                                    time: "2026-12-11T04:18:54.000000000Z"))
         let found = try copies(lines)
         #expect(found.count == 1)
         #expect(found.first?.paths.contains(keychain) == true)
+    }
+}
+
+extension NoiseTests {
+    @Test func aFloodOfDecoysIsReportedAndCannotHideTheRealFile() throws {
+        func t(_ ms: Int) -> String { String(format: "2026-12-11T04:18:53.%03d000000Z", ms) }
+        var lines = [Fixture.open(keychain, proc: node, seq: 1, global: 1, time: t(0))]
+        for i in 0..<40 {
+            lines.append(Fixture.open(h + "/Library/Keychains/decoy\(i).keychain-db", proc: node, seq: 2 + i, global: 2 + i, time: t(10 + i * 10)))
+        }
+        lines.append(Fixture.create("/private/tmp/out", name: "login.keychain-db", proc: node, seq: 60, global: 60,
+                                    time: "2026-12-11T04:18:54.000000000Z"))
+        let engine = try run(lines)
+        let incidents = engine.drain().incidents
+        #expect(incidents.filter { $0.kind == .copied }.first?.paths.contains(keychain) == true)
+        #expect(incidents.filter { $0.kind == .stealerBehaviour && $0.title.contains("at once") }.count == 1)
     }
 }
