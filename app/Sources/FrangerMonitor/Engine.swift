@@ -116,7 +116,10 @@ public final class MonitorEngine {
             }
             // Which `security` process ran a recognised lookup: only its keychain opens count as API use. A later exec
             // in the same pid replaces the image, so the mark goes with it.
-            if e.behaviour == .keychainLookup || e.behaviour == .keychainSecretRead {
+            // An own-token read counts only when no script code launched it (behaviour() reports it otherwise).
+            let ownToken = e.behaviour == .keychainOwnToken
+                && lineage.origin(of: e.process.pid, live: config.liveProcessLookup)?.runtime == nil
+            if e.behaviour == .keychainLookup || ownToken {
                 securityLookups.insert(e.process.pid)
                 if securityLookups.count > config.maxRecent { securityLookups.removeAll() }
             } else {
@@ -397,6 +400,9 @@ public final class MonitorEngine {
             severity = .medium
         case .keychainHidden: severity = via == nil ? .medium : .high
         case .keychainLookup: return // a marker for the keychain opens that follow, never an incident
+        case .keychainOwnToken:
+            guard via != nil else { return } // the tool itself (or you): its own token
+            severity = .high
         }
         let exe = e.paths.first?.path ?? e.process.executablePath
         var launched = e.process

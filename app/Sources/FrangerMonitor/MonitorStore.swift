@@ -271,25 +271,30 @@ public final class MonitorStore {
     /// them. Nothing is deleted (the incidents and the access history stay, `includeCleared` shows them), and the
     /// clearing is itself recorded as an incident, so something clearing the list to hide its tracks shows up.
     public func clearIncidents(by who: String, now: Date = Date()) throws {
-        let hidden = try incidents(limit: 100_000).count
+        let hidden = try incidents(limit: 100_000).filter { $0.title != Self.clearedTitle }
+        let high = hidden.filter { $0.severity == .high }.count
         try setMeta("incidents_cleared_at", String(now.timeIntervalSince1970))
         let t = now.addingTimeInterval(0.001)
-        let i = Incident(kind: .settingsChanged, severity: .low, title: "Alerts cleared",
-                         detail: "\(hidden) earlier alert(s) were cleared by \(who). They're kept, not deleted: "
-                            + "`frangerctl monitor status --all` lists them. If you didn't clear them, check what else ran.",
+        // Medium when it hid high alerts: clearing those is exactly what malware would want.
+        let i = Incident(kind: .settingsChanged, severity: high > 0 ? .medium : .low, title: Self.clearedTitle,
+                         detail: "\(hidden.count) earlier alert(s)" + (high > 0 ? ", \(high) of them high," : "") + " were cleared by \(who). "
+                            + "They're kept, not deleted: `frangerctl monitor status --all` lists them. If you didn't clear them, check what else ran.",
                          firstSeen: t, lastSeen: t, count: 1, accessorKey: "franger-settings", categories: [], paths: [],
                          process: ProcessIdentity(executablePath: who, pid: 0), responsiblePath: nil, origin: nil)
         _ = try upsert(i, dedupe: "settings-changed|cleared|\(now.timeIntervalSince1970)", window: 0)
     }
 
+    static let clearedTitle = "Alerts cleared"
+
+    /// Incidents since the list was last cleared; the record of each clearing always stays in the list.
     public func incidents(limit: Int = 100, includeCleared: Bool = false) throws -> [Incident] {
         var out: [Incident] = []
         let since = includeCleared ? 0 : (try clearedAt()?.timeIntervalSince1970 ?? 0)
         try query("""
             SELECT id, kind, severity, title, detail, first_seen, last_seen, count, accessor, categories, paths,
                 exe, signing_id, team_id, platform, adhoc, cdhash, pid, ppid, rpid, rpath, origin, behaviour
-                FROM incidents WHERE last_seen > ? ORDER BY last_seen DESC LIMIT ?
-            """, [.real(since), .int(Int64(limit))]) { r in
+                FROM incidents WHERE last_seen > ? OR (kind = 'settings-changed' AND title = ?) ORDER BY last_seen DESC LIMIT ?
+            """, [.real(since), .text(Self.clearedTitle), .int(Int64(limit))]) { r in
             out.append(Incident(id: r.int64(0), kind: Incident.Kind(rawValue: r.text(1)) ?? .unattributed,
                                 severity: Incident.Severity(rawValue: r.int(2)) ?? .low, title: r.text(3), detail: r.text(4),
                                 firstSeen: r.date(5), lastSeen: r.date(6), count: r.int(7), accessorKey: r.text(8),

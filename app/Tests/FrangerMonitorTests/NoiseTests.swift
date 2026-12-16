@@ -462,8 +462,17 @@ extension NoiseTests {
         #expect(c([]) == .keychainHidden)
         #expect(c(["-qi"]) == .keychainHidden)
         #expect(c(["-p", "pick item", "find-generic-password", "-s", "x"]) == .keychainLookup) // "i" in -p's value isn't -i
+        #expect(c(["-qpi", "find-generic-password", "-s", "x"]) == .keychainLookup)              // -p's value attached: "i"
         #expect(c(["find-generic-password", "-s", "x"]) == .keychainLookup)
-        #expect(c(["find-generic-password", "-a", "me", "-w", "-s", "Claude Code-credentials"]) == .keychainLookup)
+        #expect(c(["find-generic-password", "-a", "me", "-w", "-s", "Claude Code-credentials"]) == .keychainOwnToken)
+        #expect(c(["find-generic-password", "-s", "gh:github.com", "-wa", "me"]) == .keychainOwnToken)
+        // Any other shape is a printed password: extra options, attached values, a stray argument, a different command.
+        #expect(c(["find-generic-password", "-w", "-s", "Claude Code-credentials", "-l", "x"]) == .keychainSecretRead)
+        #expect(c(["find-generic-password", "-w", "-sClaude Code-credentials"]) == .keychainSecretRead)
+        #expect(c(["find-generic-password", "-w", "-s", "Claude Code-credentials", "stray"]) == .keychainSecretRead)
+        #expect(c(["find-internet-password", "-w", "-s", "Claude Code-credentials"]) == .keychainSecretRead)
+        #expect(c(["export", "-k", "login.keychain"]) == .keychainDump)
+        #expect(c(["-p", "x", "-z", "find-generic-password", "-s", "y"]) == nil) // unknown global option: no lookup trust
         #expect(c(["find-generic-password", "-w", "-s", "Chrome Safe Storage"]) == .keychainSecretRead)
         // Only one plain -s, with the exact name: security uses the last -s, so repeats or combined flags don't count.
         #expect(c(["find-generic-password", "-w", "-s", "Claude Code-credentials", "-s", "Chrome Safe Storage"]) == .keychainSecretRead)
@@ -524,11 +533,14 @@ extension NoiseTests {
         _ = try store.upsert(inc(1000), dedupe: "same", window: 600)
         try store.clearIncidents(by: "a test", now: Date(timeIntervalSince1970: 1100))
         #expect(try store.incidents().map(\.title) == ["Alerts cleared"])
+        // A second clear keeps the first one's record.
+        try store.clearIncidents(by: "a test", now: Date(timeIntervalSince1970: 1150))
+        #expect(try store.incidents().filter { $0.title == "Alerts cleared" }.count == 2)
         // Within the fold window, but after clearing: a new incident with a fresh count.
         _ = try store.upsert(inc(1200), dedupe: "same", window: 600)
         let shown = try store.incidents()
         #expect(shown.first { $0.title == "old" }?.count == 1)
-        #expect(try store.incidents(includeCleared: true).count == 3)
+        #expect(try store.incidents(includeCleared: true).count == 4)
     }
 
     @Test func aNewExclusionIsReported() throws {

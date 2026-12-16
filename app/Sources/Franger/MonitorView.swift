@@ -245,7 +245,7 @@ struct LiveMonitorView: View {
     func clearAll() {
         let tool = model.frangerctlPath
         Task {
-            let s = await Self.run(tool, ["monitor", "clear", "--from-app"])
+            let s = await Self.run(tool, ["monitor", "clear"])
             ignoreError = s == 0 ? nil : "Couldn't clear the alerts (frangerctl exit \(s))."
         }
     }

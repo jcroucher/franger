@@ -12,6 +12,8 @@ public enum Behaviour: String, Sendable, Codable, CaseIterable {
     case shellFromRuntime = "shell-from-runtime"    // a script runtime starting curl/wget piped to a shell, or base64-decoding code
     case hiddenScript = "hidden-script"             // osascript fed through a pipe, so its script can't be read
     case keychainHidden = "keychain-hidden"         // security -i or with no command: its commands come through a pipe
+    case keychainOwnToken = "keychain-own-token"   // a printed password, by a tool's own service name (the engine
+                                                    // checks no script code launched it)
     case keychainLookup = "keychain-lookup"         // a recognised security command (find, add, list...): not reported,
                                                     // it lets this process open the keychain file without an alert
 
@@ -26,6 +28,7 @@ public enum Behaviour: String, Sendable, Codable, CaseIterable {
         case .hiddenScript: "AppleScript run from a pipe"
         case .keychainHidden: "Keychain tool run without a visible command"
         case .keychainLookup: "Keychain lookup"
+        case .keychainOwnToken: "Keychain password read from the command line"
         }
     }
 
@@ -49,6 +52,8 @@ public enum Behaviour: String, Sendable, Codable, CaseIterable {
             "`security` ran interactively or with no command, so its commands came through a pipe and Franger couldn't see them. Scripts that want to hide a keychain dump do this."
         case .keychainLookup:
             "A recognised `security` command (a lookup, add or listing)."
+        case .keychainOwnToken:
+            "A command printed the login token Claude Code or gh keeps in the Keychain. Fine when the tool does it; code started by a script runtime doing it is collecting that token."
         }
     }
 }
@@ -70,18 +75,33 @@ public enum StealerRules {
             if lower.isEmpty || lower == ["-"] || (lower.allSatisfy { $0.hasPrefix("-") } && !lower.contains("-e")) { return .hiddenScript }
         }
         if names.contains("security") {
-            // security [-hilqv] [-p prompt] command ...: skip options, and -p's value.
-            var i = 0
-            while i < lower.count, lower[i].hasPrefix("-") { i += lower[i] == "-p" ? 2 : 1 }
-            // -i (interactive) or no command at all: the commands come through a pipe, unseen.
-            var flags: [String] = [], j = 0
-            while j < i { flags.append(lower[j]); j += lower[j] == "-p" ? 2 : 1 } // options only, not -p's value
-            if i >= lower.count || flags.contains(where: { $0.hasPrefix("-") && !$0.hasPrefix("--") && $0.contains("i") }) {
-                return .keychainHidden
+            // security [-hilqv] [-p prompt] command ...: global options parsed as getopt does (clusters letter by
+            // letter; -p takes the rest of its cluster or the next argument; `--` ends them).
+            var i = 0, interactive = false, understood = true
+            options: while i < lower.count {
+                let a = lower[i]
+                if a == "--" { i += 1; break }
+                guard a.hasPrefix("-"), a.count > 1 else { break }
+                let letters = Array(a.dropFirst())
+                var step = 1
+                for (n, ch) in letters.enumerated() {
+                    switch ch {
+                    case "i": interactive = true
+                    case "h", "l", "q", "v": break
+                    case "p":
+                        if n == letters.count - 1 { step = 2 } // the value is the next argument
+                        i += step
+                        continue options
+                    default: understood = false
+                    }
+                }
+                i += step
             }
+            // -i (interactive) or no command at all: the commands come through a pipe, unseen.
+            if interactive || i >= lower.count { return .keychainHidden }
             let command = lower[i], options = lower[(i + 1)...]
-            if command == "dump-keychain" { return .keychainDump }
-            if command == "export" { return .keychainSecretRead }
+            if command == "dump-keychain" || command == "export" { return .keychainDump } // export writes items out
+            guard understood else { return nil } // an option Franger doesn't know: no lookup trust
             if command == "find-generic-password" || command == "find-internet-password" {
                 let shows = options.contains { o in
                     guard o.hasPrefix("-"), !o.hasPrefix("--") else { return false }
@@ -90,7 +110,8 @@ public enum StealerRules {
                 // A tool reading its own token by its own service name is a lookup, not a secret grab: Claude Code
                 // ("Claude Code-credentials") and gh ("gh:github.com"). Any other printed password is reported
                 // when an agent or script code does it.
-                if shows, let service = singleService(Array(options)), ownTokenServices.contains(service) { return .keychainLookup }
+                if shows, command == "find-generic-password", let service = ownTokenService(Array(rest[(i + 1)...])),
+                   ownTokenServices.contains(service.lowercased()) { return .keychainOwnToken }
                 if shows { return .keychainSecretRead }
             }
             if keychainLookups.contains(command) || command.hasPrefix("find-") { return .keychainLookup }
@@ -118,25 +139,27 @@ public enum StealerRules {
     /// Exact service names (lowercased) of tools' own tokens.
     static let ownTokenServices: Set<String> = ["claude code-credentials", "gh:github.com"]
 
-    /// The service (-s) a find-*-password command names, walking its options as getopt does (options taking a value
-    /// consume the next argument). Nil unless exactly one plain `-s VALUE` is given: security uses the last -s, so a
-    /// repeated or combined one (-ws, -s a -s b) could name a different item than the one checked.
-    static func singleService(_ options: [String]) -> String? {
-        let takesValue = Set("acCDGjlrstTk")
-        var service: String?, count = 0, k = 0
+    /// The service named by a find-generic-password command, only when its arguments have exactly the shape the
+    /// tools themselves use (Claude Code: `-a USER -w -s SERVICE`; gh: `-s SERVICE -wa USER`): separate options from
+    /// {-a VALUE, -s VALUE, -w, -wa VALUE}, exactly one -s, in their original case. Anything else (repeats, other
+    /// options, attached values, stray arguments) returns nil, so the read is reported: no parser to get wrong.
+    static func ownTokenService(_ options: [String]) -> String? {
+        var service: String?, k = 0, sawS = false
         while k < options.count {
-            let o = options[k]
-            guard o.hasPrefix("-"), !o.hasPrefix("--"), o.count > 1 else { k += 1; continue }
-            let letters = Array(o.dropFirst())
-            if letters.contains("s") {
-                count += 1
-                guard letters == ["s"], k + 1 < options.count else { return nil } // combined or missing value
+            switch options[k] {
+            case "-w": k += 1
+            case "-a", "-wa":
+                guard k + 1 < options.count else { return nil }
+                k += 2
+            case "-s":
+                guard !sawS, k + 1 < options.count else { return nil }
+                sawS = true
                 service = options[k + 1]
+                k += 2
+            default: return nil
             }
-            // An option taking a value consumes the next argument (only when it's the last letter of the group).
-            k += letters.last.map { takesValue.contains($0) } == true ? 2 : 1
         }
-        return count == 1 ? service : nil
+        return service
     }
 
     static let keychainLookups: Set<String> = [
