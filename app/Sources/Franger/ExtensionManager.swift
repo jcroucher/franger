@@ -212,7 +212,7 @@ extension ExtensionManager: OSSystemExtensionRequestDelegate {
         case .requestCanceled: return "The request was cancelled."
         case .authorizationRequired: return "macOS needs your approval: System Settings › General › Login Items & Extensions."
         case .codeSignatureInvalid, .validationFailed:
-            return "macOS rejected the extension's signature. Use a Franger signed with CCFuse's Developer ID."
+            return "macOS rejected the extension. It must be signed with CCFuse's Developer ID and notarised by Apple (build-app.sh --notarize)."
         case .extensionNotFound: return "This copy of Franger doesn't contain the extension."
         default: return e.localizedDescription
         }

@@ -11,7 +11,12 @@
 # --sign: signs with CCFuse's Developer ID (team W6G9R6W5R8) and the hardened runtime, and packages the Endpoint
 # Security client as a system extension with Apple's provisioning profile, so it runs with SIP on. Needs the
 # "Developer ID Application: CCFUSE PTY LTD" identity in your keychain and both profiles in FRANGER_SIGNING_DIR
-# (default ~/keystores). --check-signing checks those and exits. Notarisation is a separate step.
+# (default ~/keystores). --check-signing checks those and exits.
+#
+# --notarize: --sign, then sends the app to Apple's notary service and staples the ticket. macOS only installs a
+# Developer ID system extension once Apple has notarised it. Needs notarytool credentials stored in your keychain
+# under the profile FRANGER_NOTARY_PROFILE (default franger-notary):
+#   xcrun notarytool store-credentials franger-notary --apple-id YOU@EXAMPLE.COM --team-id W6G9R6W5R8
 #
 # --developer-mode signs franger-es (the native Endpoint Security client) with the entitlement claim, for Macs with
 # System Integrity Protection off (docs/run-modes.md). Without it, franger-es is signed without the claim: it still
@@ -24,6 +29,7 @@ SCREENSHOTS=0
 SHIP=0
 SIGN=0
 CHECK_ONLY=0
+NOTARIZE=0
 for a in "$@"; do
   case $a in
     debug|release) CONFIG=$a ;;
@@ -32,6 +38,7 @@ for a in "$@"; do
     --screenshots) SCREENSHOTS=1 ;;
     --sign) SIGN=1; SHIP=1; export FRANGER_REQUIRE_SOURCE_LIBS=1 ;; # a CCFuse-signed build is always a shipping build
     --check-signing) SIGN=1; CHECK_ONLY=1 ;;
+    --notarize) SIGN=1; SHIP=1; NOTARIZE=1; export FRANGER_REQUIRE_SOURCE_LIBS=1 ;;
     *) print -u2 "unknown option $a"; exit 2 ;;
   esac
 done
@@ -68,6 +75,14 @@ if (( SIGN )); then
   check_profile $APP_PROFILE $APP_ID com.apple.developer.system-extension.install
   check_profile $ES_PROFILE $ES_ID com.apple.developer.endpoint-security.client
   print "sign: identity $IDENTITY ($(security find-identity -v -p codesigning | grep -m1 $IDENTITY | sed 's/.*"\(.*\)"/\1/'))"
+  if (( NOTARIZE )); then
+    NOTARY_PROFILE=${FRANGER_NOTARY_PROFILE:-franger-notary}
+    # Checks the stored credentials before a long build (asks Apple; sends nothing about the app).
+    xcrun notarytool history --keychain-profile $NOTARY_PROFILE > /dev/null 2>&1 \
+      || { print -u2 "notarize: no working notarytool credentials under \"$NOTARY_PROFILE\". Store them with:"
+           print -u2 "  xcrun notarytool store-credentials $NOTARY_PROFILE --apple-id YOU@EXAMPLE.COM --team-id $TEAM_ID"; exit 2 }
+    print "notarize: credentials ok ($NOTARY_PROFILE)"
+  fi
   (( CHECK_ONLY )) && exit 0
 fi
 
@@ -163,7 +178,24 @@ EXTPLIST
   cp $APP_PROFILE $APP/Contents/embedded.provisionprofile
   dev_id --entitlements Resources/Franger-release.entitlements $APP
   codesign --verify --strict --deep $APP
-  print "Built $PWD/$APP (Developer ID, team $TEAM_ID; not notarised)"
+  if (( NOTARIZE )); then
+    ZIP=build/Franger-notarize.zip
+    [[ -f $ZIP ]] && /bin/rm $ZIP
+    ditto -c -k --keepParent $APP $ZIP
+    print "notarize: sending to Apple (usually a few minutes)…"
+    if ! xcrun notarytool submit $ZIP --keychain-profile $NOTARY_PROFILE --wait --timeout 30m | tee build/notarize.txt \
+       || ! grep -q "status: Accepted" build/notarize.txt; then
+      ID=$(awk '/^  id: / {print $2; exit}' build/notarize.txt)
+      print -u2 "notarize: Apple didn't accept it. Details: xcrun notarytool log $ID --keychain-profile $NOTARY_PROFILE"
+      exit 1
+    fi
+    /bin/rm $ZIP
+    xcrun stapler staple $APP
+    spctl -a -t exec -vv $APP
+    print "Built $PWD/$APP (Developer ID, team $TEAM_ID; notarised)"
+  else
+    print "Built $PWD/$APP (Developer ID, team $TEAM_ID; not notarised: macOS won't install its extension until it is, see --notarize)"
+  fi
   exit 0
 fi
 
