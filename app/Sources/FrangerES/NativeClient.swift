@@ -9,6 +9,9 @@ import FrangerMonitor
 public struct ProcessUsers: Sendable, Equatable {
     public let euid: uid_t
     public let ruid: uid_t
+    /// Each path's owner as Endpoint Security reported it in the message (for a file being created, the folder's
+    /// owner): no later lookup, so nothing can change in between.
+    public var owners: [String: uid_t] = [:]
 }
 
 public final class NativeClient: @unchecked Sendable {
@@ -132,7 +135,8 @@ public final class NativeClient: @unchecked Sendable {
         let msg = m.pointee
         guard let kind = Self.kind(msg.event_type) else { return }
         var truncated = 0
-        let paths = Self.paths(msg, kind: kind, truncated: &truncated)
+        var owners: [String: uid_t] = [:]
+        let paths = Self.paths(msg, kind: kind, truncated: &truncated, owners: &owners)
 
         lock.lock()
         counters.events += 1
@@ -173,7 +177,7 @@ public final class NativeClient: @unchecked Sendable {
         let token = msg.process.pointee.audit_token
         handle(AccessEvent(kind: kind, time: time, process: Self.identity(msg.process.pointee, version: msg.version),
                            paths: paths, write: write, behaviour: behaviour, cwd: cwd, childPid: childPid, agent: agent),
-               ProcessUsers(euid: uid_t(token.val.1), ruid: uid_t(token.val.3)))
+               ProcessUsers(euid: uid_t(token.val.1), ruid: uid_t(token.val.3), owners: owners))
     }
 
     static func kind(_ t: es_event_type_t) -> EventKind? {
@@ -192,16 +196,24 @@ public final class NativeClient: @unchecked Sendable {
 
     /// The same paths, with the same roles, as the eslogger parser produces (Eslogger.swift).
     static func paths(_ msg: es_message_t, kind: EventKind, truncated: inout Int) -> [EventPath] {
+        var owners: [String: uid_t] = [:]
+        return paths(msg, kind: kind, truncated: &truncated, owners: &owners)
+    }
+
+    static func paths(_ msg: es_message_t, kind: EventKind, truncated: inout Int, owners: inout [String: uid_t]) -> [EventPath] {
         func file(_ f: UnsafeMutablePointer<es_file_t>?) -> String? {
             guard let f else { return nil }
             if f.pointee.path_truncated { truncated += 1 }
             let s = string(f.pointee.path)
+            if !s.isEmpty { owners[s] = f.pointee.stat.st_uid }
             return s.isEmpty ? nil : s
         }
         func joined(_ dir: UnsafeMutablePointer<es_file_t>?, _ name: es_string_token_t) -> String? {
             guard let d = file(dir) else { return nil }
             let n = string(name)
-            return n.isEmpty ? nil : d + "/" + n
+            guard !n.isEmpty else { return nil }
+            owners[d + "/" + n] = owners[d] // a new file: its folder's owner
+            return d + "/" + n
         }
         let e = msg.event
         switch kind {

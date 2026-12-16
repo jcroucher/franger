@@ -103,25 +103,34 @@ public struct ExtensionSubscription: Sendable, Equatable {
     public var rules: RuleSet { RuleSet.defaults(home: home, frangerData: data, watched: watch) }
 }
 
-/// Which subscriber gets an event. The subscriber's own processes (by effective or real user) are theirs: matching
-/// paths, process lineage (exec, fork) and possible copies (create). Another account's process reaches them only
-/// through a matching path that is theirs: inside their home, data folder or accepted watch paths, in the shared
-/// persistence folders, or a file they own. Rules that match by name anywhere (.env, .env.keys, *.kdbx) therefore
-/// never show one account what another does with its own files.
+/// What a subscriber gets of an event, if anything. The subscriber's own processes (by effective or real user) are
+/// theirs in full: matching paths, process lineage (exec, fork) and possible copies (create). Another account's
+/// process reaches them only through a matching path that is theirs: inside their home, data folder or accepted
+/// watch paths, in the shared persistence folders, or a file they own (as Endpoint Security reported it). Every
+/// other path in such an event is replaced by `hidden`, keeping its role, so a rename or copy between accounts
+/// never shows where the other account's file is. Rules that match by name anywhere (.env, .env.keys, *.kdbx)
+/// therefore never show one account what another does with its own files.
 public enum ExtensionRouting {
     /// Folders every account shares; a new launch agent or daemon there affects them all.
     public static let sharedScopes = ["/Library/LaunchAgents/", "/Library/LaunchDaemons/"]
+    /// Stands in for a path that isn't the subscriber's. Not absolute, so no rule matches it.
+    public static let hidden = "(another account's file)"
 
-    public static func delivers(_ e: AccessEvent, euid: uid_t, ruid: uid_t, to s: ExtensionSubscription, rules: RuleSet,
-                                owner: (String) -> uid_t?) -> Bool {
+    /// - owners: each path's owner from the event itself (never looked up afterwards).
+    public static func deliver(_ e: AccessEvent, euid: uid_t, ruid: uid_t, owners: [String: uid_t],
+                               to s: ExtensionSubscription, rules: RuleSet) -> AccessEvent? {
         if euid == s.uid || ruid == s.uid {
-            if e.paths.contains(where: { rules.isInteresting($0.path) }) { return true }
+            if e.paths.contains(where: { rules.isInteresting($0.path) }) { return e }
             switch e.kind {
-            case .exec, .fork, .create: return true
-            default: return false
+            case .exec, .fork, .create: return e
+            default: return nil
             }
         }
-        return e.paths.contains { rules.isInteresting($0.path) && (inScope($0.path, of: s) || owner($0.path) == s.uid) }
+        func theirs(_ p: String) -> Bool { inScope(p, of: s) || owners[p] == s.uid }
+        guard e.paths.contains(where: { rules.isInteresting($0.path) && theirs($0.path) }) else { return nil }
+        var out = e
+        out.paths = e.paths.map { theirs($0.path) ? $0 : EventPath(role: $0.role, path: hidden) }
+        return out
     }
 
     static func inScope(_ path: String, of s: ExtensionSubscription) -> Bool {

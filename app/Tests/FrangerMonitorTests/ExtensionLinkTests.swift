@@ -55,8 +55,9 @@ struct ExtensionLinkTests {
                     paths: [EventPath(role: .file, path: path)], write: false)
     }
 
-    func delivers(_ e: AccessEvent, euid: uid_t, ruid: uid_t? = nil, to s: ExtensionSubscription) -> Bool {
-        ExtensionRouting.delivers(e, euid: euid, ruid: ruid ?? euid, to: s, rules: s.rules, owner: { owners[$0] })
+    func delivers(_ e: AccessEvent, euid: uid_t, ruid: uid_t? = nil, to s: ExtensionSubscription,
+                  owners: [String: uid_t] = [:]) -> Bool {
+        ExtensionRouting.deliver(e, euid: euid, ruid: ruid ?? euid, owners: owners, to: s, rules: s.rules) != nil
     }
 
     @Test func eventsGoOnlyToTheUserTheyConcern() throws {
@@ -69,13 +70,11 @@ struct ExtensionLinkTests {
         // Their process with their own files, even ones my rules match by name anywhere: not mine to see.
         for p in ["/Users/other/.ssh/id_ed25519", "/Users/other/proj/.env", "/Users/other/proj/.env.keys",
                   "/Users/other/vault.kdbx", "/private/tmp/theirs/.env"] {
-            #expect(!delivers(event(.open, p), euid: other, to: mine), "\(p)")
+            #expect(!delivers(event(.open, p), euid: other, to: mine, owners: [p: other]), "\(p)")
         }
-        // Unless the file is mine (I own it), wherever it is.
-        #expect(delivers(event(.open, "/private/tmp/mine"), euid: other, to: mine) == false) // not a credential path
-        let owned = ExtensionRouting.delivers(event(.open, "/srv/shared/.env"), euid: other, ruid: other, to: mine, rules: mine.rules,
-                                              owner: { $0 == "/srv/shared/.env" ? 501 : nil })
-        #expect(owned)
+        // Unless the event says the file is mine, wherever it is.
+        #expect(delivers(event(.open, "/srv/shared/.env"), euid: other, to: mine, owners: ["/srv/shared/.env": me]))
+        #expect(!delivers(event(.open, "/srv/shared/.env"), euid: other, to: mine, owners: ["/srv/shared/.env": other]))
         // Their lineage and copies stay theirs.
         #expect(!delivers(event(.exec, "/usr/bin/curl"), euid: other, to: mine))
         #expect(!delivers(event(.create, "/private/tmp/x"), euid: other, to: mine))
@@ -86,6 +85,29 @@ struct ExtensionLinkTests {
         #expect(delivers(event(.open, "/private/tmp/theirs/.env"), euid: me, to: mine))
         // An uninteresting open by me isn't passed on.
         #expect(!delivers(event(.open, "/Users/me/Documents/notes.txt"), euid: me, to: mine))
+    }
+
+    @Test func anotherAccountsPathsAreHiddenInMovesAndCopies() throws {
+        let mine = try validate()
+        for kind in [EventKind.rename, .clone, .copyfile] {
+            // Another account's process copies my key into its own home: I learn that it happened, not where to.
+            let out = AccessEvent(kind: kind, time: Date(timeIntervalSince1970: 0), process: ProcessIdentity(executablePath: "/usr/bin/x", pid: 10),
+                                  paths: [EventPath(role: .source, path: "/Users/me/.ssh/id_ed25519"),
+                                          EventPath(role: .destination, path: "/Users/other/loot/id_ed25519")], write: true)
+            let got = try #require(ExtensionRouting.deliver(out, euid: other, ruid: other, owners: ["/Users/other/loot/id_ed25519": other],
+                                                           to: mine, rules: mine.rules))
+            #expect(got.paths == [EventPath(role: .source, path: "/Users/me/.ssh/id_ed25519"),
+                                  EventPath(role: .destination, path: ExtensionRouting.hidden)], "\(kind)")
+            // The other way round (their key into my folder): the destination is mine, their source stays hidden.
+            let into = AccessEvent(kind: kind, time: Date(timeIntervalSince1970: 0), process: ProcessIdentity(executablePath: "/usr/bin/x", pid: 10),
+                                   paths: [EventPath(role: .source, path: "/Users/other/.ssh/id_ed25519"),
+                                           EventPath(role: .destination, path: "/Users/me/.ssh/id_other")], write: true)
+            let got2 = try #require(ExtensionRouting.deliver(into, euid: other, ruid: other, owners: [:], to: mine, rules: mine.rules))
+            #expect(got2.paths.map(\.path) == [ExtensionRouting.hidden, "/Users/me/.ssh/id_other"], "\(kind)")
+            // My own process copying out: I see everything.
+            #expect(ExtensionRouting.deliver(out, euid: me, ruid: me, owners: [:], to: mine, rules: mine.rules) == out)
+        }
+        #expect(!ExtensionRouting.hidden.hasPrefix("/"))
     }
 
     @Test func requirementsAreValidAndPinTheTeam() throws {

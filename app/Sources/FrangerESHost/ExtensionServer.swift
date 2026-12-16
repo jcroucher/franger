@@ -153,11 +153,15 @@ final class ExtensionServer: NSObject, NSXPCListenerDelegate, @unchecked Sendabl
         return subscribers.values.contains { $0.rules.isInteresting(path) }
     }
 
+    /// No file system calls here: owners come from the message (ProcessUsers.owners).
     func route(_ e: AccessEvent, _ users: ProcessUsers) {
-        let line = NativeStream.encode(.init(event: e))
         lock.lock(); defer { lock.unlock() }
-        for sub in subscribers.values
-        where ExtensionRouting.delivers(e, euid: users.euid, ruid: users.ruid, to: sub.subscription, rules: sub.rules, owner: Self.owner(of:)) {
+        var encoded: [AccessEvent: Data] = [:] // usually one shape for everyone
+        for sub in subscribers.values {
+            guard let out = ExtensionRouting.deliver(e, euid: users.euid, ruid: users.ruid, owners: users.owners,
+                                                     to: sub.subscription, rules: sub.rules) else { continue }
+            let line = encoded[out] ?? NativeStream.encode(.init(event: out))
+            encoded[out] = line
             if sub.buffer.count + line.count > ExtensionLink.maxBuffered { sub.dropped += 1 } else { sub.buffer.append(line) }
         }
     }
