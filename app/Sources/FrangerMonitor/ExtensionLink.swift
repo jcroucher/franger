@@ -128,9 +128,20 @@ public enum ExtensionRouting {
         }
         func theirs(_ p: String) -> Bool { inScope(p, of: s) || owners[p] == s.uid }
         guard e.paths.contains(where: { rules.isInteresting($0.path) && theirs($0.path) }) else { return nil }
-        var out = e
-        out.paths = e.paths.map { theirs($0.path) ? $0 : EventPath(role: $0.role, path: hidden) }
-        return out
+        // Built from an explicit list of fields, so a field added to AccessEvent later isn't passed on by accident.
+        // The program keeps its signing identity and code hash (who did it), but its path only when it isn't inside
+        // some other account's home folder; the working folder only when it's the subscriber's; the launch details
+        // (behaviour, agent, child) never.
+        var process = e.process
+        if !theirs(process.executablePath), inOtherHome(process.executablePath, of: s) { process.executablePath = hidden }
+        return AccessEvent(kind: e.kind, time: e.time, process: process,
+                           paths: e.paths.map { theirs($0.path) ? $0 : EventPath(role: $0.role, path: hidden) },
+                           write: e.write, behaviour: nil, cwd: e.cwd.flatMap { theirs($0) ? $0 : nil }, childPid: nil, agent: nil)
+    }
+
+    /// Inside a home folder that isn't the subscriber's (macOS keeps them in /Users).
+    static func inOtherHome(_ path: String, of s: ExtensionSubscription) -> Bool {
+        path.hasPrefix("/Users/") && !(path == s.home || path.hasPrefix(s.home + "/")) || path.hasPrefix("/var/root/") || path.hasPrefix("/private/var/root/")
     }
 
     static func inScope(_ path: String, of s: ExtensionSubscription) -> Bool {

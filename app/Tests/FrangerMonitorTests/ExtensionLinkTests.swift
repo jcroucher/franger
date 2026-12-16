@@ -110,6 +110,28 @@ struct ExtensionLinkTests {
         #expect(!ExtensionRouting.hidden.hasPrefix("/"))
     }
 
+    @Test func anotherAccountsDetailsAreLeftOut() throws {
+        let mine = try validate()
+        // Another account runs its own program, from its own folder, that opens my key.
+        let proc = ProcessIdentity(executablePath: "/Users/other/tools/grab", signingID: "grab", teamID: "ABCDE12345", cdhash: "ab12", pid: 10, ppid: 9)
+        let e = AccessEvent(kind: .open, time: Date(timeIntervalSince1970: 0), process: proc,
+                            paths: [EventPath(role: .file, path: "/Users/me/.ssh/id_ed25519")], write: false,
+                            behaviour: .keychainDump, cwd: "/Users/other/secret-project", childPid: 11, agent: "Claude Code")
+        let got = try #require(ExtensionRouting.deliver(e, euid: other, ruid: other, owners: [:], to: mine, rules: mine.rules))
+        #expect(got.process.executablePath == ExtensionRouting.hidden)
+        #expect(got.process.signingID == "grab" && got.process.teamID == "ABCDE12345" && got.process.cdhash == "ab12" && got.process.pid == 10)
+        #expect(got.cwd == nil && got.behaviour == nil && got.agent == nil && got.childPid == nil)
+        #expect(got.paths == e.paths)
+        // A system program keeps its path; a working folder of mine stays.
+        var sys = e
+        sys.process.executablePath = "/usr/bin/scp"
+        sys.cwd = "/Users/me/Projects"
+        let got2 = try #require(ExtensionRouting.deliver(sys, euid: other, ruid: other, owners: [:], to: mine, rules: mine.rules))
+        #expect(got2.process.executablePath == "/usr/bin/scp" && got2.cwd == "/Users/me/Projects")
+        // My own events are passed on whole.
+        #expect(ExtensionRouting.deliver(e, euid: me, ruid: me, owners: [:], to: mine, rules: mine.rules) == e)
+    }
+
     @Test func requirementsAreValidAndPinTheTeam() throws {
         for (text, ids) in [(ExtensionLink.clientRequirement, [ExtensionLink.appID, ExtensionLink.frangerctlID]),
                             (ExtensionLink.extensionRequirement, [ExtensionLink.extensionID])] {
