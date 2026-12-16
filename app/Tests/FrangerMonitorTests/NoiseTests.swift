@@ -277,6 +277,22 @@ extension NoiseTests {
         let engine = try run(lines)
         let incidents = engine.drain().incidents
         #expect(incidents.filter { $0.kind == .copied }.first?.paths.contains(keychain) == true)
-        #expect(incidents.filter { $0.kind == .stealerBehaviour && $0.title.contains("at once") }.count == 1)
+        let sweeps = incidents.filter { $0.kind == .stealerBehaviour && $0.title.contains("at once") }
+        #expect(Set(sweeps.map(\.title)).count == 1)
+        #expect(sweeps.first?.paths.contains(keychain) == true)
+    }
+
+    @Test func aSweepingProcessCopyingUnderAnyNameIsReported() throws {
+        func t(_ ms: Int) -> String { String(format: "2026-12-11T04:18:53.%03d000000Z", ms) }
+        var lines: [String] = []
+        // Decoys on both sides of the real file, then a create with an unrelated name in an unremarkable place.
+        for i in 0..<300 {
+            let path = i == 150 ? keychain : h + "/Library/Keychains/decoy\(i).keychain-db"
+            lines.append(Fixture.open(path, proc: node, seq: 1 + i, global: 1 + i, time: t(i * 3)))
+        }
+        lines.append(Fixture.create("/private/tmp/out", name: "blob", proc: node, seq: 400, global: 400,
+                                    time: "2026-12-11T04:18:54.500000000Z"))
+        let copies = try run(lines).drain().incidents.filter { $0.kind == .copied }
+        #expect(copies.count == 1)
     }
 }
