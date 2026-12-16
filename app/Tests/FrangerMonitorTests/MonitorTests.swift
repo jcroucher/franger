@@ -237,7 +237,7 @@ struct IncidentTests {
         trust.frangerBinaries = ["/Applications/Franger.app/Contents/MacOS/Franger": pinned,
                                  "/Applications/Franger.app/Contents/MacOS/frangerctl": pinned]
         let engine = try MonitorEngine(rules: Fixture.rules, trust: trust, store: nil, config: Fixture.quick)
-        let own = Fixture.Proc(path: "/Applications/Franger.app/Contents/MacOS/Franger", signingID: "dev.franger.app", platform: false, flags: 0x2, pid: 61)
+        let own = Fixture.Proc(path: "/Applications/Franger.app/Contents/MacOS/Franger", signingID: "com.shincro.franger", platform: false, flags: 0x2, pid: 61)
         _ = try Fixture.run([
             Fixture.open("/fixture/franger-data/keys/device.json", proc: own, seq: 1, global: 1),
             Fixture.open("/fixture/franger-data/keys/device.json", proc: p, seq: 2, global: 2),
@@ -262,7 +262,7 @@ struct IncidentTests {
         let engine = try MonitorEngine(rules: Fixture.rules, trust: trust, store: nil, config: config)
         let dir = "/Applications/Franger.app/Contents/MacOS"
         let gl = "/opt/homebrew/Cellar/gitleaks/8.30.1/bin/gitleaks"
-        let app = Fixture.Proc(path: dir + "/Franger", signingID: "dev.franger.app", platform: false, flags: 0x2, pid: 61, ppid: 1, responsible: 61)
+        let app = Fixture.Proc(path: dir + "/Franger", signingID: "com.shincro.franger", platform: false, flags: 0x2, pid: 61, ppid: 1, responsible: 61)
         let ctl = Fixture.Proc(path: dir + "/frangerctl", signingID: "frangerctl", platform: false, flags: 0x2, pid: 62, ppid: 61, responsible: 61)
         func leaks(_ pid: Int, parent: Int, path: String = gl) -> Fixture.Proc {
             Fixture.Proc(path: path, signingID: "gitleaks", platform: false, flags: 0x2, pid: pid, ppid: parent, responsible: 61)

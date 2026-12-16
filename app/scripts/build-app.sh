@@ -59,7 +59,7 @@ cat > $APP/Contents/Info.plist <<PLIST
 <dict>
   <key>CFBundleName</key><string>Franger</string>
   <key>CFBundleDisplayName</key><string>Franger</string>
-  <key>CFBundleIdentifier</key><string>dev.franger.app</string>
+  <key>CFBundleIdentifier</key><string>com.shincro.franger</string>
   <key>CFBundleExecutable</key><string>Franger</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>0.1.0</string>

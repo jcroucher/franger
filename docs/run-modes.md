@@ -36,22 +36,22 @@ Checked on 12 Dec 2026: with SIP **on**, macOS kills a self-signed `franger-es` 
 3. **Install the client where only root can change it.** `sudo` must never run a file your user account can write: any program running as you could swap it and get root. So copy your build, once, into a root-owned folder. Franger refuses to run as root from anywhere else, and the app only offers the `sudo` command once this copy exists.
    ```sh
    sudo /usr/bin/install -o root -g wheel -m 755 build/Franger.app/Contents/MacOS/franger-es \
-     /Library/PrivilegedHelperTools/dev.franger.franger-es
+     /Library/PrivilegedHelperTools/com.shincro.franger.es
    ```
    Only install a build you made yourself, and reinstall after each rebuild.
 4. **Check it can run.** In a terminal that has Full Disk Access:
    ```sh
-   sudo /Library/PrivilegedHelperTools/dev.franger.franger-es probe
+   sudo /Library/PrivilegedHelperTools/com.shincro.franger.es probe
    ```
    `"status":"available"` means it's ready. If you see `not-entitled`, or the command is killed straight away, also set `sudo nvram boot-args="amfi_get_out_of_my_way=1"` and restart. This weakens code-signing enforcement further: VMs only.
 5. **Start monitoring.** The app's Live Monitor page shows this command with the right paths, with a Copy button:
    ```sh
-   sudo /Library/PrivilegedHelperTools/dev.franger.franger-es stream --home "$HOME" \
+   sudo /Library/PrivilegedHelperTools/com.shincro.franger.es stream --home "$HOME" \
      --data "$HOME/Library/Application Support/Franger" \
      | build/Franger.app/Contents/MacOS/frangerctl monitor --native-stdin
    ```
    `franger-es` runs as root and only reports events, pre-filtered with Franger's rules. `frangerctl` runs as you, and keeps the database.
-6. **To go back:** stop it with Ctrl-C; remove the client with `sudo rm /Library/PrivilegedHelperTools/dev.franger.franger-es`; re-enable SIP from Recovery with `csrutil enable` (and `sudo nvram -d boot-args` if you set it).
+6. **To go back:** stop it with Ctrl-C; remove the client with `sudo rm /Library/PrivilegedHelperTools/com.shincro.franger.es`; re-enable SIP from Recovery with `csrutil enable` (and `sudo nvram -d boot-args` if you set it).
 
 ## Reduced mode
 

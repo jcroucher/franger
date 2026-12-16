@@ -8,7 +8,7 @@ import Security
 /// running as the user replace it and get root. So the client is copied once into a root-owned folder, and Franger
 /// only ever suggests running that copy, after checking the file and every folder above it.
 public enum NativeClientInstall {
-    public static let path = "/Library/PrivilegedHelperTools/dev.franger.franger-es"
+    public static let path = "/Library/PrivilegedHelperTools/com.shincro.franger.es"
 
     /// True when `path` and every directory above it are owned by root, not writable by group or others, and not
     /// symlinks. Only then can no unprivileged program have replaced what `sudo` will run.

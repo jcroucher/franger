@@ -16,7 +16,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 struct FrangerApp: App {
     static let mainWindowID = "main"
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
-    @State private var model = AppModel()
+    @State private var model: AppModel
+
+    init() {
+        DefaultsMigration.run() // before anything reads its settings
+        _model = State(initialValue: AppModel())
+    }
 
     var body: some Scene {
         Window("Franger", id: Self.mainWindowID) {
