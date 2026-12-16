@@ -121,16 +121,19 @@ struct NoiseTests {
 
 extension NoiseTests {
     @Test func copiesUnderAnyNameOfFileCredentialsAreMedium() throws {
+        var node2 = node, node3 = node
+        node2.pid = 531
+        node3.pid = 532
         let found = try copies([
             // node reading an SSH key, then writing a file with an unrelated name: medium.
             Fixture.open(h + "/.ssh/id_ed25519", proc: node, seq: 1, global: 1),
             Fixture.create("/private/tmp/stage", name: "a1", proc: node, seq: 2, global: 2),
             // Same, but into a cache folder: not reported.
-            Fixture.open(h + "/.aws/credentials", proc: node, seq: 3, global: 3),
-            Fixture.create(h + "/Library/Caches/com.example", name: "blob", proc: node, seq: 4, global: 4),
+            Fixture.open(h + "/.aws/credentials", proc: node2, seq: 3, global: 3),
+            Fixture.create(h + "/Library/Caches/com.example", name: "blob", proc: node2, seq: 4, global: 4),
             // A package token file then npm's cache: not a file credential, not reported.
-            Fixture.open(h + "/.npmrc", proc: node, seq: 5, global: 5),
-            Fixture.create(h + "/.npm/_cacache/tmp", name: "x9", proc: node, seq: 6, global: 6),
+            Fixture.open(h + "/.npmrc", proc: node3, seq: 5, global: 5),
+            Fixture.create(h + "/.npm/_cacache/tmp", name: "x9", proc: node3, seq: 6, global: 6),
         ])
         #expect(found.map(\.severity) == [.medium])
         #expect(found.first?.categories == [.sshKey])
@@ -148,5 +151,55 @@ extension NoiseTests {
             Fixture.open(h + "/.aws/credentials", proc: script, seq: 4, global: 4, time: "2026-12-14T04:18:53.000000000Z"),
         ])
         #expect(engine.drain().incidents.filter { $0.kind == .unattributed }.count == 4)
+    }
+}
+
+extension NoiseTests {
+    @Test func onlyApplesOwnKeychainUsersAreAPIUse() throws {
+        let p = TrustPolicy()
+        func trust(_ id: String, platform: Bool = true, team: String? = nil, path: String = "/usr/libexec/x") -> Trust {
+            p.classify(ProcessIdentity(executablePath: path, signingID: id, teamID: team, platformBinary: platform, pid: 1),
+                       category: .keychainFile, path: h + "/Library/Keychains/login.keychain-db")
+        }
+        #expect(trust("com.apple.sharingd") == TrustPolicy.keychainAPI)
+        #expect(trust("com.apple.mail") == TrustPolicy.keychainAPI)
+        // Tools that could send the raw file away, interpreters, and any third-party program: judged as usual.
+        for tool in ["com.apple.curl", "com.apple.nc", "com.apple.scp", "com.apple.cat", "com.apple.osascript", "com.apple.python3",
+                     "com.apple.perl5.34", "com.apple.zsh"] {
+            #expect(trust(tool) == .none, "\(tool)")
+        }
+        #expect(trust("python3", path: "/usr/bin/python3") == .none)
+        #expect(trust("com.google.Chrome", platform: false, team: "EQHXZ8M8AV") == .none)
+    }
+}
+
+extension NoiseTests {
+    @Test func aLaterKeychainReadDoesNotHideAnEarlierKeyRead() throws {
+        // node reads an SSH key, then the keychain, then writes an unrelated file: still the SSH key, medium.
+        let found = try copies([
+            Fixture.open(h + "/.ssh/id_ed25519", proc: node, seq: 1, global: 1),
+            Fixture.open(keychain, proc: node, seq: 2, global: 2),
+            Fixture.create("/private/tmp/stage", name: "a1", proc: node, seq: 3, global: 3),
+        ])
+        #expect(found.map(\.categories) == [[.sshKey]])
+    }
+
+    @Test func aFolderMerelyNamedCacheIsNotACache() throws {
+        let found = try copies([
+            Fixture.open(h + "/.ssh/id_ed25519", proc: node, seq: 1, global: 1),
+            Fixture.create("/private/tmp/x/Cache", name: "a1", proc: node, seq: 2, global: 2),
+        ])
+        #expect(found.count == 1)
+    }
+}
+
+extension NoiseTests {
+    @Test func cloningOrMovingTheKeychainIsNeverAPIUse() throws {
+        let finder = Fixture.Proc(path: "/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder", signingID: "com.apple.finder", pid: 570)
+        let found = try copies([
+            Fixture.clone(keychain, toDir: "/private/tmp/x", name: "k", proc: finder, seq: 1, global: 1),
+            Fixture.rename(keychain, toDir: "/private/tmp/y", name: "k", proc: finder, seq: 2, global: 2),
+        ])
+        #expect(found.count == 2)
     }
 }

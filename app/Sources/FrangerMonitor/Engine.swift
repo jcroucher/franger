@@ -42,7 +42,7 @@ public final class MonitorEngine {
     var groupReported: [String: Int] = [:] // "pid:N" / "parent:N" → kinds already reported
     var unattributedPids: Set<Int> = []
     var recent: [String: Date] = [:]
-    var lastRead: [Int: SensitiveAccess] = [:] // pid → its latest unexpected read of a credential file
+    var lastRead: [Int: [SensitiveAccess]] = [:] // pid → its last few reads of credential files, within copyWindow
     var pending: [SensitiveAccess] = []
     var pendingIncidents: [(Incident, String)] = []
     var pendingBaseline: Set<String> = []
@@ -160,8 +160,14 @@ public final class MonitorEngine {
         learn(access)
         // Keychain API use is expected, but a copy of the file afterwards still isn't.
         if e.kind == .open, !e.write, !t.isExpected || t == TrustPolicy.keychainAPI, top.category.isCredentialStore || top.category == .dotenv {
-            lastRead[e.process.pid] = access
-            if lastRead.count > config.maxGroups { lastRead = lastRead.filter { e.time.timeIntervalSince($0.value.time) < config.copyWindow } }
+            // A few recent reads per process, so a later read (say the keychain) can't hide an SSH key read just before.
+            var reads = lastRead[e.process.pid, default: []].filter { e.time.timeIntervalSince($0.time) < config.copyWindow }
+            reads.append(access)
+            if reads.count > 4 { reads.removeFirst(reads.count - 4) }
+            lastRead[e.process.pid] = reads
+            if lastRead.count > config.maxGroups {
+                lastRead = lastRead.filter { e.time.timeIntervalSince($0.value.last?.time ?? .distantPast) < config.copyWindow }
+            }
         }
     }
 
@@ -173,11 +179,11 @@ public final class MonitorEngine {
     /// - otherwise not reported: apps that use the keychain or read their package config write their own files
     ///   straight after all the time (the keychain saving itself, caches, npm's cache).
     func possibleCopy(_ e: AccessEvent, to destination: String) {
-        guard let read = lastRead[e.process.pid] else { return }
-        let gap = e.time.timeIntervalSince(read.time)
-        guard gap >= 0, gap < config.copyWindow else { return }
-        let strength = copyStrength(of: read, to: destination, by: e.process)
-        guard strength != .none else { return }
+        let fresh = (lastRead[e.process.pid] ?? []).filter { let gap = e.time.timeIntervalSince($0.time); return gap >= 0 && gap < config.copyWindow }
+        // The strongest match, the most sensitive kind first on a tie (an SSH key over the keychain).
+        let scored = fresh.map { ($0, copyStrength(of: $0, to: destination, by: e.process)) }.filter { $0.1 != .none }
+        guard let (read, strength) = scored.max(by: { ($0.1.rank, Self.fileCredentials.contains($0.0.category) ? 1 : 0)
+                                                    < ($1.1.rank, Self.fileCredentials.contains($1.0.category) ? 1 : 0) }) else { return }
         lastRead[e.process.pid] = nil
         guard !excluded(e.process.accessorKey, read.category, at: e.time) else { return }
         var a = read
@@ -201,7 +207,10 @@ public final class MonitorEngine {
                                          "com.apple.zip", "com.apple.dd", "com.apple.scp", "com.apple.sftp", "com.apple.gzip",
                                          "com.apple.tee", "com.apple.sqlite3", "com.apple.pax", "com.apple.cpio"]
 
-    enum CopyStrength { case none, weak, strong }
+    enum CopyStrength {
+        case none, weak, strong
+        var rank: Int { switch self { case .none: 0; case .weak: 1; case .strong: 2 } }
+    }
     /// Credentials stolen as files, where a copy under any name is worth a medium report.
     static let fileCredentials: Set<AssetCategory> = [.sshKey, .envKeys, .cloudCredentials]
 
@@ -213,14 +222,15 @@ public final class MonitorEngine {
         if trust.ownContainer(of: p, path: destination) != nil { return .none }
         let name = dst.lastPathComponent.lowercased()
         if Self.archiveExtensions.contains((name as NSString).pathExtension) || name.contains(src.lastPathComponent.lowercased()) { return .strong }
-        guard Self.fileCredentials.contains(read.category), !Self.isCache(destination) else { return .none }
+        guard Self.fileCredentials.contains(read.category), !isCache(destination) else { return .none }
         return .weak
     }
 
-    /// Cache folders apps write to constantly.
-    static func isCache(_ path: String) -> Bool {
-        path.contains("/Library/Caches/") || path.contains("/Cache/") || path.contains("/Caches/") || path.contains("/GPUCache/")
-            || path.contains("/Code Cache/") || path.range(of: #"^/private/var/folders/[^/]+/[^/]+/C/"#, options: .regularExpression) != nil
+    /// The cache folders apps write to constantly: the user's Library/Caches and the per-user cache folder in
+    /// /var/folders (…/C/). Anchored, so a folder merely named "Cache" elsewhere doesn't count.
+    func isCache(_ path: String) -> Bool {
+        path.hasPrefix(trust.home + "/Library/Caches/")
+            || path.range(of: #"^/private/var/folders/[^/]+/[^/]+/C/"#, options: .regularExpression) != nil
     }
 
     func responsiblePath(_ p: ProcessIdentity) -> String? {
@@ -366,7 +376,9 @@ public final class MonitorEngine {
                   "Only Franger should open \(path) (Franger's keys, history and monitor database). The keys there are wrapped, but this is worth checking.",
                   a, origin: origin)
         }
-        if a.kind.isCopyOrMove && (a.category.isCredentialStore || a.category == .dotenv) && !a.trust.isExpected {
+        // Keychain API use covers opening the file, never copying or moving it.
+        if a.kind.isCopyOrMove && (a.category.isCredentialStore || a.category == .dotenv)
+            && (!a.trust.isExpected || a.trust == TrustPolicy.keychainAPI) {
             let verb = a.kind == .rename ? "moved" : "copied"
             let to = a.destination.map { " to \(PathDisplay.familiar($0))" } ?? ""
             raise(.copied, a.kind == .rename ? .medium : .high, "\(a.category.label) \(verb) by \(who)",

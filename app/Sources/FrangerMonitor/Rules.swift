@@ -230,6 +230,21 @@ public struct TrustPolicy: Sendable {
 
     public static let keychainAPI = Trust.owner("the macOS keychain")
 
+    /// Apple-signed tools that read or send arbitrary files: never keychain API use.
+    public static let generalPurposeTools: Set<String> = [
+        "com.apple.curl", "com.apple.nc", "com.apple.scp", "com.apple.sftp", "com.apple.ssh", "com.apple.rsync", "com.apple.cp",
+        "com.apple.cat", "com.apple.ditto", "com.apple.bsdtar", "com.apple.zip", "com.apple.gzip", "com.apple.dd", "com.apple.base64",
+        "com.apple.openssl", "com.apple.sqlite3", "com.apple.xxd", "com.apple.hexdump", "com.apple.strings", "com.apple.tee",
+        "com.apple.mv", "com.apple.osascript", "com.apple.security", "com.apple.ftp", "com.apple.mail.cli", "com.apple.pax",
+        "com.apple.cpio", "com.apple.head", "com.apple.tail", "com.apple.less", "com.apple.more", "com.apple.od", "com.apple.uuencode",
+    ]
+
+    static func isInterpreter(_ id: String) -> Bool {
+        ["com.apple.perl", "com.apple.python", "com.apple.ruby", "com.apple.bash", "com.apple.zsh", "com.apple.sh", "com.apple.ksh",
+         "com.apple.tcsh", "com.apple.csh", "com.apple.dash", "com.apple.osascript", "com.apple.jsc", "com.apple.tclsh"]
+            .contains { id == $0 || (id.hasPrefix($0) && id.dropFirst($0.count).first.map { $0.isNumber || $0 == "." } == true) }
+    }
+
     /// An app reading inside its own sandbox container (<home>/Library/Containers/<its ID>/), or a helper of it
     /// (com.microsoft.teams2.helper in com.microsoft.teams2's). A signing ID alone proves nothing (any developer can
     /// pick any ID, and ad-hoc programs any at all), so the program's team must match the team of the installed
@@ -263,10 +278,13 @@ public struct TrustPolicy: Sendable {
     public func classify(_ p: ProcessIdentity, category: AssetCategory, path: String? = nil) -> Trust {
         if isFranger(p) { return .franger }
         if let path, category != .frangerData, let id = ownContainer(of: p, path: path) { return .owner(id) }
-        // Every app that uses the keychain API opens the keychain file itself, and macOS asks before an app reads an
-        // item it hasn't been allowed. A signed program doing so is API use; an unsigned one, a copy of the file
-        // (possibleCopy) and `security dump-keychain`-style launches (StealerRules) are still reported.
-        if category == .keychainFile, p.teamID != nil || p.platformBinary { return Self.keychainAPI }
+        // Apple's apps and services open the keychain file through the keychain API all the time, and macOS asks
+        // before an app reads an item it hasn't been allowed. Apple's general-purpose tools (which could carry the
+        // raw file away: curl -F file=@…, nc, scp) and script interpreters are not API use, nor is any third-party
+        // program (a stealer can be Developer ID signed). Copies (possibleCopy) and dump-keychain-style launches
+        // (StealerRules) are reported either way.
+        if category == .keychainFile, p.platformBinary, let id = p.signingID, !Self.generalPurposeTools.contains(id),
+           StealerRules.runtime(forExecutable: p.executablePath) == nil, !Self.isInterpreter(id) { return Self.keychainAPI }
         if p.platformBinary, let s = p.signingID, let n = platformIndexers[s] { return .platformIndexer(n) }
         if let t = p.teamID, !p.platformBinary, let n = securitySoftware[t] { return .securitySoftware(n) }
         if category == .frangerData { return .none } // no app other than Franger owns Franger's key store
