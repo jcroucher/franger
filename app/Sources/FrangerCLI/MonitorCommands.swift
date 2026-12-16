@@ -40,12 +40,13 @@ func runMonitorCommand(_ args: [String]) -> Int32? {
         case "status": return try monitorStatus(all: a.dropFirst().contains("--all"))
         case "clear":
             let store = try MonitorStore()
-            // Who asked is the program that started frangerctl, by its real path: not something it can claim.
+            // Where it was run from: the program that started frangerctl, by its real path. Not proof of who asked
+            // (anything can start frangerctl), so it's labelled unverified.
             let parent = Int(getppid())
             var buf = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
             let path = proc_pidpath(Int32(parent), &buf, UInt32(buf.count)) > 0
                 ? String(decoding: buf.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self) : "an unknown program"
-            try store.clearIncidents(by: IncidentResponse.visible("\(path) (pid \(parent))"))
+            try store.clearIncidents(by: IncidentResponse.visible("frangerctl, run from \(path) (pid \(parent); not verified)"))
             print("Alerts cleared. They're kept, not deleted: `frangerctl monitor status --all` lists them.")
             return 0
         case "respond": return try monitorRespond(Array(a.dropFirst()))

@@ -205,10 +205,12 @@ public final class MonitorStore {
     /// Adds an incident, or folds it into the same one seen within `window` (count, last seen, paths).
     func upsert(_ i: Incident, dedupe: String, window: TimeInterval) throws -> Bool {
         var existing: (Int64, Int, String)?
-        // Never folds into an incident from before the list was cleared: new activity starts a new one.
-        let floor = max(i.lastSeen.timeIntervalSince1970 - window, (try clearedAt()?.timeIntervalSince1970).map { $0 + 0.0005 } ?? 0)
-        try query("SELECT id, count, paths FROM incidents WHERE dedupe = ? AND last_seen >= ? ORDER BY last_seen DESC LIMIT 1",
-                  [.text(dedupe), .real(floor)]) { existing = ($0.int64(0), $0.int(1), $0.text(2)) }
+        // Never folds into an incident from before the list was cleared (by row): new activity starts a new one.
+        // The clearing record itself always folds.
+        let floor = window.isInfinite ? 0 : i.lastSeen.timeIntervalSince1970 - window
+        let minID = dedupe == Self.clearedDedupe ? 0 : try clearedID()
+        try query("SELECT id, count, paths FROM incidents WHERE dedupe = ? AND last_seen >= ? AND id > ? ORDER BY last_seen DESC LIMIT 1",
+                  [.text(dedupe), .real(floor), .int(minID)]) { existing = ($0.int64(0), $0.int(1), $0.text(2)) }
         if let (id, count, paths) = existing {
             // At most 20 paths, by priority: canonical credential files (id_ed25519, login.keychain-db, ...), then the
             // first 10 already recorded (earlier evidence is never pushed out by later reads), then other well-known
@@ -271,8 +273,15 @@ public final class MonitorStore {
     /// them. Nothing is deleted (the incidents and the access history stay, `includeCleared` shows them), and the
     /// clearing is itself recorded as an incident, so something clearing the list to hide its tracks shows up.
     public func clearIncidents(by who: String, now: Date = Date()) throws {
+      try transaction {
+        // By row, not by time: everything stored up to now is hidden; anything written after (whatever its event
+        // time, e.g. a flush that was in flight) stays visible.
         let hidden = try incidents(limit: 100_000).filter { $0.title != Self.clearedTitle }
+        guard !hidden.isEmpty else { return } // nothing to hide, nothing to record
         let high = hidden.filter { $0.severity == .high }.count
+        var maxID: Int64 = 0
+        try query("SELECT COALESCE(MAX(id), 0) FROM incidents", []) { maxID = $0.int64(0) }
+        try setMeta("incidents_cleared_id", String(maxID))
         try setMeta("incidents_cleared_at", String(now.timeIntervalSince1970))
         let t = now.addingTimeInterval(0.001)
         // Medium when it hid high alerts: clearing those is exactly what malware would want.
@@ -281,20 +290,27 @@ public final class MonitorStore {
                             + "They're kept, not deleted: `frangerctl monitor status --all` lists them. If you didn't clear them, check what else ran.",
                          firstSeen: t, lastSeen: t, count: 1, accessorKey: "franger-settings", categories: [], paths: [],
                          process: ProcessIdentity(executablePath: who, pid: 0), responsiblePath: nil, origin: nil)
-        _ = try upsert(i, dedupe: "settings-changed|cleared|\(now.timeIntervalSince1970)", window: 0)
+        // One record for all clearings: it keeps the highest severity and counts them, so repeated clears can't
+        // push it out of view.
+        _ = try upsert(i, dedupe: Self.clearedDedupe, window: .infinity)
+      }
     }
+
+    static let clearedDedupe = "settings-changed|alerts-cleared"
+
+    func clearedID() throws -> Int64 { try meta("incidents_cleared_id").flatMap { Int64($0) } ?? 0 }
 
     static let clearedTitle = "Alerts cleared"
 
     /// Incidents since the list was last cleared; the record of each clearing always stays in the list.
     public func incidents(limit: Int = 100, includeCleared: Bool = false) throws -> [Incident] {
         var out: [Incident] = []
-        let since = includeCleared ? 0 : (try clearedAt()?.timeIntervalSince1970 ?? 0)
+        let since = includeCleared ? 0 : try clearedID()
         try query("""
             SELECT id, kind, severity, title, detail, first_seen, last_seen, count, accessor, categories, paths,
                 exe, signing_id, team_id, platform, adhoc, cdhash, pid, ppid, rpid, rpath, origin, behaviour
-                FROM incidents WHERE last_seen > ? OR (kind = 'settings-changed' AND title = ?) ORDER BY last_seen DESC LIMIT ?
-            """, [.real(since), .text(Self.clearedTitle), .int(Int64(limit))]) { r in
+                FROM incidents WHERE id > ? OR dedupe = ? ORDER BY (dedupe = ?) DESC, last_seen DESC LIMIT ?
+            """, [.int(since), .text(Self.clearedDedupe), .text(Self.clearedDedupe), .int(Int64(limit))]) { r in
             out.append(Incident(id: r.int64(0), kind: Incident.Kind(rawValue: r.text(1)) ?? .unattributed,
                                 severity: Incident.Severity(rawValue: r.int(2)) ?? .low, title: r.text(3), detail: r.text(4),
                                 firstSeen: r.date(5), lastSeen: r.date(6), count: r.int(7), accessorKey: r.text(8),

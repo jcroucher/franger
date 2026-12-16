@@ -117,8 +117,7 @@ public final class MonitorEngine {
             // Which `security` process ran a recognised lookup: only its keychain opens count as API use. A later exec
             // in the same pid replaces the image, so the mark goes with it.
             // An own-token read counts only when no script code launched it (behaviour() reports it otherwise).
-            let ownToken = e.behaviour == .keychainOwnToken
-                && lineage.origin(of: e.process.pid, live: config.liveProcessLookup)?.runtime == nil
+            let ownToken = e.behaviour == .keychainOwnToken && launchedByTokenOwner(e)
             if e.behaviour == .keychainLookup || ownToken {
                 securityLookups.insert(e.process.pid)
                 if securityLookups.count > config.maxRecent { securityLookups.removeAll() }
@@ -286,6 +285,15 @@ public final class MonitorEngine {
         return 0
     }
 
+    /// Whether a `security` launch reading a tool's own token was started by that tool: its parent is gh, or it runs
+    /// inside Claude Code (whose agent lineage Franger tracks), with no script runtime in between.
+    func launchedByTokenOwner(_ e: AccessEvent) -> Bool {
+        guard lineage.origin(of: e.process.pid, live: config.liveProcessLookup)?.runtime == nil else { return false }
+        let parent = e.process.ppid.flatMap { processNames[$0] }.map { ($0 as NSString).lastPathComponent }
+        if parent == "gh" { return true }
+        return lineage.agent(of: e.process.pid, live: config.liveProcessLookup)?.name == "Claude Code"
+    }
+
     func sweepKey(_ p: ProcessIdentity, _ c: AssetCategory) -> String { "\(p.pid)|\(p.accessorKey)|\(c.rawValue)" }
 
     /// Whether this process (this program, not a later one reusing the pid) was seen sweeping this kind recently.
@@ -401,7 +409,10 @@ public final class MonitorEngine {
         case .keychainHidden: severity = via == nil ? .medium : .high
         case .keychainLookup: return // a marker for the keychain opens that follow, never an incident
         case .keychainOwnToken:
-            guard via != nil else { return } // the tool itself (or you): its own token
+            // Quiet only when the tool that owns the token launched it, with no script code in between; otherwise
+            // it's a printed password like any other (reported under script code or an agent).
+            if via == nil, launchedByTokenOwner(e) { return }
+            guard via != nil || lineage.agent(of: e.process.pid, live: config.liveProcessLookup) != nil else { return }
             severity = .high
         }
         let exe = e.paths.first?.path ?? e.process.executablePath

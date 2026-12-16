@@ -533,13 +533,20 @@ extension NoiseTests {
         _ = try store.upsert(inc(1000), dedupe: "same", window: 600)
         try store.clearIncidents(by: "a test", now: Date(timeIntervalSince1970: 1100))
         #expect(try store.incidents().map(\.title) == ["Alerts cleared"])
-        // A second clear keeps the first one's record.
-        try store.clearIncidents(by: "a test", now: Date(timeIntervalSince1970: 1150))
-        #expect(try store.incidents().filter { $0.title == "Alerts cleared" }.count == 2)
+        // Clearing again with nothing new records nothing.
+        try store.clearIncidents(by: "a test", now: Date(timeIntervalSince1970: 1110))
+        #expect(try store.incidents().first?.count == 1)
         // Within the fold window, but after clearing: a new incident with a fresh count.
         _ = try store.upsert(inc(1200), dedupe: "same", window: 600)
-        let shown = try store.incidents()
-        #expect(shown.first { $0.title == "old" }?.count == 1)
+        #expect(try store.incidents().first { $0.title == "old" }?.count == 1)
+        // A flush written after the clear with an older event time still shows (clearing goes by row).
+        _ = try store.upsert(inc(900), dedupe: "other", window: 600)
+        #expect(try store.incidents().contains { $0.firstSeen == Date(timeIntervalSince1970: 900) })
+        // A second real clear folds into the one record, which stays at the top.
+        try store.clearIncidents(by: "a test", now: Date(timeIntervalSince1970: 1300))
+        let after = try store.incidents()
+        #expect(after.map(\.title) == ["Alerts cleared"])
+        #expect(after.first?.count == 2)
         #expect(try store.incidents(includeCleared: true).count == 4)
     }
 
@@ -563,5 +570,25 @@ extension NoiseTests {
         _ = claude
         let found = try run(lines).drain().incidents
         #expect(found.contains { $0.behaviour == .keychainSecretRead }, "\(found.map(\.title))")
+    }
+}
+
+extension NoiseTests {
+    @Test func ownTokenReadsAreQuietOnlyFromTheOwningTool() throws {
+        let args = ["security", "find-generic-password", "-s", "gh:github.com", "-wa", "me"]
+        let gh = Fixture.Proc(path: "/opt/homebrew/bin/gh", signingID: "gh", platform: false, flags: 0x2, pid: 900, ppid: 1)
+        let fromGh = try run([
+            Fixture.exec("/opt/homebrew/bin/gh", args: ["gh", "auth", "status"], proc: Fixture.Proc(path: "/bin/zsh", signingID: "com.apple.zsh", pid: 900, ppid: 1), seq: 1, global: 1),
+            Fixture.exec("/usr/bin/security", args: args, proc: Fixture.Proc(path: "/opt/homebrew/bin/gh", signingID: "gh", platform: false, flags: 0x2, pid: 901, ppid: 900), seq: 2, global: 2),
+        ]).drain().incidents
+        _ = gh
+        #expect(!fromGh.contains { $0.kind == .stealerBehaviour })
+        // The same command from an agent's shell (parent zsh, not gh) is a printed password.
+        let fromAgent = try run([
+            Fixture.exec("/fixture/bin/codex", args: ["codex"], proc: Fixture.Proc(path: "/bin/zsh", signingID: "com.apple.zsh", pid: 910), seq: 1, global: 1),
+            Fixture.exec("/bin/zsh", args: ["zsh"], proc: Fixture.Proc(path: "/fixture/bin/codex", signingID: "codex", platform: false, flags: 0x2, pid: 911, ppid: 910), seq: 2, global: 2),
+            Fixture.exec("/usr/bin/security", args: args, proc: Fixture.Proc(path: "/bin/zsh", signingID: "com.apple.zsh", pid: 912, ppid: 911), seq: 3, global: 3),
+        ]).drain().incidents
+        #expect(fromAgent.contains { $0.behaviour == .keychainOwnToken }, "\(fromAgent.map(\.title))")
     }
 }

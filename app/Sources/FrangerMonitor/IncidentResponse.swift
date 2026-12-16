@@ -124,6 +124,14 @@ public enum IncidentResponse {
                                items: familiar(paths(.keychainFile)), commands: [], links: []))
         }
 
+        if behaviours.contains(.keychainOwnToken) {
+            steps.append(.init(id: "tokens", title: "Revoke the login tokens that were read",
+                               detail: "Script code printed the login token Claude Code or GitHub's gh keeps in the Keychain. Revoke it: sign gh out and back in (`gh auth logout`, then `gh auth login`) and check GitHub's list of authorised apps and tokens; sign Claude Code out (`/logout`) and back in.",
+                               items: [], commands: ["gh auth logout", "gh auth login"],
+                               links: [.init(title: "GitHub: authorised apps", url: "https://github.com/settings/applications"),
+                                       .init(title: "GitHub: tokens", url: "https://github.com/settings/tokens")]))
+        }
+
         // 4. Browser sessions.
         if categories.contains(.browserSecrets) {
             let saved = paths(.browserSecrets).contains { $0.hasSuffix("/Login Data") || $0.hasSuffix("/logins.json") || $0.hasSuffix("/key4.db") }

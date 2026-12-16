@@ -101,7 +101,7 @@ public enum StealerRules {
             if interactive || i >= lower.count { return .keychainHidden }
             let command = lower[i], options = lower[(i + 1)...]
             if command == "dump-keychain" || command == "export" { return .keychainDump } // export writes items out
-            guard understood else { return nil } // an option Franger doesn't know: no lookup trust
+            // An option Franger doesn't know withholds the trusted results below (lookup, own token), nothing else.
             if command == "find-generic-password" || command == "find-internet-password" {
                 let shows = options.contains { o in
                     guard o.hasPrefix("-"), !o.hasPrefix("--") else { return false }
@@ -110,11 +110,11 @@ public enum StealerRules {
                 // A tool reading its own token by its own service name is a lookup, not a secret grab: Claude Code
                 // ("Claude Code-credentials") and gh ("gh:github.com"). Any other printed password is reported
                 // when an agent or script code does it.
-                if shows, command == "find-generic-password", let service = ownTokenService(Array(rest[(i + 1)...])),
+                if shows, understood, command == "find-generic-password", let service = ownTokenService(Array(rest[(i + 1)...])),
                    ownTokenServices.contains(service.lowercased()) { return .keychainOwnToken }
                 if shows { return .keychainSecretRead }
             }
-            if keychainLookups.contains(command) || command.hasPrefix("find-") { return .keychainLookup }
+            if understood, keychainLookups.contains(command) || command.hasPrefix("find-") { return .keychainLookup }
         }
         if names.contains("dscl"), lower.contains("-authonly") { return .passwordCheck }
         if names.contains("xattr") {
