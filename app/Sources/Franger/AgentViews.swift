@@ -5,6 +5,7 @@ import SwiftUI
 
 /// Franger's own SSH agent: Secure Enclave keys, their policies, routing hosts to it, lockdown and recent requests.
 struct FrangerAgentCard: View {
+    let usage: [String: SigningLog.Usage]
     @Environment(AppModel.self) private var model
     @State private var creating = false
     @State private var editing: SecureEnclaveProvider.StoredKey?
@@ -43,7 +44,7 @@ struct FrangerAgentCard: View {
                     VStack(spacing: 0) {
                         ForEach(Array(host.keys.enumerated()), id: \.element.id) { i, k in
                             if i > 0 { Divider().opacity(0.5) }
-                            AgentKeyRow(key: k, policy: host.policies.policy(for: k.id), identity: host.provider.identity(k),
+                            AgentKeyRow(usage: usage[host.provider.identity(k).fingerprint], key: k, policy: host.policies.policy(for: k.id), identity: host.provider.identity(k),
                                         edit: { editing = k }, delete: { deleting = k })
                         }
                     }
@@ -87,6 +88,8 @@ struct FrangerAgentCard: View {
 }
 
 struct AgentKeyRow: View {
+    @State private var renaming = false
+    let usage: SigningLog.Usage?
     let key: SecureEnclaveProvider.StoredKey
     let policy: KeyPolicy
     let identity: AgentIdentity
@@ -99,12 +102,23 @@ struct AgentKeyRow: View {
                 Text(verbatim: key.name).fontWeight(.medium)
                 Text(verbatim: identity.fingerprint).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
                 Text(policySummary).font(.caption).foregroundStyle(.secondary)
+                let activity = SSHKeyActivity(created: key.created, scanned: nil, usage: usage)
+                DisclosureGroup {
+                    SSHActivityRows(activity: activity).padding(.vertical, 6)
+                } label: {
+                    Text(verbatim: "Created " + key.created.formatted(date: .abbreviated, time: .omitted) + " · " + activity.summary)
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             }
             Spacer()
             Button("Copy Public Key") {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(SSHEncoding.publicLine(identity.blob, comment: key.name), forType: .string)
             }
+            Button("Rename…") { renaming = true }
+                .sheet(isPresented: $renaming) {
+                    RenameSSHKeySheet(key: nil, storedID: key.id, current: key.name) {}
+                }
             Button("Policy…", action: edit)
             Button(role: .destructive, action: delete) { Image(systemName: "trash") }.help("Delete this key")
         }

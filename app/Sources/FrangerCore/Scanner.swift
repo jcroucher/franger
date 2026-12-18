@@ -90,7 +90,7 @@ public enum Scanner {
     /// `progress` is called from the scanning thread (and, during the secret scan, from its worker threads).
     /// `settings`: checks turned off don't run; ignored files are left out of findings (ScanSettings.apply).
     public static func run(roots: [String], registry: PackageRegistry? = nil, settings: ScanSettings = ScanSettings(),
-                           progress: @escaping @Sendable (ScanProgress) -> Void = { _ in }) -> ScanResult {
+                           additionalKeyPaths: [String] = [], progress: @escaping @Sendable (ScanProgress) -> Void = { _ in }) -> ScanResult {
         let report = Reporter(progress)
         var r = ScanResult()
         r.roots = roots.map { ($0 as NSString).resolvingSymlinksInPath }
@@ -105,7 +105,7 @@ public enum Scanner {
         r.checkedShellHistory = settings.isOn(.shellHistory)
         r.credentials = CredentialInventory.scan(home: CredentialInventory.defaultHome, includeHistory: r.checkedShellHistory)
         report.step(steps[4])
-        r.ssh = SSHInventory.scan()
+        r.ssh = SSHInventory.scan(additionalKeyPaths: additionalKeyPaths)
         report.step(steps[5])
         let remoteLogin = r.auditChecks.first { $0.key == "ssh" }.flatMap { $0.status == .unknown ? nil : $0.status == .warning }
         r.auditSections = [StartupAudit.run(remoteLoginOn: remoteLogin), PrivacyPermissions.run()]

@@ -375,3 +375,76 @@ public struct SigningLog: Sendable {
         return data.split(separator: 10).suffix(limit).compactMap { try? dec.decode(Entry.self, from: Data($0)) }
     }
 }
+
+extension SigningLog {
+    public struct Usage: Sendable {
+        public let firstRequest: Date
+        public let lastSignature: Entry?
+    }
+
+    /// Use the whole available log, including signatures older than the recent activity list.
+    /// A denied request establishes that Franger saw the key, but never counts as a use.
+    public func usage() -> [String: Usage] {
+        var result: [String: Usage] = [:]
+        // Stream a fixed snapshot of the append-only log. Keep one summary per key.
+        let fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { return result }
+        let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? file.close() }
+        var st = stat()
+        guard fstat(fd, &st) == 0, st.st_mode & S_IFMT == S_IFREG else { return result }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        func consume(_ line: Data) {
+            guard let entry = try? decoder.decode(Entry.self, from: line) else { return }
+            let old = result[entry.key]
+            var last = old?.lastSignature
+            switch Decision(rawValue: entry.decision) {
+            case .approved, .approvedByPolicy, .approvedByWindow:
+                if entry.time >= (last?.time ?? .distantPast) { last = entry }
+            default: break
+            }
+            result[entry.key] = Usage(firstRequest: min(old?.firstRequest ?? entry.time, entry.time), lastSignature: last)
+        }
+        var remaining = Int(st.st_size)
+        var line = Data()
+        var oversized = false
+        while remaining > 0, let chunk = try? file.read(upToCount: min(remaining, 65536)), !chunk.isEmpty {
+            remaining -= chunk.count
+            var start = chunk.startIndex
+            for end in chunk.indices where chunk[end] == 10 {
+                if !oversized {
+                    line.append(chunk[start..<end])
+                    consume(line)
+                }
+                oversized = false
+                line.removeAll(keepingCapacity: true)
+                start = end + 1
+            }
+            if line.count + chunk.count - start > 65536 { oversized = true }
+            if !oversized { line.append(chunk[start...]) }
+        }
+        return result
+    }
+
+    public enum UsageFilter: String, CaseIterable, Sendable {
+        case all = "All keys"
+        case days90 = "No use observed · 90 days"
+        case months6 = "No use observed · 6 months"
+        case months12 = "No use observed · 12 months"
+        case unobserved = "No recorded signatures"
+
+        public func includes(firstSeen: Date?, lastUse: Date?, now: Date = Date(), calendar: Calendar = .current) -> Bool {
+            let offset: DateComponents
+            switch self {
+            case .all: return true
+            case .unobserved: return lastUse == nil
+            case .days90: offset = DateComponents(day: -90)
+            case .months6: offset = DateComponents(month: -6)
+            case .months12: offset = DateComponents(month: -12)
+            }
+            guard let cutoff = calendar.date(byAdding: offset, to: now), let observed = lastUse ?? firstSeen else { return false }
+            return observed <= cutoff
+        }
+    }
+}

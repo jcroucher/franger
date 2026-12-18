@@ -99,3 +99,19 @@ import Testing
         return (p.terminationStatus, String(decoding: out, as: UTF8.self))
     }
 }
+
+extension SecureEnclaveAndKnownHostsTests {
+    @Test func renamingStoredKeyPreservesIdentityAndHandle() throws {
+        let dir = try tempDir()
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        let provider = SecureEnclaveProvider(path: dir + "/keys.json")
+        let key = SecureEnclaveProvider.StoredKey(id: "fixture", name: "old", handle: Data([1,2,3]),
+            publicKey: Data(repeating: 4, count: 65), protection: .touchIDEveryUse, created: Date(timeIntervalSince1970: 123))
+        try provider.save([key])
+        try provider.rename(key.id, to: "Work laptop")
+        let new = try #require(provider.stored().first)
+        #expect(new.name == "Work laptop")
+        #expect(new.id == key.id && new.handle == key.handle && new.publicKey == key.publicKey && new.created == key.created)
+        #expect(throws: Error.self) { try provider.rename(key.id, to: "   ") }
+    }
+}

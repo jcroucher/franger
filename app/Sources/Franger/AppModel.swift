@@ -107,6 +107,23 @@ final class AppModel {
     var registry: PackageRegistry? { registryChecks && DependencyInventory.enabled ? PackageRegistry() : nil }
     /// Franger's own SSH agent (off until the user turns it on).
     let agentHost = AgentHost()
+    private static let keyNamesPreference = "sshKeyNames." + (sandboxDirectory ?? "default")
+    private static let renamedPathsPreference = "renamedSSHPaths." + (sandboxDirectory ?? "default")
+    var renamedSSHPaths = UserDefaults.standard.stringArray(forKey: AppModel.renamedPathsPreference) ?? [] {
+        didSet { UserDefaults.standard.set(renamedSSHPaths, forKey: Self.renamedPathsPreference) }
+    }
+    var keyNames = UserDefaults.standard.dictionary(forKey: AppModel.keyNamesPreference) as? [String: String] ?? [:] {
+        didSet { UserDefaults.standard.set(keyNames, forKey: Self.keyNamesPreference) }
+    }
+
+    func storedKeyID(_ key: SSHInventory.Key) -> String? {
+        agentHost.keys.first { agentHost.provider.identity($0).fingerprint == key.fingerprint }?.id
+    }
+
+    func displayName(_ key: SSHInventory.Key) -> String {
+        if let id = storedKeyID(key), let stored = agentHost.keys.first(where: { $0.id == id }) { return stored.name }
+        return keyNames[key.id] ?? key.name
+    }
 
     init() {
         roots = Self.loadRoots()
@@ -272,6 +289,7 @@ final class AppModel {
         isScanning = true
         scanProgress = nil
         let roots = self.roots
+        let paths = renamedSSHPaths
         let registry = self.registry
         let settings = self.settings
         let report: @Sendable (ScanProgress) -> Void = { p in
@@ -283,7 +301,7 @@ final class AppModel {
         }
         Task {
             let (r, h) = await Task.detached(priority: .userInitiated) { () -> (ScanResult, HistoryState) in
-                var r = Scanner.run(roots: roots, registry: registry, settings: settings, progress: report)
+                var r = Scanner.run(roots: roots, registry: registry, settings: settings, additionalKeyPaths: paths, progress: report)
                 let h = HistoryState.record(&r)
                 return (r, h)
             }.value
@@ -305,7 +323,8 @@ final class AppModel {
         guard !isCheckingSSHAgents, result != nil else { return }
         isCheckingSSHAgents = true
         Task {
-            let report = await Task.detached(priority: .userInitiated) { SSHInventory.scan(agents: .all) }.value
+            let paths = renamedSSHPaths
+            let report = await Task.detached(priority: .userInitiated) { SSHLiveRefresh.observe(SSHInventory.scan(agents: .all, additionalKeyPaths: paths)) }.value
             if var r = result {
                 let firstSeen = Dictionary(r.findings.map { ($0.id, $0.firstSeen) }, uniquingKeysWith: { a, _ in a })
                 r.ssh = report
@@ -399,7 +418,8 @@ struct HistoryState: Sendable {
         var h = HistoryState()
         do {
             let store = try HistoryStore()
-            let saved = try store.lastScan()
+            var saved = try store.lastScan()
+            if let ssh = saved?.ssh { saved?.ssh = (try? store.observingSSH(ssh)) ?? ssh }
             h.scans = try store.recentScans()
             h.trackingSince = try store.trackingSince()
             h.activity = try store.recentActivity()
@@ -417,6 +437,7 @@ struct HistoryState: Sendable {
         if let ssh = r.ssh { applySSHChanges(&r, ssh) }
         do {
             let store = try HistoryStore()
+            if let ssh = r.ssh { r.ssh = try store.observingSSH(ssh) }
             let outcome = try store.record(r)
             r.findings = r.findings.map { f in outcome.firstSeen[f.id].map(f.withFirstSeen) ?? f }
             try store.saveLastScan(r) // shown at once on the next launch

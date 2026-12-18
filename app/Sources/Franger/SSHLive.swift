@@ -38,6 +38,11 @@ final class SSHLiveRefresh {
         return env["FRANGER_SNAPSHOT_DIR"] != nil && env["FRANGER_DATA_DIR"] == nil
     }
 
+    nonisolated static func observe(_ report: SSHInventory.Report) -> SSHInventory.Report {
+        guard !disabled else { return report }
+        return (try? HistoryStore().observingSSH(report)) ?? report
+    }
+
     private func changed() {
         pending?.cancel()
         pending = Task { [weak self] in
@@ -54,10 +59,11 @@ extension AppModel {
         guard result != nil, !isScanning else { return }
         Task {
             let history = settings.isOn(.shellHistory)
+            let paths = renamedSSHPaths
             let (report, credentials) = await Task.detached(priority: .utility) {
-                (SSHInventory.scan(), CredentialInventory.scan(home: CredentialInventory.defaultHome, includeHistory: history))
+                (SSHLiveRefresh.observe(SSHInventory.scan(additionalKeyPaths: paths)), CredentialInventory.scan(home: CredentialInventory.defaultHome, includeHistory: history))
             }.value
-            guard var r = result, !isScanning else { return }
+            guard var r = result, !isScanning, paths == renamedSSHPaths else { return }
             let firstSeen = Dictionary(r.findings.map { ($0.id, $0.firstSeen) }, uniquingKeysWith: { a, _ in a })
             r.ssh = report
             r.credentials = credentials

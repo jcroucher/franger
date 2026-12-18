@@ -84,9 +84,30 @@ public final class HistoryStore {
             CREATE INDEX IF NOT EXISTS events_scan ON events(scan_id);
             CREATE TABLE IF NOT EXISTS activity(id INTEGER PRIMARY KEY, at REAL NOT NULL, kind TEXT NOT NULL,
                 project TEXT NOT NULL, detail TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS ssh_observations(fingerprint TEXT PRIMARY KEY, first_seen REAL NOT NULL, last_seen REAL NOT NULL);
             CREATE TABLE IF NOT EXISTS last_scan(id INTEGER PRIMARY KEY CHECK (id = 1), saved_at REAL NOT NULL,
                 format INTEGER NOT NULL, body TEXT NOT NULL);
             """)
+    }
+
+    /// Track public fingerprints across renames and scans, never key data or private file paths.
+    public func observingSSH(_ report: SSHInventory.Report) throws -> SSHInventory.Report {
+        var result = report
+        var dates: [String: Date] = [:]
+        let time = report.scannedAt.timeIntervalSince1970
+        for fingerprint in Set(report.keys.compactMap(\.fingerprint)) {
+            let first = min(report.firstSeenByFingerprint?[fingerprint]?.timeIntervalSince1970 ?? time, time)
+            try query("""
+                INSERT INTO ssh_observations VALUES(?,?,?)
+                ON CONFLICT(fingerprint) DO UPDATE SET first_seen = min(first_seen, excluded.first_seen),
+                    last_seen = max(last_seen, excluded.last_seen)
+                RETURNING first_seen
+                """, [.text(fingerprint), .real(first), .real(time)]) { row in
+                dates[fingerprint] = Date(timeIntervalSince1970: row.real(0))
+            }
+        }
+        result.firstSeenByFingerprint = dates
+        return result
     }
 
     // MARK: - Last scan
@@ -263,6 +284,7 @@ public final class HistoryStore {
         try run("DELETE FROM scans WHERE started_at < ?", [.real(cutoff)])
         try run("DELETE FROM findings WHERE resolved_at IS NOT NULL AND resolved_at < ?", [.real(cutoff)])
         try run("DELETE FROM items WHERE removed_at IS NOT NULL AND removed_at < ?", [.real(cutoff)])
+        try run("DELETE FROM ssh_observations WHERE last_seen < ?", [.real(cutoff)])
         try run("DELETE FROM activity WHERE at < ?", [.real(cutoff)])
     }
 

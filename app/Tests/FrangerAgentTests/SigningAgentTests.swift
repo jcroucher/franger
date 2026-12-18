@@ -365,3 +365,37 @@ final class ScriptedApprover: Approver, @unchecked Sendable {
         #expect(try String(contentsOfFile: cfg, encoding: .utf8) == "Host y\n")
     }
 }
+
+extension SigningAgentTests {
+    @Test func usageCountsSuccessesBeyondTheRecentLogOnly() throws {
+        let rig = try Rig()
+        defer { rig.cleanup() }
+        let request = SigningRequest(key: rig.provider.identity, client: Rig.me, purpose: .login(user: "tester"),
+                                     destination: nil, forwarded: false, approvalWindow: nil)
+        let fp = request.key.fingerprint
+        rig.log.record(request, decision: .deniedByUser, reason: "")
+        #expect(rig.log.usage()[fp]?.lastSignature == nil)
+        for decision in [Decision.approved, .approvedByPolicy, .approvedByWindow] {
+            rig.log.record(request, decision: decision, reason: "")
+            #expect(rig.log.usage()[fp]?.lastSignature?.decision == decision.rawValue)
+        }
+        for _ in 0..<205 { rig.log.record(request, decision: .failed, reason: "") }
+        let usage = try #require(rig.log.usage()[fp])
+        #expect(usage.lastSignature?.decision == Decision.approvedByWindow.rawValue)
+        #expect(usage.lastSignature?.client.contains("ssh") == true)
+    }
+
+    @Test func usageFiltersDoNotAssumeNewKeysAreIdle() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let calendar = Calendar(identifier: .gregorian)
+        for (filter, interval) in [(SigningLog.UsageFilter.days90, DateComponents(day: -90)),
+                                   (.months6, DateComponents(month: -6)), (.months12, DateComponents(month: -12))] {
+            let cutoff = try #require(calendar.date(byAdding: interval, to: now))
+            #expect(filter.includes(firstSeen: cutoff, lastUse: nil, now: now, calendar: calendar))
+            #expect(!filter.includes(firstSeen: now, lastUse: nil, now: now, calendar: calendar))
+            #expect(!filter.includes(firstSeen: nil, lastUse: nil, now: now, calendar: calendar))
+            #expect(!filter.includes(firstSeen: cutoff, lastUse: cutoff.addingTimeInterval(1), now: now, calendar: calendar))
+        }
+        #expect(SigningLog.UsageFilter.unobserved.includes(firstSeen: nil, lastUse: nil))
+    }
+}

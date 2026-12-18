@@ -37,6 +37,7 @@ public enum SSHInventory {
         public let hasACL: Bool
         public let links: Int
         public let modified: Date?
+        public var created: Date? = nil
         // Optional so older saved scans still load. Require a fresh identity before trashing a file.
         var fileIdentity: String?
     }
@@ -78,6 +79,7 @@ public enum SSHInventory {
         public var isDefaultIdentity = false              // ssh tries it on every server unless told otherwise
         public var certificates: [Certificate] = []
         public var publicFileMismatch = false
+        public var applicationUses: [ApplicationUse]?
         public var blob: [UInt8]?                         // public key, wire format
 
         public var name: String {
@@ -135,6 +137,7 @@ public enum SSHInventory {
         /// Settings lines a fix may change (ForwardAgent, UseKeychain), with their file and line.
         public var configLines: [ConfigLine] = []
         public var scannedAt = Date()
+        public var firstSeenByFingerprint: [String: Date]?
 
         public init() {}
     }
@@ -171,6 +174,7 @@ public enum SSHInventory {
 
     public static func scan(home: String = CredentialInventory.defaultHome, environment: [String: String] = defaultEnvironment,
                             systemConfig: String? = defaultSystemConfig, agents query: AgentQuery = .safe,
+                            additionalKeyPaths: [String] = [],
                             decoys: @autoclosure () -> Set<String> = Canaries.hiddenKeyPaths()) -> Report {
         var r = Report()
         let sshDir = home + "/.ssh"
@@ -191,9 +195,6 @@ public enum SSHInventory {
         var paths: [String] = []
         if let names = try? FileManager.default.contentsOfDirectory(atPath: sshDir) {
             paths = names.sorted().filter { !skippedNames.contains($0) && !$0.hasPrefix(".") }.map { sshDir + "/" + $0 }
-            // Franger's own decoy key (still exactly as written) isn't one of your keys: never offer to fix or rotate it.
-            let decoys = decoys()
-            if !decoys.isEmpty { paths.removeAll { decoys.contains($0) } }
         }
         for e in cfg.entries where e.keyword == "identityfile" || e.keyword == "certificatefile" {
             guard let p = e.args.first.flatMap({ expand($0, home: home, environment: [:]) }) else { continue }
@@ -202,6 +203,22 @@ public enum SSHInventory {
             }
         }
 
+        // Check only the documented default files, even if the VM manager has no SSH Include.
+        for relative in appIdentities.keys.sorted() where !relative.hasPrefix(".ssh/") {
+            for suffix in ["", ".pub"] {
+                let path = home + "/" + relative + suffix
+                guard !paths.contains(path), let info = CredentialInventory.lstatInfo(path), info.isRegular,
+                      realPath(path) == realPath(home) + "/" + relative + suffix else { continue }
+                paths.append(path)
+            }
+        }
+        // A renamed external key can no longer be discovered from the old IdentityFile directive.
+        for path in additionalKeyPaths where path.hasPrefix(home + "/") && !paths.contains(path) {
+            guard realPath(path).hasPrefix(realPath(home) + "/") else { continue }
+            paths.append(path)
+        }
+        let excluded = decoys()
+        paths.removeAll { excluded.contains($0) }
         var blobs: [String: [UInt8]] = [:]
         func note(_ b: [UInt8]) -> String { let fp = fingerprint(b); blobs[fp] = b; return fp }
         var keys: [String: Key] = [:]   // by fingerprint, or "file:" + path when there's none
@@ -325,6 +342,8 @@ public enum SSHInventory {
             else if privates.contains(where: { $0.protection == .unencrypted }) { k.protection = .unencrypted }
             else if privates.contains(where: { $0.protection == .unknown }) { k.protection = .unknown }
             else { k.protection = .encrypted }
+            let uses = applicationUses(cfg, home: home, files: k.files)
+            k.applicationUses = uses.isEmpty ? nil : uses
             k.comment = display(k.comment, limit: 120)
             return k
         }.sorted { (rank($0), $0.name) < (rank($1), $1.name) }
@@ -346,9 +365,38 @@ public enum SSHInventory {
 
     // MARK: Files
 
-    public static func trashKeyFile(_ file: KeyFile) throws {
-        let url = try validatedTrashURL(file, home: CredentialInventory.defaultHome)
-        try FileManager.default.trashItem(at: url, resultingItemURL: nil)
+    public static func trashKeyFiles(_ files: [KeyFile]) throws {
+        try trashKeyFiles(files, home: CredentialInventory.defaultHome) { url in
+            var destination: NSURL?
+            try FileManager.default.trashItem(at: url, resultingItemURL: &destination)
+            return destination as URL?
+        }
+    }
+
+    static func trashKeyFiles(_ files: [KeyFile], home: String, move: (URL) throws -> URL?) throws {
+        // Check the whole selection before moving anything, then revalidate each file at use.
+        for file in files { _ = try validatedTrashURL(file, home: home) }
+        var moved: [(original: URL, trash: URL?)] = []
+        do {
+            for file in files {
+                let url = try validatedTrashURL(file, home: home)
+                moved.append((url, try move(url)))
+            }
+        } catch {
+            var unrestored: [String] = []
+            for item in moved.reversed() {
+                guard let trash = item.trash,
+                      renamex_np(trash.path, item.original.path, UInt32(RENAME_EXCL)) == 0 else {
+                    unrestored.append(item.original.path)
+                    continue
+                }
+            }
+            if !unrestored.isEmpty {
+                throw NSError(domain: "Franger.SSH", code: 2, userInfo: [NSLocalizedDescriptionKey:
+                    "Couldn’t move every file. Check Trash for these files before retrying:\n" + unrestored.joined(separator: "\n")])
+            }
+            throw error
+        }
     }
 
     static func validatedTrashURL(_ file: KeyFile, home: String) throws -> URL {
@@ -378,6 +426,7 @@ public enum SSHInventory {
                          mode: Int(st.st_mode & 0o7777), ownerIsMe: st.st_uid == getuid(),
                          isSymlink: st.st_mode & S_IFMT == S_IFLNK, hasACL: acl, links: Int(st.st_nlink),
                          modified: Date(timeIntervalSince1970: TimeInterval(st.st_mtimespec.tv_sec)),
+                         created: st.st_birthtimespec.tv_sec > 0 ? Date(timeIntervalSince1970: TimeInterval(st.st_birthtimespec.tv_sec)) : nil,
                          fileIdentity: "\(st.st_dev):\(st.st_ino):\(st.st_ctimespec.tv_sec):\(st.st_ctimespec.tv_nsec)")
     }
 
@@ -523,6 +572,7 @@ public enum SSHInventory {
         let keyword: String   // lower-cased
         let args: [String]
         let scope: Scope
+        let block: Int
         let file: String      // for display
         let path: String      // as read, for edits
         let line: Int
@@ -563,14 +613,17 @@ public enum SSHInventory {
         if read.truncated { cfg.problems.append("\(shown) is over 1 MB; only the start was read.") }
         cfg.files.append(shown)
         var scope = context
+        var block = 0
         for (n, raw) in String(decoding: data, as: UTF8.self).split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).enumerated() {
             let line = raw.trimmingCharacters(in: .whitespaces)
             guard !line.isEmpty, !line.hasPrefix("#") else { continue }
             guard let (keyword, args) = splitDirective(line), !keyword.isEmpty else { continue }
             switch keyword {
             case "host":
+                block = n + 1
                 scope = .hosts(args.map { display($0, limit: 80) })
             case "match":
+                block = n + 1
                 cfg.matchBlocks += 1
                 let text = args.joined(separator: " ")
                 if args.contains(where: { $0.lowercased() == "exec" || $0.lowercased() == "!exec" }) { cfg.matchExec.append("\(shown):\(n + 1)") }
@@ -585,7 +638,7 @@ public enum SSHInventory {
                     }
                 }
             default:
-                cfg.entries.append(ConfigEntry(keyword: keyword, args: args, scope: scope, file: shown, path: path, line: n + 1))
+                cfg.entries.append(ConfigEntry(keyword: keyword, args: args, scope: scope, block: block, file: shown, path: path, line: n + 1))
             }
         }
     }
@@ -844,6 +897,17 @@ public enum SSHInventory {
             }
             let asset = key.privateFiles.first?.facts.displayPath ?? key.files.first?.facts.displayPath ?? key.fingerprint ?? key.name
             let path = key.privateFiles.first?.facts.path ?? key.files.first?.facts.path
+            // Only use the embedded public component here. An adjacent .pub can be unrelated.
+            let copies = key.privateFiles.filter { $0.format == "OpenSSH" && !$0.facts.isSymlink && $0.facts.links == 1 }
+            if copies.count > 1, key.storage != .securityKey, let fingerprint = key.fingerprint {
+                let exposed = copies.contains { $0.protection == .unencrypted || $0.facts.mode & 0o077 != 0 }
+                out.append(Finding(rule: "ssh.duplicate-key", title: "Multiple private files for one SSH key",
+                                   severity: exposed ? .high : .medium, confidence: .likely, category: .credentials,
+                                   asset: fingerprint, evidence: copies.map { "\($0.facts.displayPath) (\($0.protection.rawValue))" }.joined(separator: ", "),
+                                   why: "Someone with an unprotected copy could use the key even if another copy has a passphrase.",
+                                   recommendation: "Check which paths you use and keep a recovery method before removing redundant copies. Rotate the key if a copy may have been exposed.",
+                                   limitations: "Matches the embedded public fingerprint without decrypting the private key.", path: copies[0].facts.path))
+            }
             if key.algorithm == "DSA" || (key.algorithm == "RSA" && (key.bits ?? 4096) < 2048) {
                 out.append(Finding(rule: "ssh.weak-algorithm", title: key.algorithm == "DSA" ? "DSA SSH key" : "Short RSA SSH key",
                                    severity: .high, confidence: .confirmed, category: .credentials, asset: asset,

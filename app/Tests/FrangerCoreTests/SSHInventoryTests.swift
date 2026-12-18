@@ -272,3 +272,219 @@ extension SSHInventoryTests {
         #expect(try SSHInventory.validatedTrashURL(priv, home: home).path == home + "/.ssh/test")
     }
 }
+
+extension SSHInventoryTests {
+    @Test func creationAndObservationSurviveRenameAndRestart() throws {
+        let home = try makeHome()
+        defer { try? FileManager.default.removeItem(atPath: home) }
+        let blob = Self.ed25519(33)
+        let fp = SSHInventory.fingerprint(blob)
+        let line = Self.publicLine(blob, comment: "fixture")
+        try write(line, home, ".ssh/one.pub")
+        try write("example.org,alias.example.org " + line + "@revoked revoked.example.org " + line
+                  + "|1|fake|hash " + line, home, ".ssh/known_hosts")
+        #expect(KnownHosts.names(for: fp, home: home) == ["alias.example.org", "example.org"])
+        func scan() -> SSHInventory.Report {
+            SSHInventory.scan(home: home, environment: [:], systemConfig: nil, agents: .none, decoys: [])
+        }
+        let directory = home + "/data"
+        var original = scan()
+        original.scannedAt = Date(timeIntervalSince1970: 1_700_000_000)
+        #expect(original.keys.first?.files.first?.facts.created != nil)
+        _ = try HistoryStore(directory: directory).observingSSH(original)
+        try FileManager.default.moveItem(atPath: home + "/.ssh/one.pub", toPath: home + "/.ssh/two.pub")
+        let next = try HistoryStore(directory: directory).observingSSH(scan())
+        #expect(next.firstSeenByFingerprint?[fp] == original.scannedAt)
+        try write(Self.publicLine(Self.ed25519(34), comment: "new"), home, ".ssh/two.pub")
+        var replacement = scan()
+        replacement.scannedAt = original.scannedAt.addingTimeInterval(86400)
+        let changed = try HistoryStore(directory: directory).observingSSH(replacement)
+        #expect(changed.firstSeenByFingerprint?[fp] == nil)
+        #expect(changed.firstSeenByFingerprint?[SSHInventory.fingerprint(Self.ed25519(34))] == changed.scannedAt)
+    }
+}
+
+extension SSHInventoryTests {
+    @Test func renamesMatchingKeyFilesWithoutOverwritingAnything() throws {
+        let home = try makeHome()
+        defer { try? FileManager.default.removeItem(atPath: home) }
+        let blob = Self.ed25519(56)
+        let cert = Self.certificate(for: blob, keyID: "fixture", principals: ["test"], before: 1_900_000_000)
+        try write(Self.privateKey(cipher: "none", publicBlob: blob), home, ".ssh/old")
+        try write(Self.publicLine(blob, comment: "fixture"), home, ".ssh/old.pub")
+        try write(Self.publicLine(cert, comment: "cert"), home, ".ssh/old-cert.pub")
+        let scan = SSHInventory.scan(home: home, environment: [:], systemConfig: nil, agents: .none, decoys: [])
+        let pair = try key(scan, file: "old")
+        let plan = try SSHInventory.KeyRename(key: pair, name: "work", home: home)
+        #expect(Set(plan.moves.map(\.to)) == ["work", "work.pub", "work-cert.pub"])
+        for invalid in ["", "../bad", "authorized_keys", "config", "bad.pub", ".hidden", "RC"] {
+            #expect(throws: Error.self) { try SSHInventory.KeyRename(key: pair, name: invalid, home: home) }
+        }
+        try write("keep", home, ".ssh/work.pub")
+        #expect(throws: Error.self) { try plan.perform() }
+        #expect(try String(contentsOfFile: home + "/.ssh/work.pub", encoding: .utf8) == "keep")
+        try FileManager.default.removeItem(atPath: home + "/.ssh/work.pub")
+        try plan.perform()
+        let updated = SSHInventory.scan(home: home, environment: [:], systemConfig: nil, agents: .none, decoys: [])
+        let renamed = try key(updated, file: "work")
+        #expect(renamed.fingerprint == pair.fingerprint)
+        #expect(renamed.files.count == 3)
+        #expect(!FileManager.default.fileExists(atPath: home + "/.ssh/old"))
+    }
+
+    @Test func publicOnlyRenameRejectsChangedSourceAndUnrelatedPrivateKey() throws {
+        let home = try makeHome()
+        defer { try? FileManager.default.removeItem(atPath: home) }
+        try write(Self.publicLine(Self.ed25519(2), comment: ""), home, ".ssh/old.pub")
+        let scan = SSHInventory.scan(home: home, environment: [:], systemConfig: nil, agents: .none, decoys: [])
+        let pub = try key(scan, file: "old.pub")
+        let plan = try SSHInventory.KeyRename(key: pub, name: "new", home: home)
+        try write("unrelated", home, ".ssh/new")
+        #expect(throws: Error.self) { try plan.perform() }
+        try FileManager.default.removeItem(atPath: home + "/.ssh/new")
+        try write("changed", home, ".ssh/old.pub")
+        #expect(throws: Error.self) { try plan.perform() }
+        #expect(!FileManager.default.fileExists(atPath: home + "/.ssh/new.pub"))
+    }
+}
+
+extension SSHInventoryTests {
+    @Test func deleteAllValidatesAndMovesTheWholePair() throws {
+        let home = try makeHome()
+        defer { try? FileManager.default.removeItem(atPath: home) }
+        let blob = Self.ed25519(21)
+        try write(Self.privateKey(cipher: "none", publicBlob: blob), home, ".ssh/work")
+        try write(Self.publicLine(blob, comment: "test"), home, ".ssh/work.pub")
+        try write("untouched", home, ".ssh/other")
+        func files() throws -> [SSHInventory.KeyFile] {
+            let report = SSHInventory.scan(home: home, environment: [:], systemConfig: nil, agents: .none, decoys: [])
+            return try key(report, file: "work").files
+        }
+        let fm = FileManager.default
+        func move(_ url: URL) throws -> URL? {
+            let dest = URL(fileURLWithPath: home).appendingPathComponent(url.lastPathComponent)
+            try fm.moveItem(at: url, to: dest)
+            return dest
+        }
+        let original = try files()
+        #expect(original.count == 2)
+        var calls = 0
+        #expect(throws: Error.self) {
+            try SSHInventory.trashKeyFiles(original, home: home) { url in
+                calls += 1
+                if calls == 2 { throw CocoaError(.fileWriteNoPermission) }
+                return try move(url)
+            }
+        }
+        #expect(calls == 2 && original.allSatisfy { fm.fileExists(atPath: $0.facts.path) })
+        let stale = try files()
+        try write(Self.publicLine(blob, comment: "replaced"), home, ".ssh/work.pub")
+        #expect(throws: Error.self) {
+            try SSHInventory.trashKeyFiles(stale, home: home) { _ in Issue.record("Moved a file before preflight finished"); return nil }
+        }
+        try SSHInventory.trashKeyFiles(files(), home: home, move: move)
+        for file in original {
+            #expect(!fm.fileExists(atPath: file.facts.path))
+            #expect(fm.fileExists(atPath: home + "/" + (file.facts.path as NSString).lastPathComponent))
+        }
+        #expect(fm.fileExists(atPath: home + "/.ssh/other"))
+    }
+
+    @Test func renameRefusesAnUnscannedCompanion() throws {
+        let home = try makeHome()
+        defer { try? FileManager.default.removeItem(atPath: home) }
+        let blob = Self.ed25519(25)
+        try write(Self.privateKey(cipher: "none", publicBlob: blob), home, ".ssh/old")
+        let scan = SSHInventory.scan(home: home, environment: [:], systemConfig: nil, agents: .none, decoys: [])
+        let plan = try SSHInventory.KeyRename(key: key(scan, file: "old"), name: "new", home: home)
+        try write(Self.publicLine(blob, comment: ""), home, ".ssh/old.pub")
+        #expect(throws: Error.self) { try plan.perform() }
+        #expect(FileManager.default.fileExists(atPath: home + "/.ssh/old"))
+    }
+}
+
+extension SSHInventoryTests {
+    @Test func renamesConfiguredExternalPairInPlaceAndKeepsItVisible() throws {
+        let home = try makeHome()
+        defer { try? FileManager.default.removeItem(atPath: home) }
+        let dir = home + "/.orbstack/ssh"
+        try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let blob = Self.ed25519(66)
+        try write("Host orb\n  IdentityFile ~/.orbstack/ssh/id_ed25519\n", home, ".ssh/config")
+        try write(Self.privateKey(cipher: "none", publicBlob: blob), home, ".orbstack/ssh/id_ed25519")
+        try write(Self.publicLine(blob, comment: "orb"), home, ".orbstack/ssh/id_ed25519.pub")
+        let original = SSHInventory.scan(home: home, environment: [:], systemConfig: nil, agents: .none, decoys: [])
+        let pair = try key(original, file: "id_ed25519")
+        let plan = try SSHInventory.KeyRename(key: pair, name: "jc_id_ed25519", home: home)
+        #expect(plan.directory == dir && plan.moves.count == 2)
+        try plan.perform()
+        let paths = plan.moves.map { dir + "/" + $0.to }
+        let result = SSHInventory.scan(home: home, environment: [:], systemConfig: nil, agents: .none, additionalKeyPaths: paths, decoys: [])
+        let renamed = try key(result, file: "jc_id_ed25519")
+        #expect(renamed.fingerprint == pair.fingerprint && renamed.files.count == 2)
+        #expect(renamed.hosts.isEmpty)
+        let retry = try SSHInventory.KeyRename(key: renamed, name: "other", home: home)
+        try FileManager.default.moveItem(atPath: dir, toPath: dir + "-moved")
+        try FileManager.default.createSymbolicLink(atPath: dir, withDestinationPath: dir + "-moved")
+        #expect(throws: Error.self) { try retry.perform() }
+    }
+}
+
+extension SSHInventoryTests {
+    @Test func appIdentityRequiresMatchingConfigurationAndKeepsSecurityChecks() throws {
+        let home = try makeHome()
+        defer { try? FileManager.default.removeItem(atPath: home) }
+        try FileManager.default.createDirectory(atPath: home + "/.orbstack/ssh", withIntermediateDirectories: true)
+        let path = ".orbstack/ssh/id_ed25519"
+        let bytes = Self.privateKey(cipher: "none", publicBlob: Self.ed25519(88))
+        try write(bytes, home, path, mode: 0o644)
+        try write(bytes, home, ".ssh/copy")
+        try write("Include ~/.orbstack/ssh/config\n", home, ".ssh/config")
+        func scan() -> SSHInventory.Report {
+            SSHInventory.scan(home: home, environment: [:], systemConfig: nil, agents: .none, decoys: [])
+        }
+        #expect(scan().keys.first?.applicationUses?.first?.configured == false)
+        try write("Host orb\n HostName 127.0.0.1\n Port 32222\n IdentityFile ~/.orbstack/ssh/id_ed25519\n", home, ".orbstack/ssh/config")
+        let report = scan()
+        let use = try #require(report.keys.first?.applicationUses?.first)
+        #expect(use.app == "OrbStack" && use.endpoint == "127.0.0.1:32222" && use.configured)
+        #expect(report.keys.first?.applicationUses?.count == 1)
+        let rules = SSHInventory.findings(from: report).map(\.rule)
+        #expect(rules.contains("ssh.key-permissions") && rules.contains("ssh.duplicate-key"))
+        for invalid in ["Host orb\n HostName example.org\n Port 32222",
+                        "Host orb\n HostName 127.0.0.1\nHost orb\n Port 32222",
+                        "Host other\n HostName 127.0.0.1\n Port 32222"] {
+            try write(invalid + "\n IdentityFile ~/.orbstack/ssh/id_ed25519\n", home, ".orbstack/ssh/config")
+            #expect(scan().keys.first?.applicationUses?.first?.configured == false)
+        }
+        try write("Host orb\n HostName 127.0.0.1\n Port 32222\n IdentityFile ~/.ssh/copy\n", home, ".orbstack/ssh/config")
+        try FileManager.default.removeItem(atPath: home + "/" + path)
+        #expect(scan().keys.first?.applicationUses == nil)
+    }
+
+    @Test func otherApplicationIdentitiesAreRecognisedWithoutInstalledApps() throws {
+        let home = try makeHome()
+        defer { try? FileManager.default.removeItem(atPath: home) }
+        let examples = [
+            ("Lima", ".lima/_config/user", "lima-default"),
+            ("Colima", ".colima/_lima/_config/user", "colima"),
+            ("Podman", ".local/share/containers/podman/machine/machine", "podman-machine-default"),
+            ("Vagrant", "Projects/test/.vagrant/machines/default/virtualbox/private_key", "default"),
+            ("Google Cloud", ".ssh/google_compute_engine", "example.internal")
+        ]
+        var config = ""
+        for (i, example) in examples.enumerated() {
+            let (_, path, alias) = example
+            try FileManager.default.createDirectory(atPath: ((home + "/" + path) as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+            try write(Self.privateKey(cipher: "none", publicBlob: Self.ed25519(UInt8(i + 1))), home, path)
+            let host = alias == "example.internal" ? "example.internal" : "127.0.0.1"
+            config += "Host \(alias)\n  HostName \(host)\n  Port 60022\n  IdentityFile ~/\(path)\n"
+        }
+        try write(config, home, ".ssh/config")
+        let report = SSHInventory.scan(home: home, environment: [:], systemConfig: nil, agents: .none, decoys: [])
+        let uses = report.keys.flatMap { $0.applicationUses ?? [] }
+        #expect(Set(uses.map(\.app)) == Set(examples.map { $0.0 }))
+        #expect(uses.allSatisfy { $0.configured })
+        #expect(uses.first { $0.app == "Google Cloud" }?.endpoint == nil)
+    }
+}

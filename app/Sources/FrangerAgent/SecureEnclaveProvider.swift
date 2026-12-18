@@ -73,8 +73,10 @@ public final class SecureEnclaveProvider: KeyProvider, @unchecked Sendable {
 
     public func rename(_ id: String, to name: String) throws {
         var all = stored()
-        guard let i = all.firstIndex(where: { $0.id == id }) else { return }
-        all[i].name = SSHInventory.display(name, limit: 80).replacingOccurrences(of: " ", with: "-")
+        guard let i = all.firstIndex(where: { $0.id == id }) else { throw AgentError("This key is no longer available.") }
+        let clean = SSHInventory.display(name, limit: 80).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { throw AgentError("Give the key a name.") }
+        all[i].name = clean
         try save(all)
     }
 

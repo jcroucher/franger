@@ -41,6 +41,7 @@ var historyNote: String?
 if recordHistory {
     do {
         let store = try HistoryStore()
+        if let ssh = result.ssh { result.ssh = try store.observingSSH(ssh) }
         let outcome = try store.record(result)
         try store.saveLastScan(result)
         historyNote = outcome.isBaseline ? "History: first scan recorded (baseline)"

@@ -57,6 +57,9 @@ func runSSHCommand(_ args: [String]) -> Int32 {
     if r.keys.isEmpty { print("  none found") }
     for k in r.keys {
         print("  \(k.name) — \(k.algorithm)\(k.bits.map { " \($0)" } ?? "")  \(k.fingerprint ?? "fingerprint unknown (needs the passphrase)")")
+        for use in k.applicationUses ?? [] {
+            print("      " + use.label + " · " + use.purpose + (use.endpoint.map { " · " + $0 } ?? ""))
+        }
         print("      storage: \(k.storage.rawValue)   on disk: \(k.protection.rawValue)")
         for f in k.files {
             let extra = (f.facts.isSymlink ? ", symlink" : "") + (f.facts.hasACL ? ", ACL" : "") + (f.facts.ownerIsMe ? "" : ", NOT YOURS")
