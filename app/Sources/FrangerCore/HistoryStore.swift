@@ -104,6 +104,17 @@ public final class HistoryStore {
                 [.real(now.timeIntervalSince1970), .int(Int64(Self.lastScanFormat)), .text(body)])
     }
 
+    /// A slow section refresh must not overwrite a newer snapshot or a full scan from the CLI.
+    public func saveRefresh(_ r: ScanResult, at date: Date) throws {
+        let body = String(decoding: try JSONEncoder().encode(r), as: UTF8.self)
+        try run("""
+            UPDATE last_scan SET saved_at = ?, body = ?
+            WHERE id = 1 AND format = ? AND saved_at <= ?
+              AND json_extract(body, '$.startedAt') = json_extract(?, '$.startedAt')
+            """, [.real(date.timeIntervalSince1970), .text(body), .int(Int64(Self.lastScanFormat)),
+                  .real(date.timeIntervalSince1970), .text(body)])
+    }
+
     /// The saved scan, or nil when there's none or it's from an older format.
     public func lastScan() throws -> ScanResult? {
         var out: ScanResult?

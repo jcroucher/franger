@@ -61,9 +61,9 @@ extension AppModel {
             let firstSeen = Dictionary(r.findings.map { ($0.id, $0.firstSeen) }, uniquingKeysWith: { a, _ in a })
             r.ssh = report
             r.credentials = credentials
-            r.ignoredFindings = r.ignoredFindings.filter { !$0.rule.hasPrefix("ssh.") && $0.category != .credentials }
+            r.ignoredFindings = r.ignoredFindings.filter { !$0.rule.hasPrefix("ssh.") && ($0.category != .credentials || $0.rule.hasPrefix("canaries.")) }
             r.checkedShellHistory = history
-            r.findings = r.findings.filter { !$0.rule.hasPrefix("ssh.") && $0.category != .credentials }
+            r.findings = r.findings.filter { !$0.rule.hasPrefix("ssh.") && ($0.category != .credentials || $0.rule.hasPrefix("canaries.")) }
                 + (CredentialInventory.findings(from: credentials) + SSHInventory.findings(from: report)).map { f in firstSeen[f.id].map(f.withFirstSeen) ?? f }
             if !SSHLiveRefresh.disabled { HistoryState.applySSHChanges(&r, report) }
             r.findings = r.findings.map { f in firstSeen[f.id].map(f.withFirstSeen) ?? f }.sorted { ($0.severity, $1.title) > ($1.severity, $0.title) }

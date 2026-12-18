@@ -61,6 +61,7 @@ public struct ScanSettings: Codable, Sendable, Equatable {
     public var ignoredFileNames: [String] = []
     /// Single files ignored, as full paths.
     public var ignoredFiles: [String] = []
+    public var ignoredPublicKeys: Set<PublicKeyPattern> = []
 
     public init(disabledChecks: Set<Check> = [], ignoredFileNames: [String] = [], ignoredFiles: [String] = []) {
         self.disabledChecks = disabledChecks
@@ -74,6 +75,8 @@ public struct ScanSettings: Codable, Sendable, Equatable {
         let raw = try c.decodeIfPresent([String].self, forKey: .disabledChecks) ?? []
         disabledChecks = Set(raw.compactMap(Check.init(rawValue:)))
         ignoredFileNames = try c.decodeIfPresent([String].self, forKey: .ignoredFileNames) ?? []
+        let keys = try c.decodeIfPresent([String].self, forKey: .ignoredPublicKeys) ?? []
+        ignoredPublicKeys = Set(keys.compactMap(PublicKeyPattern.init(rawValue:)))
         ignoredFiles = try c.decodeIfPresent([String].self, forKey: .ignoredFiles) ?? []
     }
 
@@ -82,9 +85,10 @@ public struct ScanSettings: Codable, Sendable, Equatable {
         try c.encode(disabledChecks.map(\.rawValue).sorted(), forKey: .disabledChecks)
         try c.encode(ignoredFileNames, forKey: .ignoredFileNames)
         try c.encode(ignoredFiles, forKey: .ignoredFiles)
+        try c.encode(ignoredPublicKeys.map(\.rawValue).sorted(), forKey: .ignoredPublicKeys)
     }
 
-    enum CodingKeys: String, CodingKey { case disabledChecks, ignoredFileNames, ignoredFiles }
+    enum CodingKeys: String, CodingKey { case disabledChecks, ignoredFileNames, ignoredFiles, ignoredPublicKeys }
 
     public func isOn(_ check: Check) -> Bool { !disabledChecks.contains(check) }
 
@@ -100,6 +104,9 @@ public struct ScanSettings: Codable, Sendable, Equatable {
         if !removedNames.isEmpty { out.append("No longer ignored: " + list(removedNames)) }
         if !addedFiles.isEmpty { out.append("Now ignored: " + list(addedFiles.map { CredentialInventory.tildePath($0) })) }
         if !removedFiles.isEmpty { out.append("No longer ignored: " + list(removedFiles.map { CredentialInventory.tildePath($0) })) }
+        for key in PublicKeyPattern.allCases where ignoredPublicKeys.contains(key) != old.ignoredPublicKeys.contains(key) {
+            out.append((ignoredPublicKeys.contains(key) ? "Now ignoring " : "Now checking ") + key.title)
+        }
         let off = disabledChecks.subtracting(old.disabledChecks).map(\.title).sorted()
         let on = old.disabledChecks.subtracting(disabledChecks).map(\.title).sorted()
         if !off.isEmpty { out.append("Checks turned off: " + off.joined(separator: ", ")) }
@@ -177,6 +184,7 @@ public struct ScanSettings: Codable, Sendable, Equatable {
     /// `ignoredFindings`, sections of checks that are off are dropped, and ignored env files and code matches are
     /// marked so project status leaves them out. Safe to run again with other settings (nothing is lost).
     public func apply(to r: inout ScanResult) {
+        applyPublicKeyPatterns(to: &r)
         // Shown findings win over hidden copies with the same ID (a live refresh may have replaced them).
         let shownIDs = Set(r.findings.map(\.id))
         let all = r.findings + r.ignoredFindings.filter { !shownIDs.contains($0.id) }

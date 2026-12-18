@@ -167,5 +167,10 @@ import Testing
         try FileManager.default.createDirectory(atPath: s.data, withIntermediateDirectories: true)
         try "{not json".write(toFile: Canaries.registryPath(dataDirectory: s.data), atomically: false, encoding: .utf8)
         #expect(throws: Canaries.CanaryError.self) { try Canaries.loadChecked(dataDirectory: s.data) }
+        let section = Canaries.section(dataDirectory: s.data, home: s.home)
+        guard case .unavailable = section.coverage else { Issue.record("Unreadable registry reported as empty"); return }
+        #expect(throws: Canaries.CanaryError.self) {
+            try Canaries.plant(.aws, home: s.home, dataDirectory: s.data)
+        }
     }
 }

@@ -4,6 +4,8 @@ import SwiftUI
 /// Decoy credentials (plan D1): plant or remove the three decoys, and see whether each is still in place.
 /// The monitor raises a high alert when any program other than Franger, Spotlight or backup software opens one.
 struct DecoyCard: View {
+    @Environment(AppModel.self) private var model
+    @State private var loadError: String?
     @State private var entries: [Canaries.Entry] = []
     @State private var confirm: Action?
     @State private var message: String?
@@ -28,22 +30,26 @@ struct DecoyCard: View {
         Card(title: "Decoy credentials", symbol: "bell.badge") {
             Text("A decoy looks like a real key or password file, but nothing you use ever opens it. If a program does, it's almost certainly hunting for credentials, and the monitor raises a high alert. The contents are made up and can't be used anywhere.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            ForEach(Canaries.Kind.allCases, id: \.self) { kind in
-                let entry = entries.first { $0.kind == kind }
-                HStack(alignment: .firstTextBaseline, spacing: 10) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(kind.title).font(.body.weight(.medium))
-                        Text(familiar(entry?.path ?? CredentialInventory.defaultHome + "/" + kind.defaultRelativePath))
-                            .font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
-                    }
-                    Spacer()
-                    if let entry {
-                        let s = Canaries.status(entry)
-                        Tag(text: s.label, color: s == .inPlace ? Section.monitor.tint : Section.secrets.tint)
-                        Button("Remove") { confirm = .remove(entry) }.disabled(!canChange)
-                    } else {
-                        Button("Plant") { confirm = .plant(kind) }.disabled(!canChange)
-                    }
+            HStack {
+                if let loadError {
+                    Label { Text(verbatim: loadError) } icon: { Image(systemName: "exclamationmark.triangle") }
+                        .foregroundStyle(.orange)
+                } else {
+                    Text(entries.isEmpty ? "Choose a decoy to plant." : "\(entries.count) planted")
+                }
+                Spacer()
+                Button("Check again", systemImage: "arrow.clockwise") { message = nil; reload() }
+                    .controlSize(.small)
+            }
+            if loadError == nil {
+                ForEach(entries) { entry in
+                    decoyRow(entry.kind, entry: entry)
+                }
+                ForEach(Canaries.Kind.allCases, id: \.self) { kind in
+                    if !entries.contains(where: { $0.kind == kind }) { decoyRow(kind, entry: nil) }
+                }
+                ForEach(model.findings.filter { $0.rule == "canaries.tampered" }) { finding in
+                    Button { model.selectedFinding = finding } label: { FindingRow(finding: finding) }.buttonStyle(.plain)
                 }
             }
             if let message {
@@ -51,6 +57,7 @@ struct DecoyCard: View {
             }
         }
         .onAppear(perform: reload)
+        .onChange(of: model.result?.finishedAt) { reload() }
         .confirmationDialog(confirmTitle, isPresented: Binding(get: { confirm != nil }, set: { if !$0 { confirm = nil } }),
                             presenting: confirm) { action in
             switch action {
@@ -80,7 +87,34 @@ struct DecoyCard: View {
         return p.hasPrefix(h + "/") ? "~" + p.dropFirst(h.count) : p
     }
 
-    func reload() { entries = Canaries.load() }
+    func decoyRow(_ kind: Canaries.Kind, entry: Canaries.Entry?) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(kind.title).font(.body.weight(.medium))
+                Text(verbatim: familiar(entry?.path ?? CredentialInventory.defaultHome + "/" + kind.defaultRelativePath))
+                    .font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
+            }
+            Spacer()
+            if let entry {
+                let status = Canaries.status(entry)
+                Tag(text: status.label, color: status == .inPlace ? Section.monitor.tint : Section.secrets.tint)
+                Button("Remove") { confirm = .remove(entry) }.disabled(!canChange)
+            } else {
+                Button("Plant") { confirm = .plant(kind) }.disabled(!canChange)
+            }
+        }
+    }
+
+    func reload() {
+        do {
+            entries = try Canaries.loadChecked()
+            loadError = nil
+        } catch { loadError = String(describing: error) }
+        if var current = model.result {
+            AuditRefresh.section(Canaries.section()).apply(to: &current)
+            model.setResult(current)
+        }
+    }
 
     func plant(_ k: Canaries.Kind) {
         do {

@@ -30,6 +30,9 @@ struct FrangerApp: App {
                 .frame(minWidth: 1080, minHeight: 700)
                 .preferredColorScheme(.dark)
                 .task { model.startup() }
+                .alert("Couldn’t complete the check", isPresented: Binding(
+                    get: { model.localCheckError != nil }, set: { if !$0 { model.localCheckError = nil } }
+                )) { Button("OK") {} } message: { Text(verbatim: model.localCheckError ?? "") }
         }
         .windowStyle(.hiddenTitleBar)
         .windowBackgroundDragBehavior(.enabled)
@@ -192,6 +195,9 @@ struct ScanStatusFooter: View {
                     Text(model.scanProgress?.step ?? "Scanning…").lineLimit(1).truncationMode(.tail)
                     ProgressView(value: model.scanProgress?.fraction ?? 0).progressViewStyle(.linear).controlSize(.small)
                 }
+            } else if model.checkingLocal {
+                ProgressView().controlSize(.small)
+                Text("Checking selection…")
             } else if let done = model.result?.finishedAt {
                 Image(systemName: "checkmark.circle.fill").foregroundStyle(Section.monitor.tint)
                 Text("Scanned \(done, format: .relative(presentation: .named))")

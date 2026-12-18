@@ -250,3 +250,25 @@ import Testing
         guard case .failure = SSHInventory.listIdentities(socket: file) else { Issue.record("file accepted"); return }
     }
 }
+
+extension SSHInventoryTests {
+    @Test func trashValidatesOnlyTheSelectedKeyFile() throws {
+        let home = try makeHome()
+        defer { try? FileManager.default.removeItem(atPath: home) }
+        let blob = Self.ed25519(42)
+        try write(Self.privateKey(cipher: "none", publicBlob: blob), home, ".ssh/test")
+        try write(Self.publicLine(blob, comment: "test"), home, ".ssh/test.pub")
+        let report = SSHInventory.scan(home: home, environment: [:], systemConfig: nil, agents: .none, decoys: [])
+        let pair = try key(report, file: "test.pub")
+        let pub = try #require(pair.files.first { $0.role == .publicKey })
+        let priv = try #require(pair.privateFiles.first)
+        let path = home + "/.ssh/test.pub"
+        #expect(try SSHInventory.validatedTrashURL(pub, home: home).path == path)
+        try write(Self.publicLine(Self.ed25519(1), comment: "changed"), home, ".ssh/test.pub")
+        #expect(throws: Error.self) { try SSHInventory.validatedTrashURL(pub, home: home) }
+        try FileManager.default.removeItem(atPath: path)
+        try FileManager.default.createSymbolicLink(atPath: path, withDestinationPath: priv.facts.path)
+        #expect(throws: Error.self) { try SSHInventory.validatedTrashURL(pub, home: home) }
+        #expect(try SSHInventory.validatedTrashURL(priv, home: home).path == home + "/.ssh/test")
+    }
+}

@@ -70,6 +70,7 @@ struct Tag: View {
 struct Card<Content: View>: View {
     var title: String?
     var symbol: String?
+    var auditKey: String? = nil
     @ViewBuilder var content: Content
 
     var body: some View {
@@ -78,6 +79,10 @@ struct Card<Content: View>: View {
                 HStack(spacing: 8) {
                     if let symbol { Image(systemName: symbol).foregroundStyle(.secondary) }
                     Text(title).font(.system(size: 15, weight: .semibold, design: .rounded))
+                    if let auditKey {
+                        Spacer()
+                        AuditRefreshButton(key: auditKey)
+                    }
                 }
             }
             content

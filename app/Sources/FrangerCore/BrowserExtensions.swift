@@ -75,8 +75,10 @@ public enum BrowserExtensions {
     /// Chrome stores install details in Preferences or Secure Preferences under extensions.settings.
     static func chromiumProfile(browser: String, dir: String, profile: String) -> [Extension] {
         var settings: [String: Any] = [:]
+        var hasRegistry = false
         for file in ["Preferences", "Secure Preferences"] {
-            let s = ((jsonObject(dir + "/" + file)?["extensions"] as? [String: Any])?["settings"] as? [String: Any]) ?? [:]
+            guard let s = (jsonObject(dir + "/" + file)?["extensions"] as? [String: Any])?["settings"] as? [String: Any] else { continue }
+            hasRegistry = true
             settings.merge(s) { a, _ in a }
         }
         var result: [Extension] = []
@@ -85,6 +87,9 @@ public enum BrowserExtensions {
         // Unpacked extensions live elsewhere: listed only in settings, with their path.
         for (id, value) in settings where ((value as? [String: Any])?["location"] as? Int) == 4 { ids.insert(id) }
         for id in ids.sorted() where id.count == 32 && id.allSatisfy({ ("a"..."p").contains($0) }) {
+            // Chromium can leave version folders behind after removal. Fall back to manifests
+            // only for profiles without a readable extension registry.
+            if hasRegistry && settings[id] == nil { continue }
             let s = settings[id] as? [String: Any] ?? [:]
             let location = s["location"] as? Int ?? 1
             if location == 5 || location == 10 { continue } // built into the browser

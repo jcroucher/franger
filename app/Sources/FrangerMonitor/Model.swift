@@ -72,6 +72,7 @@ public struct AccessEvent: Sendable, Hashable, Codable {
     public var process: ProcessIdentity
     public var paths: [EventPath]
     public var write: Bool          // open for writing / close after modification
+    var claudeLoginShell: Bool? // exact authentication wrapper, never the command text
     public var behaviour: Behaviour? // exec only: what the launch does, from its arguments (which are not kept)
     public var cwd: String?          // exec only: working folder (for an install script, the package's folder)
     public var childPid: Int?        // fork only: the new process (paths holds its program)

@@ -130,7 +130,9 @@ public enum ProjectDiscovery {
                     permissions: (attrs[.posixPermissions] as? NSNumber)?.intValue ?? 0,
                     trackedInGit: isGit ? GitFacts.isTracked(relativePath: rel, repoRoot: project) : nil,
                     ignoredByGitignore: isGit ? GitFacts.isIgnored(fileName: name, relativePath: rel, repoRoot: project) : nil,
-                    modified: attrs[.modificationDate] as? Date))
+                    modified: attrs[.modificationDate] as? Date,
+                    publicKeys: summary.publicKeys.isEmpty ? nil : PublicKeySummary(
+                        plaintext: summary.plaintext, likely: summary.likelySecretNames, matches: summary.publicKeys)))
             }
         }
         return out.sorted { $0.relativePath < $1.relativePath }

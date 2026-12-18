@@ -652,3 +652,34 @@ extension NoiseTests {
         #expect(try underAgent(brewGh, learnedFrom: hosts).isEmpty)
     }
 }
+
+extension NoiseTests {
+    @Test func claudeLoginRequiresVerifiedShellAndMatchingLookup() throws {
+        let login = #"security find-generic-password -a "me" -w -s "Claude Code-credentials""#
+        func replay(_ command: String, service: String = "Claude Code-credentials",
+                    team: String = "Q6L2SF6YDW", platform: Bool = true) throws -> [Incident] {
+            let path = h + "/.local/share/claude/versions/2.1.340"
+            let claude = Fixture.Proc(path: path, signingID: "com.anthropic.claude-code", teamID: team,
+                                      platform: false, flags: 0x1_0001, pid: 501, ppid: 500)
+            let shell = Fixture.Proc(path: "/bin/sh", signingID: "com.apple.sh", platform: platform, pid: 501, ppid: 500)
+            let tool = Fixture.Proc(path: "/usr/bin/security", signingID: "com.apple.security", pid: 501, ppid: 500)
+            let escaped = command.replacingOccurrences(of: "\"", with: "\\\"")
+            return try run([
+                Fixture.exec(path, args: ["claude"], proc: Fixture.Proc(pid: 500), seq: 1, global: 1),
+                Fixture.exec("/bin/sh", args: ["sh", "-c", escaped], proc: claude, seq: 2, global: 2),
+                Fixture.exec(tool.path, args: ["security", "find-generic-password", "-a", "me", "-w", "-s", service],
+                             proc: shell, seq: 3, global: 3),
+                Fixture.open(keychain, proc: tool, seq: 4, global: 4),
+            ]).drain().incidents
+        }
+        #expect(try replay(login).isEmpty)
+        #expect(try replay(login + " | cat").contains { $0.behaviour == .keychainOwnToken })
+        #expect(try replay(login, team: "ZZZZZZZZZZ").contains { $0.behaviour == .keychainOwnToken })
+        #expect(try replay(login, platform: false).contains { $0.behaviour == .keychainOwnToken })
+        for service in ["Chrome Safe Storage", "gh:github.com", "claude code-credentials"] {
+            let alerts = try replay(login, service: service)
+            #expect(alerts.contains { $0.kind == .stealerBehaviour && $0.severity == .high })
+            #expect(alerts.contains { $0.kind == .agentRead })
+        }
+    }
+}

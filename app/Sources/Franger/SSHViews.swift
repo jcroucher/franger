@@ -203,6 +203,9 @@ struct SSHKeyDetail: View {
     @Environment(\.dismiss) private var dismiss
     @State private var agentFix: [SSHRemediation.Plan]?
     @State private var rotating = false
+    @Environment(AppModel.self) private var model
+    @State private var pendingTrash: SSHInventory.KeyFile?
+    @State private var trashError: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -224,9 +227,17 @@ struct SSHKeyDetail: View {
                     row("Hosts", key.hostSummary.map { String($0.dropFirst("Used for: ".count)) + " (from your SSH settings; Franger can't see which servers accept the key)" }
                         ?? "None configured")
                     ForEach(key.files, id: \.facts.path) { f in
-                        row(f.role.rawValue, "\(f.facts.displayPath) · \(f.format) · mode \(String(f.facts.mode, radix: 8))"
-                            + (f.facts.ownerIsMe ? "" : " · owned by another user") + (f.facts.isSymlink ? " · symlink" : "")
-                            + (f.facts.hasACL ? " · has an ACL" : "") + (f.facts.links > 1 ? " · \(f.facts.links) hard links" : ""), mono: false)
+                        HStack(alignment: .firstTextBaseline) {
+                            row(f.role.rawValue, "\(f.facts.displayPath) · \(f.format) · mode \(String(f.facts.mode, radix: 8))"
+                                + (f.facts.ownerIsMe ? "" : " · owned by another user") + (f.facts.isSymlink ? " · symlink" : "")
+                                + (f.facts.hasACL ? " · has an ACL" : "") + (f.facts.links > 1 ? " · \(f.facts.links) hard links" : ""), mono: false)
+                            Spacer(minLength: 4)
+                            Button(role: .destructive) { pendingTrash = f } label: {
+                                Label("Delete…", systemImage: "trash")
+                            }
+                            .disabled(!f.facts.ownerIsMe || f.facts.isSymlink || model.isScanning || model.isCheckingSSHAgents)
+                            .help("Move this file to Trash. Linked files and files owned by others must be managed in Finder.")
+                        }
                     }
                     ForEach(key.certificates, id: \.path) { c in
                         row("Certificate", "\(c.keyID) for \(c.principals.isEmpty ? "any principal" : c.principals.joined(separator: ", ")); "
@@ -274,6 +285,27 @@ struct SSHKeyDetail: View {
         .sheet(isPresented: Binding(get: { agentFix?.isEmpty == false }, set: { if !$0 { agentFix = nil } })) {
             if let agentFix { RemediationSheet(plans: agentFix).frame(width: 620) }
         }
+        .alert("Move this file to Trash?", isPresented: Binding(
+            get: { pendingTrash != nil }, set: { if !$0 { pendingTrash = nil } }
+        ), presenting: pendingTrash) { file in
+            Button("Cancel", role: .cancel) {}
+            Button("Move to Trash", role: .destructive) {
+                do {
+                    try SSHInventory.trashKeyFile(file)
+                    model.refreshSSH()
+                    dismiss()
+                } catch {
+                    trashError = error.localizedDescription
+                }
+            }
+        } message: { file in
+            let warning = file.role == .privateKey
+                ? "You may lose access to servers. Make sure you have another way to sign in before emptying Trash.\n\n" : ""
+            Text(verbatim: "\(file.role.rawValue)\n\(file.facts.path)\n\n\(warning)Only this file will move. Other files, loaded keys and access on remote servers are unchanged.")
+        }
+        .alert("Couldn’t move file to Trash", isPresented: Binding(
+            get: { trashError != nil }, set: { if !$0 { trashError = nil } }
+        )) { Button("OK") {} } message: { Text(verbatim: trashError ?? "") }
         .sheet(isPresented: $rotating) { RotationWizard(oldKey: key).frame(width: 680) }
     }
 

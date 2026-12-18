@@ -169,3 +169,52 @@ struct ScanSettingsTests {
         #expect(try store.openFindings().map(\.id) == [git.id])
     }
 }
+
+extension ScanSettingsTests {
+    @Test func publicPatternsAreOptInReversibleAndNeverHideMixedSecrets() throws {
+        let dir = temp("public")
+        try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        let text = """
+        VUE_APP_STRIPE_PK=pk_live_PublicFixture
+        NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY=pk_test_ClerkFixture
+        SUPABASE_PUBLISHABLE_KEY=sb_publishable_PublicFixture
+        VITE_MAPBOX_ACCESS_TOKEN=pk.PublicFixture.sample
+        VITE_GOOGLE_MAPS_API_KEY=AIza\(String(repeating: "X", count: 35))
+        """
+        try text.write(toFile: dir + "/.env", atomically: true, encoding: .utf8)
+        try (text + "\nVUE_APP_STRIPE_PK=sk_live_PrivateFixture\n").write(toFile: dir + "/.env.local", atomically: true, encoding: .utf8)
+        var r = ScanResult()
+        r.projects = [ProjectDiscovery.inspect(dir)]
+        r.findings = ProjectDiscovery.findings(from: r.projects)
+        var settings = try JSONDecoder().decode(ScanSettings.self, from: Data("{}".utf8))
+        #expect(settings.ignoredPublicKeys.isEmpty)
+        settings.ignoredPublicKeys = [.stripe]
+        settings.apply(to: &r)
+        #expect(r.projects[0].envFiles.map(\.plaintextCount) == [4, 5])
+        settings.ignoredPublicKeys = Set(PublicKeyPattern.allCases)
+        try settings.save(directory: dir)
+        #expect(ScanSettings.load(directory: dir) == settings)
+        settings.apply(to: &r)
+        settings.apply(to: &r)
+        #expect(r.projects[0].envFiles.map(\.plaintextCount) == [0, 1])
+        #expect(r.projects[0].envFiles[1].likelySecretNames == ["VUE_APP_STRIPE_PK"])
+        #expect(!r.findings.contains { $0.path == dir + "/.env" })
+        #expect(r.findings.contains { $0.path == dir + "/.env.local" })
+        let data = try JSONEncoder().encode(r)
+        #expect(!String(decoding: data, as: UTF8.self).contains("PublicFixture"))
+        var saved = try JSONDecoder().decode(ScanResult.self, from: data)
+        ScanSettings().apply(to: &saved)
+        #expect(saved.projects[0].envFiles.map(\.plaintextCount) == [5, 6])
+        #expect(saved.findings.contains { $0.path == dir + "/.env" })
+    }
+
+    @Test func publicPatternsRejectAmbiguousAndPrivateKeys() {
+        let google = "AIza" + String(repeating: "X", count: 35)
+        #expect(PublicKeyPattern.match(name: "GOOGLE_MAPS_API_KEY", value: google) == nil)
+        #expect(PublicKeyPattern.match(name: "VITE_GOOGLE_MAPS_API_KEY", value: google + "-extra") == nil)
+        #expect(PublicKeyPattern.match(name: "SUPABASE_PUBLISHABLE_KEY", value: "sb_secret_fixture") == nil)
+        #expect(PublicKeyPattern.match(name: "MAPBOX_TOKEN", value: "sk.fixture.value") == nil)
+        #expect(PublicKeyPattern.match(name: "CLERK_PUBLISHABLE_KEY", value: "sk_live_fixture") == nil)
+    }
+}

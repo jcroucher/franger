@@ -191,5 +191,21 @@ import Testing
         let rules = section.findings.map(\.rule).sorted()
         #expect(rules == ["browser.recent-broad", "browser.sideloaded"])
         #expect(section.findings.first { $0.rule == "browser.sideloaded" }?.severity == .high)
+
+        var result = ScanResult()
+        result.auditSections = [section]
+        result.findings = [section.findings[0]]
+        result.ignoredFindings = [section.findings[1]]
+        let finished = Date()
+        result.finishedAt = finished
+        // Removed in Chrome, but its old manifest folders still exist.
+        try write(#"{"extensions":{"settings":{}}}"#, profile + "/Preferences")
+        AuditRefresh.section(BrowserExtensions.run(home: home)).apply(to: &result)
+        #expect(result.auditSections.first?.entries.map(\.title) == ["Blocker"])
+        #expect(result.findings.isEmpty && result.ignoredFindings.isEmpty)
+        #expect(result.finishedAt == finished)
+        try write(#"{"extensions":{"settings":{"\#(plain)":{"location":1}}}}"#, profile + "/Preferences")
+        AuditRefresh.section(BrowserExtensions.run(home: home)).apply(to: &result)
+        #expect(result.auditSections.first?.entries.contains { $0.title == "Page Helper" } == true)
     }
 }

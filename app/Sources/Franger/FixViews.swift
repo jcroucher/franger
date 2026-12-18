@@ -196,7 +196,7 @@ struct RemediationSheet: View {
         }
         HStack {
             Spacer()
-            Button("Done") { model.scan(); dismiss() }.keyboardShortcut(.defaultAction)
+            Button("Done") { model.refreshSSH(); dismiss() }.keyboardShortcut(.defaultAction)
         }
     }
 }

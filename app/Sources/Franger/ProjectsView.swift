@@ -116,6 +116,7 @@ struct ProjectDetail: View {
                     }
                 }
                 Spacer()
+                CheckAgainButton(project: project.path)
                 Button("Show in Finder") { model.reveal(project.path) }
                     .buttonStyle(PillButtonStyle(colors: Section.projects.colors, prominent: false, compact: true))
                 Button("Protect Project…") { showProtect = true }
@@ -227,7 +228,7 @@ struct ProtectionLabel: View {
         case .encrypted: Label("Encrypted", systemImage: "lock.fill").foregroundStyle(.green)
         case .partial: Label("\(file.plaintextCount) plaintext", systemImage: "lock.trianglebadge.exclamationmark").foregroundStyle(.orange)
         case .plaintext: Label("\(file.plaintextCount) plaintext", systemImage: "lock.open").foregroundStyle(.orange)
-        case .empty: Text("No values").foregroundStyle(.secondary)
+        case .empty: Text(file.excludedPublicKeyCount > 0 ? "Public keys ignored" : "No values").foregroundStyle(.secondary)
         case .notApplicable:
             file.kind == .dotenvxKeys ? AnyView(Label("Private keys", systemImage: "key.fill").foregroundStyle(.red)) : AnyView(Text("—").foregroundStyle(.secondary))
         }
@@ -253,6 +254,9 @@ struct VariableNames: View {
     let file: EnvFile
     var body: some View {
         Card(title: "Variables in \(file.relativePath)", symbol: "list.bullet") {
+            if file.excludedPublicKeyCount > 0 {
+                Text("Ignored public keys: \(file.excludedPublicKeyCount)").font(.callout).foregroundStyle(.secondary)
+            }
             if file.variableNames.isEmpty {
                 Text("No variables").foregroundStyle(.secondary)
             } else {

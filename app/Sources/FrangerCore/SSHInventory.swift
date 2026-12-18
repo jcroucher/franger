@@ -37,6 +37,8 @@ public enum SSHInventory {
         public let hasACL: Bool
         public let links: Int
         public let modified: Date?
+        // Optional so older saved scans still load. Require a fresh identity before trashing a file.
+        var fileIdentity: String?
     }
 
     public struct KeyFile: Sendable, Hashable, Codable {
@@ -344,6 +346,25 @@ public enum SSHInventory {
 
     // MARK: Files
 
+    public static func trashKeyFile(_ file: KeyFile) throws {
+        let url = try validatedTrashURL(file, home: CredentialInventory.defaultHome)
+        try FileManager.default.trashItem(at: url, resultingItemURL: nil)
+    }
+
+    static func validatedTrashURL(_ file: KeyFile, home: String) throws -> URL {
+        let path = file.facts.path
+        var st = stat()
+        guard file.facts.fileIdentity != nil, file.facts.ownerIsMe, !file.facts.isSymlink,
+              realPath(path).hasPrefix(realPath(home) + "/"),
+              lstat(path, &st) == 0, st.st_mode & S_IFMT == S_IFREG,
+              facts(path, home: home) == file.facts else {
+            throw NSError(domain: "Franger.SSH", code: 1, userInfo: [NSLocalizedDescriptionKey:
+                "Check again before retrying. The file may have changed. Only regular files you own inside your home folder can be moved to Trash."])
+        }
+        return URL(fileURLWithPath: path)
+    }
+
+
     static func facts(_ path: String, home: String) -> FileFacts? {
         var st = stat()
         guard lstat(path, &st) == 0 else { return nil }
@@ -356,7 +377,8 @@ public enum SSHInventory {
         return FileFacts(path: path, displayPath: display(CredentialInventory.tilde(path, home: home), limit: 300),
                          mode: Int(st.st_mode & 0o7777), ownerIsMe: st.st_uid == getuid(),
                          isSymlink: st.st_mode & S_IFMT == S_IFLNK, hasACL: acl, links: Int(st.st_nlink),
-                         modified: Date(timeIntervalSince1970: TimeInterval(st.st_mtimespec.tv_sec)))
+                         modified: Date(timeIntervalSince1970: TimeInterval(st.st_mtimespec.tv_sec)),
+                         fileIdentity: "\(st.st_dev):\(st.st_ino):\(st.st_ctimespec.tv_sec):\(st.st_ctimespec.tv_nsec)")
     }
 
     /// Reads a candidate key file (at most 64 KB). A symlink is followed only if it stays inside the home folder.

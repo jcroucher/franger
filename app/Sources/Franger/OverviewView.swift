@@ -52,6 +52,10 @@ struct OverviewView: View {
                         ProgressView(value: model.scanProgress?.fraction ?? 0).progressViewStyle(.linear).frame(maxWidth: 420)
                     }
                 } else {
+                if let when = model.restoredFrom {
+                    Text("Last full scan \(when, style: .relative) ago. Choose Scan Again to refresh all results.")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
                 Text(firstScan ? "Franger looks at your projects, their env files and this Mac's security settings. Values are never shown or stored."
                      : "Across \(projects.count) project\(projects.count == 1 ? "" : "s"), \(envFiles) env file\(envFiles == 1 ? "" : "s") and \(checks) system checks. Values are never shown or stored.")
                     .font(.title3).foregroundStyle(.secondary)

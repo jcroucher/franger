@@ -42,6 +42,7 @@ public final class MonitorEngine {
     var groupReported: [String: Int] = [:] // "pid:N" / "parent:N" → kinds already reported
     var unattributedPids: Set<Int> = []
     var recent: [String: Date] = [:]
+    private var loginShells: [Int: (parent: Int, time: Date)] = [:]
     var securityLookups: Set<Int> = []           // pids of `security` running a recognised lookup (StealerRules)
     var swept: [String: Date] = [:]              // pid|program|kind → when it was last seen sweeping
     var sweptReported: [String: (count: Int, at: Date, extra: Int)] = [:] // pid|program|kind → count and time at the last
@@ -94,6 +95,8 @@ public final class MonitorEngine {
         if e.kind == .fork {
             // The child starts as a copy of its parent: same program, same ancestry, even if it later daemonises.
             if let child = e.childPid, let exe = e.paths.first?.path {
+                loginShells.removeValue(forKey: child)
+                securityLookups.remove(child)
                 // The copy is still the parent's program: an agent's fork is the agent until it runs something else.
                 lineage.record(pid: child, exe: exe, ppid: e.process.pid, cwd: lineage.nodes[e.process.pid]?.cwd,
                                agent: .some(lineage.nodes[e.process.pid]?.agent))
@@ -117,14 +120,21 @@ public final class MonitorEngine {
             // Which `security` process ran a recognised lookup: only its keychain opens count as API use. A later exec
             // in the same pid replaces the image, so the mark goes with it.
             // An own-token read counts only when no script code launched it (behaviour() reports it otherwise).
-            let ownToken = (e.behaviour == .keychainOwnToken || e.behaviour == .keychainGhToken) && launchedByTokenOwner(e)
+            // sh replaces itself with security. Consume the proof on the very next exec in this pid.
+            let wrapper = loginShells.removeValue(forKey: e.process.pid)
+            if e.claudeLoginShell == true, isClaude(e.process), let parent = e.process.ppid {
+                if loginShells.count >= config.maxRecent { loginShells.removeAll() }
+                loginShells[e.process.pid] = (parent, e.time)
+            }
+            let ownToken = (e.behaviour == .keychainOwnToken || e.behaviour == .keychainGhToken)
+                && launchedByTokenOwner(e, wrapper: wrapper)
             if e.behaviour == .keychainLookup || ownToken {
                 securityLookups.insert(e.process.pid)
                 if securityLookups.count > config.maxRecent { securityLookups.removeAll() }
             } else {
                 securityLookups.remove(e.process.pid)
             }
-            if let b = e.behaviour { behaviour(b, e) }
+            if let b = e.behaviour, !ownToken { behaviour(b, e) }
             trimProcessNames()
             return
         }
@@ -285,6 +295,11 @@ public final class MonitorEngine {
         return 0
     }
 
+    private func isClaude(_ caller: ProcessIdentity) -> Bool {
+        caller.signingID == "com.anthropic.claude-code" && caller.teamID == Self.anthropicTeam
+            && !caller.adhocSigned && !caller.platformBinary
+    }
+
     /// Whether a `security` launch reading a tool's own token was started directly by that tool, by code identity:
     /// an exec event's process is the image being replaced, i.e. the forked copy of the program that launched it.
     /// - Claude Code's token: Claude Code signed by Anthropic's team (pinned).
@@ -292,13 +307,16 @@ public final class MonitorEngine {
     ///   It has no developer signature, so its exact build is the strongest identity there is; a different or
     ///   changed binary is reported, and a newly installed build only counts once known for over a day.
     /// No script runtime may be in between. Anything else isn't the owner, so the read is reported.
-    func launchedByTokenOwner(_ e: AccessEvent) -> Bool {
+    private func launchedByTokenOwner(_ e: AccessEvent, wrapper: (parent: Int, time: Date)?) -> Bool {
+        guard e.paths.first?.path == "/usr/bin/security" else { return false }
         guard lineage.origin(of: e.process.pid, live: config.liveProcessLookup)?.runtime == nil else { return false }
         let caller = e.process
         switch e.behaviour {
         case .keychainOwnToken:
-            return caller.signingID == "com.anthropic.claude-code" && caller.teamID == Self.anthropicTeam
-                && !caller.adhocSigned && !caller.platformBinary
+            if isClaude(caller) { return true }
+            guard let wrapper, caller.platformBinary, caller.executablePath == "/bin/sh",
+                  caller.ppid == wrapper.parent else { return false }
+            return (0...2).contains(e.time.timeIntervalSince(wrapper.time))
         case .keychainGhToken:
             // Homebrew's unsigned gh only: its key is its exact path and code hash (binary:PATH#CDHASH), so the
             // baseline entry belongs to this exact build; signed or Apple programs (keyed without a hash) don't qualify.
@@ -437,7 +455,6 @@ public final class MonitorEngine {
         case .keychainOwnToken, .keychainGhToken:
             // Quiet only when the tool that owns the token launched it, with no script code in between; otherwise
             // it's a printed password like any other (reported under script code or an agent).
-            if via == nil, launchedByTokenOwner(e) { return }
             guard via != nil || lineage.agent(of: e.process.pid, live: config.liveProcessLookup) != nil else { return }
             severity = .high
         }
@@ -530,6 +547,13 @@ public final class MonitorEngine {
         let high: Set<AssetCategory> = [.sshKey, .cloudCredentials, .keychainFile, .browserSecrets, .passwordManager, .envKeys,
                                          .frangerData, .protectedEnv]
         let severity: Incident.Severity = high.contains(a.category) ? .high : a.category == .dotenv ? .low : .medium
+        if a.category == .keychainFile, a.kind == .open {
+            raise(.agentRead, severity, "\(agent) opened a Keychain file",
+                  "\(ran) opened \(path). This event does not show which passwords, if any, were returned. "
+                    + "Review the related commands and stop the agent if the access was unexpected.",
+                  a, dedupeKey: "\(agentPid)|\(a.category.rawValue)")
+            return
+        }
         raise(.agentRead, severity, "\(agent) opened \(a.category.label.lowercased())",
               "\(ran) opened \(path). Anything an AI agent reads can end up in its context and be sent to the AI provider. "
                 + "If you didn't ask for this, stop the agent, rotate what's in the file, and check its instruction files (CLAUDE.md, "

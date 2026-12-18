@@ -173,7 +173,16 @@ struct ProtectSheet: View {
                 .padding(10).frame(maxWidth: .infinity, alignment: .leading)
                 .background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
             Spacer()
-            HStack { Spacer(); Button("Done") { dismiss(); model.scan() }.buttonStyle(PillButtonStyle(colors: Section.policies.colors, compact: true)).keyboardShortcut(.defaultAction) }
+            HStack {
+                Spacer()
+                Button("Done") {
+                    dismiss()
+                    model.recheckLocal(project: project.path)
+                    Task { model.heldKeys = await Task.detached { KeyStore.heldEntries() }.value }
+                }
+                .buttonStyle(PillButtonStyle(colors: Section.policies.colors, compact: true))
+                .keyboardShortcut(.defaultAction)
+            }
         }
     }
 

@@ -6,6 +6,45 @@ import Testing
 /// fake secret values in a synthetic home and project, runs the real inventory, project and finding code, saves
 /// the result and searches everything stored for the values.
 struct SavedScanTests {
+    @Test func launchResumesACompletedScanForTheSameFolders() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let store = try HistoryStore(directory: dir.path)
+        let folders = [dir.path, dir.deletingLastPathComponent().path]
+        var scan = ScanResult()
+        scan.roots = folders.map { ($0 as NSString).resolvingSymlinksInPath }
+        #expect(!scan.canResume(for: folders))
+        scan.startedAt = Date().addingTimeInterval(-17 * 3600)
+        scan.finishedAt = Date().addingTimeInterval(-16 * 3600)
+        try store.saveLastScan(scan)
+        let saved = try #require(try store.lastScan())
+        #expect(saved.canResume(for: folders.reversed()))
+        #expect(!saved.canResume(for: [dir.path]))
+        #expect(!saved.canResume(for: folders + ["/"]))
+    }
+
+    @Test func refreshCannotOverwriteANewerSnapshot() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let store = try HistoryStore(directory: dir.path)
+        var scan = ScanResult()
+        let date = Date()
+        try store.saveLastScan(scan, at: date)
+        scan.checkedShellHistory = true
+        try store.saveRefresh(scan, at: date.addingTimeInterval(2))
+        scan.checkedShellHistory = false
+        try store.saveRefresh(scan, at: date.addingTimeInterval(1))
+        #expect(try store.lastScan()?.checkedShellHistory == true)
+        scan.startedAt = date.addingTimeInterval(3)
+        try store.saveLastScan(scan, at: date.addingTimeInterval(3))
+        scan.startedAt = date
+        scan.checkedShellHistory = true
+        try store.saveRefresh(scan, at: date.addingTimeInterval(4))
+        #expect(try store.lastScan()?.checkedShellHistory == false)
+    }
+
     @Test func aSavedScanHoldsNoSecretValues() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("franger-saved-\(UUID().uuidString)").path
         defer { try? FileManager.default.removeItem(atPath: root) }

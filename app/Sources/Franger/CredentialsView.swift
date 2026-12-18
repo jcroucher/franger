@@ -17,14 +17,22 @@ struct CredentialsView: View {
         ScrollViewReader { proxy in
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                PageHeader(title: "Credentials", subtitle: "Tokens, keys and logins stored in your home folder, and how well each one is protected.")
+                PageHeader(title: "Credentials", subtitle: "Tokens, keys and logins stored in your home folder, and how well each one is protected.") {
+                    VStack(alignment: .trailing, spacing: 4) {
+                        CheckAgainButton()
+                        if let date = model.credentialsChecked ?? model.result?.finishedAt {
+                            Text("Last scan \(date.formatted(date: .abbreviated, time: .standard))")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                if model.result != nil { ScanProgressStrip() }
                 if model.result == nil {
                     ScanningPanel()
                 } else if items.isEmpty && model.result?.ssh == nil {
                     EmptyState(title: "No credential files found", symbol: "checkmark.shield",
                                description: "None of the well-known credential locations exist in your home folder.")
                 } else {
-                    ScanProgressStrip()
                     // The totals include SSH key files, which are listed in their own section.
                     let all = model.result?.credentials ?? []
                     let exposedAll = all.filter(\.state.isExposed).count

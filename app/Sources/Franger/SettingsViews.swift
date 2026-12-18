@@ -103,9 +103,44 @@ struct IgnoreMenu: View {
                 Button("Ignore Every \u{201C}\(name)\u{201D} File") { model.settings.addPattern(ScanSettings.literalPattern(name)); done() }
             }
             Divider()
+            Button("Manage Public Key Patterns…") { model.section = .settings; done() }
             Button("Manage Ignored Files…") { model.section = .settings; done() }
         }
         .fixedSize()
         .help("Hide findings about this file. You can undo it in Settings.")
+    }
+}
+
+struct PublicKeyPatternsCard: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        Card(title: "Public key patterns", symbol: "key") {
+            Text("Choose which public keys to ignore in project .env files. Each pattern checks the variable name and the entire value. Other values in the same file are still checked.")
+                .foregroundStyle(.secondary)
+            ForEach(PublicKeyPattern.allCases, id: \.self) { pattern in
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(pattern.title).fontWeight(.medium)
+                        Text(pattern.detail).font(.callout)
+                            .foregroundStyle(pattern == .googleMaps ? Color.orange : Color.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer()
+                    if let url = URL(string: pattern.documentation) {
+                        Link("Guidance", destination: url).font(.caption)
+                    }
+                    Toggle("Ignore", isOn: Binding(
+                        get: { model.settings.ignoredPublicKeys.contains(pattern) },
+                        set: { enabled in
+                            if enabled { model.settings.ignoredPublicKeys.insert(pattern) }
+                            else { model.settings.ignoredPublicKeys.remove(pattern) }
+                        }
+                    )).toggleStyle(.switch).accessibilityLabel("Ignore " + pattern.title)
+                }
+            }
+            Text("For results saved before this feature, use Check again on the affected project once.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
     }
 }

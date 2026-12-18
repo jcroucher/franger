@@ -4,6 +4,12 @@ public struct ScanResult: Sendable, Codable {
     public var startedAt = Date()
     public var roots: [String] = [] // resolved folders that were scanned for projects
     public var finishedAt: Date?
+
+    /// Relaunching alone does not invalidate a completed scan, even after an app update.
+    public func canResume(for folders: [String]) -> Bool {
+        finishedAt != nil && Set(roots) == Set(folders.map { ($0 as NSString).resolvingSymlinksInPath })
+    }
+
     public var auditChecks: [AuditCheck] = []
     public var listeners: [ListeningService] = []
     public var launchItems: [LaunchItem] = []
@@ -156,5 +162,60 @@ public enum Scanner {
         settings.apply(to: &r)
         r.finishedAt = Date()
         return r
+    }
+}
+
+/// A partial check replaces only the data it collected. It never advances the full scan date.
+public enum AuditRefresh: Sendable {
+    case section(AuditSection)
+    case system([AuditCheck], [ListeningService], [LaunchItem])
+
+    public static func run(_ key: String, previous: ScanResult) -> Self? {
+        switch key {
+        case "system":
+            let demo = ScanDemo.isOn
+            return .system(demo ? ScanDemo.auditChecks() : SystemAudit.run(),
+                           demo ? ScanDemo.listeners : Network.listeners(),
+                           demo ? ScanDemo.launchItems(home: CredentialInventory.defaultHome) : Persistence.launchItems())
+        case "startup":
+            let remote = previous.auditChecks.first { $0.key == "ssh" }.flatMap { $0.status == .unknown ? nil : $0.status == .warning }
+            return .section(StartupAudit.run(remoteLoginOn: remote))
+        case "tcc": return .section(PrivacyPermissions.run())
+        case "browser": return .section(BrowserExtensions.run())
+        case "gitconfig": return .section(GitConfigAudit.run())
+        case "netadmin": return .section(NetworkAdminAudit.run())
+        case "agents": return .section(AgentConfigAudit.run())
+        case "canaries": return .section(Canaries.section())
+        case "repo": return .section(RepoOpenCheck.section(projects: previous.projects.map(\.path)))
+        case "actions": return .section(ActionsCheck.section(projects: previous.projects.map(\.path)))
+        case "code": return .section(CodePatternScan.section(projects: previous.projects.map(\.path), tool: CodePatternScan.locate()))
+        default: return nil
+        }
+    }
+
+    public func apply(to result: inout ScanResult) {
+        let fresh: [Finding]
+        let replaced: (Finding) -> Bool
+        switch self {
+        case let .section(section):
+            guard let i = result.auditSections.firstIndex(where: { $0.key == section.key }) else { return }
+            let old = Set(result.auditSections[i].findings.map(\.id))
+            result.auditSections[i] = section
+            fresh = section.findings
+            replaced = { old.contains($0.id) }
+        case let .system(checks, listeners, items):
+            result.auditChecks = checks
+            result.listeners = listeners
+            result.launchItems = items
+            let firewall = checks.first { $0.key == "firewall" }.map { $0.status == .pass }
+            fresh = SystemAudit.findings(from: checks) + Network.findings(from: listeners, firewallOn: firewall)
+                + Persistence.findings(from: items)
+            replaced = { $0.rule.hasPrefix("audit.") || $0.rule.hasPrefix("network.") || $0.rule.hasPrefix("persistence.") }
+        }
+        let prior = (result.findings + result.ignoredFindings).filter(replaced)
+        let dates = Dictionary(prior.map { ($0.id, $0.firstSeen) }, uniquingKeysWith: min)
+        result.findings.removeAll(where: replaced)
+        result.ignoredFindings.removeAll(where: replaced)
+        result.findings += fresh.map { f in dates[f.id].map(f.withFirstSeen) ?? f }
     }
 }

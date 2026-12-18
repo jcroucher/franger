@@ -153,6 +153,7 @@ public final class EsloggerParser {
         var cwd: String?
         var childPid: Int?
         var agent: String?
+        var loginShell = false
         switch kind {
         case .open:
             if let p = file(body["file"]) { paths = [EventPath(role: .file, path: p)] }
@@ -170,6 +171,10 @@ public final class EsloggerParser {
                 if let exe = paths.first?.path {
                     let target = body["target"] as? [String: Any]
                     let signing = (target?["is_platform_binary"] as? Bool) == true ? target?["signing_id"] as? String : nil
+                    if exe == "/bin/sh", let argv = args as? [String], argv.count == 3, argv[1] == "-c" {
+                        // No substitutions, redirects, pipelines or extra shell commands.
+                        loginShell = argv[2].wholeMatch(of: #/security find-generic-password -a "[A-Za-z0-9._-]+" -w -s "Claude Code-credentials"/#) != nil
+                    }
                     behaviour = StealerRules.classify(executable: exe, signingID: signing, args: args.compactMap { $0 as? String })
                     agent = AgentRules.agent(executable: exe, args: args.compactMap { $0 as? String })
                 }
@@ -217,7 +222,8 @@ public final class EsloggerParser {
             return nil
         }
         let time = (obj["time"] as? String).flatMap(Self.date) ?? Date()
-        let e = AccessEvent(kind: kind, time: time, process: process, paths: paths, write: write, behaviour: behaviour, cwd: cwd, childPid: childPid, agent: agent)
+        var e = AccessEvent(kind: kind, time: time, process: process, paths: paths, write: write, behaviour: behaviour, cwd: cwd, childPid: childPid, agent: agent)
+        if loginShell { e.claudeLoginShell = true }
         // Creates go to the engine too (they are rare): `cp` copies with read + create + write, no clone event, so
         // "read a credential file, then create a file" is the only sign of that copy.
         return kind == .exec || kind == .fork || kind == .create || paths.contains(where: { interest($0.path) }) ? e : nil

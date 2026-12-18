@@ -32,6 +32,27 @@ import Testing
         #expect(!s.commandSubstitution)
     }
 
+    @Test func stripePublishableKeysArePublicButTheirVariableNamesAreNotTrusted() {
+        let keys = """
+        VUE_APP_STRIPE_PK="pk_live_Fixture123"
+        export NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY=pk_test_Fixture456
+        """
+        let publicOnly = EnvParser.summarise(keys)
+        #expect(publicOnly.names.count == 2)
+        #expect(publicOnly.plaintext == 2)
+        #expect(publicOnly.publicKeys["stripe"]?.count == 2)
+
+        let mixed = EnvParser.summarise(keys + "\n" + """
+        VUE_APP_STRIPE_PK=sk_live_Fixture123
+        STRIPE_PUBLIC_KEY=rk_test_Fixture456
+        OTHER_TOKEN=pk_live_Fixture123
+        STRIPE_KEY=pk_live_Fixture123:secret
+        """)
+        #expect(mixed.plaintext == 6)
+        #expect(mixed.publicKeys == publicOnly.publicKeys)
+        #expect(mixed.likelySecretNames == ["NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY", "VUE_APP_STRIPE_PK", "STRIPE_PUBLIC_KEY", "OTHER_TOKEN", "STRIPE_KEY"])
+    }
+
     @Test func handlesMultilineAndInlineComments() {
         let s = EnvParser.summarise("""
         PRIVATE_KEY="-----BEGIN KEY-----

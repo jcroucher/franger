@@ -179,7 +179,7 @@ public enum Canaries {
     @discardableResult
     public static func plant(_ kind: Kind, home: String, path: String? = nil,
                              dataDirectory: String = HistoryStore.defaultDirectory, now: Date = Date()) throws -> Entry {
-        var entries = load(dataDirectory: dataDirectory)
+        var entries = try loadChecked(dataDirectory: dataDirectory)
         let target = path ?? (home + "/" + kind.defaultRelativePath)
         let rel = try relative(target, home: home)
         guard !entries.contains(where: { $0.path == target }) else { throw CanaryError("A decoy is already planted at \(target).") }
@@ -253,6 +253,10 @@ public enum Canaries {
     /// place (it may now be someone's real data) and forgotten all the same.
     @discardableResult
     public static func remove(_ entry: Entry, dataDirectory: String = HistoryStore.defaultDirectory) throws -> Removal {
+        let entries = try loadChecked(dataDirectory: dataDirectory)
+        guard entries.contains(where: { $0.path == entry.path && $0.sha256 == entry.sha256 }) else {
+            throw CanaryError("The decoy list changed. Check again before removing this decoy.")
+        }
         let result: Removal
         switch status(entry) {
         case .inPlace:
@@ -263,7 +267,7 @@ public enum Canaries {
         case .changed: result = .keptChanged
         case .unreadable(let why): throw CanaryError("Couldn't check \(entry.path) (\(why)), so it was left alone.")
         }
-        try save(load(dataDirectory: dataDirectory).filter { $0.path != entry.path }, dataDirectory: dataDirectory)
+        try save(entries.filter { $0.path != entry.path }, dataDirectory: dataDirectory)
         return result
     }
 
@@ -374,7 +378,13 @@ public enum Canaries {
 
     /// "Decoy credentials" in the scan: each decoy and whether it's still in place.
     public static func section(dataDirectory: String = HistoryStore.defaultDirectory, home: String = CredentialInventory.defaultHome) -> AuditSection {
-        let entries = load(dataDirectory: dataDirectory)
+        let entries: [Entry]
+        do { entries = try loadChecked(dataDirectory: dataDirectory) }
+        catch {
+            return AuditSection(key: "canaries", title: "Decoy credentials", symbol: "bell.badge",
+                                summary: "Couldn’t read the decoy list.", entries: [], findings: [],
+                                coverage: .unavailable(String(describing: error)))
+        }
         var findings: [Finding] = []
         let rows = entries.map { e -> AuditEntry in
             let s = status(e)

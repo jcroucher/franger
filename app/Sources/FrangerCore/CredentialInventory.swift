@@ -47,18 +47,19 @@ public enum CredentialInventory {
     }
 
     /// `includeHistory`: false leaves shell history files unread (the user turned that check off).
-    public static func scan(home: String = defaultHome, includeHistory: Bool = true) -> [CredentialItem] {
+    public static func scan(home: String = defaultHome, includeHistory: Bool = true, only target: String? = nil) -> [CredentialItem] {
         var items: [CredentialItem] = []
         for rule in fileRules {
             for rel in rule.paths {
                 let path = home + "/" + rel
-                guard let item = check(rule, path: path, home: home) else { continue }
+                guard target == nil || target == path, let item = check(rule, path: path, home: home) else { continue }
                 items.append(item)
             }
         }
-        if includeHistory { items += historyFiles.compactMap { checkHistory(home + "/" + $0, home: home) } }
-        items += StartupAudit.shellFiles.compactMap { checkHistory(home + "/" + $0, home: home, kind: .shellConfig) }
-        items += sshKeys(home: home)
+        func selected(_ name: String) -> Bool { target == nil || target == home + "/" + name }
+        if includeHistory { items += historyFiles.filter(selected).compactMap { checkHistory(home + "/" + $0, home: home) } }
+        items += StartupAudit.shellFiles.filter(selected).compactMap { checkHistory(home + "/" + $0, home: home, kind: .shellConfig) }
+        if target?.hasPrefix(home + "/.ssh/") ?? true { items += sshKeys(home: home, only: target) }
         return items
     }
 
@@ -439,7 +440,7 @@ public enum CredentialInventory {
         return (String(decoding: cipher, as: UTF8.self) == "none" ? .none : .passphrase, type)
     }
 
-    static func sshKeys(home: String, decoys: @autoclosure () -> Set<String> = Canaries.hiddenKeyPaths()) -> [CredentialItem] {
+    static func sshKeys(home: String, only target: String? = nil, decoys: @autoclosure () -> Set<String> = Canaries.hiddenKeyPaths()) -> [CredentialItem] {
         let dir = home + "/.ssh"
         guard let names = try? FileManager.default.contentsOfDirectory(atPath: dir) else { return [] }
         let fix = "Add a passphrase with `ssh-keygen -p -f <key>` and store it in the Keychain with `ssh-add --apple-use-keychain <key>`. Better: a key that can't be copied at all, in the Secure Enclave (Secretive) or on a security key (`ssh-keygen -t ed25519-sk`). If the key may have been exposed, replace it everywhere it's authorised."
@@ -447,6 +448,7 @@ public enum CredentialInventory {
         let decoys = decoys()
         for name in names.sorted() where !name.hasSuffix(".pub") && !["known_hosts", "known_hosts.old", "config", "authorized_keys"].contains(name) {
             let path = dir + "/" + name
+            if let target, target != path { continue }
             if decoys.contains(path) { continue } // Franger's own decoy, listed under "Decoy credentials"
             guard let info = lstatInfo(path), info.isRegular, !info.isSymlink, info.size > 0, info.size < 64 << 10,
                   let data = FileManager.default.contents(atPath: path) else { continue }

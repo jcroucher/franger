@@ -18,6 +18,26 @@ struct FindingRow: View {
     }
 }
 
+struct CheckAgainButton: View {
+    @Environment(AppModel.self) private var model
+    var project: String? = nil
+    var file: String? = nil
+    var area: String? = nil
+    var onStart: () -> Void = {}
+
+    var body: some View {
+        Button {
+            model.recheckLocal(project: project, file: file, area: area)
+            onStart()
+        } label: {
+            Label(model.checkingLocal ? "Checking…" : "Check again",
+                  systemImage: "arrow.clockwise")
+        }
+        .disabled(model.isScanning || model.checkingLocal || model.result == nil)
+        .help(project.map { "Recheck only " + $0 } ?? file.map { "Recheck only " + $0 } ?? "Recheck credential files only.")
+    }
+}
+
 struct FindingDetail: View {
     let finding: Finding
     @Environment(\.dismiss) private var dismiss
@@ -42,8 +62,26 @@ struct FindingDetail: View {
             field("Why it matters", finding.why, trusted: true)
             field("What to do", finding.recommendation, trusted: true)
             if let l = finding.limitations { field("Limitations", l, trusted: false) }
-            Text("First seen \(finding.firstSeen.formatted(date: .abbreviated, time: .shortened)) · rule \(finding.rule)")
-                .font(.caption).foregroundStyle(.tertiary)
+            HStack {
+                Text("First seen \(finding.firstSeen.formatted(date: .abbreviated, time: .shortened)) · rule \(finding.rule)")
+                    .font(.caption).foregroundStyle(.tertiary)
+                Spacer()
+                let area = model.result?.auditSections.first { section in
+                    section.findings.contains { $0.id == finding.id && $0.path == finding.path }
+                }?.key
+                if let path = finding.path, finding.rule.hasPrefix("credentials.") {
+                    CheckAgainButton(file: path) { dismiss() }
+                } else if let path = finding.path, let root = model.result?.projectRoot(containing: path),
+                          finding.rule.hasPrefix("secrets.") || ["deps", "actions", "repo", "code"].contains(area ?? "") {
+                    CheckAgainButton(project: root, area: area) { dismiss() }
+                } else if let area {
+                    AuditRefreshButton(key: area, onStart: { dismiss() })
+                } else if finding.rule.hasPrefix("ssh.") {
+                    Button("Check again") { model.refreshSSH(); dismiss() }.disabled(model.isScanning)
+                } else if [.system, .network, .persistence].contains(finding.category) {
+                    AuditRefreshButton(key: "system", onStart: { dismiss() })
+                }
+            }
             HStack {
                 if let path = revealPath {
                     Button("Show in Finder") { model.reveal(path) }
@@ -167,7 +205,7 @@ struct HistoryScrubButton: View {
                 Task {
                     outcome = await Task.detached { HistoryScrub.remove(path: p) }.value
                     plan = nil
-                    if case .removed = outcome { model.scan() }
+                    if case .removed = outcome { model.recheckLocal(file: p) }
                 }
             }
         } message: {

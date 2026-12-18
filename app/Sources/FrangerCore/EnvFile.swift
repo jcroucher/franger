@@ -23,8 +23,8 @@ public struct EnvFile: Identifiable, Sendable, Hashable, Codable {
     public let kind: Kind
     public let variableNames: [String]
     public let encryptedCount: Int
-    public let plaintextCount: Int       // non-empty, non-placeholder, non-encrypted values
-    public let likelySecretNames: [String] // plaintext values whose names look like credentials
+    public var plaintextCount: Int       // non-empty, non-placeholder, non-encrypted values
+    public var likelySecretNames: [String] // plaintext values whose names look like credentials
     public let hasCommandSubstitution: Bool
     public let permissions: Int
     public let trackedInGit: Bool?       // nil: not a git repo / index unreadable
@@ -32,6 +32,8 @@ public struct EnvFile: Identifiable, Sendable, Hashable, Codable {
     public let modified: Date?
     /// The user's settings ignore this file (ScanSettings): it's still listed, but leaves project status alone.
     public var ignored = false
+    var publicKeys: PublicKeySummary? = nil
+    public var excludedPublicKeyCount: Int { (publicKeys?.plaintext ?? plaintextCount) - plaintextCount }
 
     public var protection: Protection {
         guard kind == .environment else { return .notApplicable }
@@ -51,6 +53,7 @@ public enum EnvParser {
         public var plaintext = 0
         public var likelySecretNames: [String] = []
         public var commandSubstitution = false
+        var publicKeys: [String: [String]] = [:]
     }
 
     static let templateSuffixes = [".example", ".sample", ".template", ".dist", ".defaults", ".tmpl", ".schema"]
@@ -126,8 +129,13 @@ public enum EnvParser {
             if name.uppercased().hasPrefix("DOTENV_PUBLIC_KEY") { continue }
             if value.hasPrefix("encrypted:") { s.encrypted += 1; continue }
             if isPlaceholder(value) { continue }
+            if let pattern = PublicKeyPattern.match(name: name, value: value) {
+                s.publicKeys[pattern.rawValue, default: []].append(name)
+            }
             s.plaintext += 1
-            if looksLikeSecretName(name) { s.likelySecretNames.append(name) }
+            if looksLikeSecretName(name) || value.wholeMatch(of: #/(sk|rk)_(live|test)_[A-Za-z0-9]+/#) != nil {
+                s.likelySecretNames.append(name)
+            }
         }
         return s
     }

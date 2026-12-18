@@ -22,14 +22,15 @@ public enum Behaviour: String, Sendable, Codable, CaseIterable {
         switch self {
         case .passwordPrompt: "Fake password prompt"
         case .keychainDump: "Keychain dump"
-        case .keychainSecretRead: "Keychain password read from the command line"
+        case .keychainSecretRead: "Keychain password requested from the command line"
         case .passwordCheck: "Login password checked from the command line"
         case .quarantineRemoval: "Quarantine removed from a download"
         case .shellFromRuntime: "Downloaded code run by a script"
         case .hiddenScript: "AppleScript run from a pipe"
         case .keychainHidden: "Keychain tool run without a visible command"
         case .keychainLookup: "Keychain lookup"
-        case .keychainOwnToken, .keychainGhToken: "Keychain password read from the command line"
+        case .keychainOwnToken: "Unverified request for Claude Code’s login token"
+        case .keychainGhToken: "Unverified request for GitHub CLI’s login token"
         }
     }
 
@@ -40,7 +41,7 @@ public enum Behaviour: String, Sendable, Codable, CaseIterable {
         case .keychainDump:
             "`security dump-keychain` lists every Keychain item, and with your password, their values. Legitimate tools almost never do this."
         case .keychainSecretRead:
-            "A command printed a Keychain password. Fine when you run it yourself; a stealer does the same to collect saved passwords."
+            "A command requested a Keychain password. Check whether you expected this request. Franger cannot tell whether it succeeded."
         case .passwordCheck:
             "`dscl . -authonly` tests whether a password is your login password. Stealers use it to check a password they've just phished."
         case .quarantineRemoval:
@@ -54,7 +55,7 @@ public enum Behaviour: String, Sendable, Codable, CaseIterable {
         case .keychainLookup:
             "A recognised `security` command (a lookup, add or listing)."
         case .keychainOwnToken, .keychainGhToken:
-            "A command printed the login token Claude Code or gh keeps in the Keychain. Fine when the tool does it; code started by a script runtime doing it is collecting that token."
+            "A command requested a login token from Keychain. Franger could not verify the request came from the tool that owns it. The command alone does not show whether it succeeded."
         }
     }
 }
@@ -112,7 +113,7 @@ public enum StealerRules {
                 // ("Claude Code-credentials") and gh ("gh:github.com"). Any other printed password is reported
                 // when an agent or script code does it.
                 if shows, understood, command == "find-generic-password", let service = ownTokenService(Array(rest[(i + 1)...])),
-                   let owner = ownTokenServices[service.lowercased()] { return owner }
+                   let owner = ownTokenServices[service] { return owner }
                 if shows { return .keychainSecretRead }
             }
             if understood, keychainLookups.contains(command) || command.hasPrefix("find-") { return .keychainLookup }
@@ -138,7 +139,7 @@ public enum StealerRules {
     /// `security` commands that look up, add or list a single item or keychain: the opens they cause are API use.
     /// Anything else (and dump-keychain, export) gets no such trust.
     /// Exact service names (lowercased) of tools' own tokens.
-    static let ownTokenServices: [String: Behaviour] = ["claude code-credentials": .keychainOwnToken, "gh:github.com": .keychainGhToken]
+    static let ownTokenServices: [String: Behaviour] = ["Claude Code-credentials": .keychainOwnToken, "gh:github.com": .keychainGhToken]
 
     /// The service named by a find-generic-password command, only when its arguments have exactly the shape the
     /// tools themselves use (Claude Code: `-a USER -w -s SERVICE`; gh: `-s SERVICE -wa USER`): separate options from

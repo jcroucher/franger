@@ -10,7 +10,7 @@ struct SystemAuditView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 PageHeader(title: "System Audit", subtitle: "Read-only checks of this Mac's security settings. Unknown is never treated as safe.")
-                Card(title: "Security settings", symbol: "lock.shield") {
+                Card(title: "Security settings", symbol: "lock.shield", auditKey: "system") {
                     if let checks = r?.auditChecks {
                         VStack(spacing: 0) {
                             ForEach(checks) { c in
@@ -22,7 +22,10 @@ struct SystemAuditView: View {
                 }
                 ListenersCard(listeners: r?.listeners ?? [], findings: model.findings.filter { $0.category == .network })
                 LaunchItemsCard(items: r?.launchItems ?? [])
-                ForEach(r?.auditSections ?? []) { AuditSectionCard(section: $0).id($0.key) }
+                ForEach(r?.auditSections ?? []) { section in
+                    if section.key == "canaries" { DecoyCard().id(section.key) }
+                    else { AuditSectionCard(section: section).id(section.key) }
+                }
             }
             .padding(28)
         }
@@ -77,7 +80,7 @@ struct ListenersCard: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        Card(title: "Listening services", symbol: "network") {
+        Card(title: "Listening services", symbol: "network", auditKey: "system") {
             if !findings.isEmpty {
                 VStack(spacing: 0) {
                     ForEach(findings) { f in
@@ -120,7 +123,7 @@ struct LaunchItemsCard: View {
     @State private var showAll = false
 
     var body: some View {
-        Card(title: "Launch agents & daemons", symbol: "bolt.horizontal.circle") {
+        Card(title: "Launch agents & daemons", symbol: "bolt.horizontal.circle", auditKey: "system") {
             Text("\(items.count) items start automatically. Apple's own items in /System are not listed.")
                 .foregroundStyle(.secondary)
             let visible = showAll ? items : Array(items.prefix(8))
@@ -160,7 +163,11 @@ struct AuditSectionCard: View {
     @State private var showAll = false
 
     var body: some View {
-        Card(title: section.title, symbol: section.symbol) {
+        Card(title: section.title, symbol: section.symbol, auditKey: section.key) {
+            if section.key == "browser" {
+                Text("Checks every minute while Franger is running. Safari extensions aren’t covered.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             if case let .unavailable(reason) = section.coverage {
                 Label(reason, systemImage: "questionmark.circle").foregroundStyle(.yellow)
                     .fixedSize(horizontal: false, vertical: true)
@@ -250,5 +257,29 @@ struct VulnerabilityDataBar: View {
             }
         }
         .padding(.top, 4)
+    }
+}
+
+struct AuditRefreshButton: View {
+    @Environment(AppModel.self) private var model
+    let key: String
+    var onStart: (() -> Void)? = nil
+
+    var body: some View {
+        let dependencies = key == "deps"
+        let busy = dependencies ? model.checkingDependencies : model.refreshingAudits.contains(key)
+        if !busy, let date = model.auditChecked[key] {
+            Text("Checked \(date, style: .time)").font(.caption).foregroundStyle(.secondary)
+        }
+        Button {
+            if dependencies { model.recheckDependencies() }
+            else { model.refreshAudit(key) }
+            onStart?()
+        } label: {
+            Label(busy ? "Checking…" : "Check again", systemImage: "arrow.clockwise")
+        }
+        .controlSize(.small)
+        .disabled(busy || model.isScanning || model.result == nil)
+        .help(key == "system" ? "Refresh security settings, listening services and launch items." : "Refresh this section.")
     }
 }

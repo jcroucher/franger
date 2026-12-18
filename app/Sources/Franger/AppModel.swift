@@ -162,19 +162,107 @@ final class AppModel {
     var restoredFrom: Date?
     private var started = false
 
-    /// At launch: shows the last saved scan at once (it survives updates), then checks again in the background.
+    /// Resume the saved scan and live watchers without crawling every project on launch.
     func startup() {
         guard !started else { return }
         started = true
         Task {
             let (saved, h) = await Task.detached(priority: .userInitiated) { HistoryState.restore() }.value
-            if self.result == nil, let saved {
-                self.result = saved
-                self.history = h
-                self.restoredFrom = saved.finishedAt ?? saved.startedAt
+            // A manual scan may have started or completed while history was loading.
+            guard result == nil, !isScanning else { return }
+            guard let saved, saved.canResume(for: roots) else {
+                scan()
+                return
             }
-            self.scan()
+            setResult(saved)
+            history = h
+            restoredFrom = saved.finishedAt
+            startLiveUpdates(for: saved)
+            if !SSHLiveRefresh.disabled { refreshSSH() }
+            let entries = await Task.detached { KeyStore.heldEntries() }.value
+            if restoredFrom != nil { heldKeys = entries }
         }
+    }
+
+    var checkingLocal = false
+    var localCheckError: String?
+    var credentialsChecked: Date?
+
+    func recheckLocal(project: String? = nil, file: String? = nil, area: String? = nil) {
+        guard let previous = result, !isScanning, !checkingLocal else { return }
+        checkingLocal = true
+        let includeHistory = settings.isOn(.shellHistory)
+        let registry = self.registry
+        Task {
+            defer { checkingLocal = false }
+            do {
+                let update = try await Task.detached(priority: .userInitiated) {
+                    if let project {
+                        return try LocalRecheck.project(root: project, area: area, previous: previous, registry: registry)
+                    }
+                    return LocalRecheck.credentials(path: file, includeHistory: includeHistory)
+                }.value
+                guard var current = result, current.startedAt == previous.startedAt, !isScanning else { return }
+                update.apply(to: &current)
+                if file == nil, project == nil {
+                    current.checkedShellHistory = includeHistory
+                    credentialsChecked = Date()
+                }
+                setResult(current)
+                if !history.disabled, let snapshot = result {
+                    let date = Date()
+                    try await Task.detached(priority: .utility) {
+                        try HistoryStore().saveRefresh(snapshot, at: date)
+                    }.value
+                }
+            } catch { localCheckError = error.localizedDescription }
+        }
+    }
+
+    var refreshingAudits = Set<String>()
+    var auditChecked = [String: Date]()
+    @ObservationIgnored private var browserTimer: Timer?
+
+    func refreshAudit(_ key: String, automatic: Bool = false) {
+        guard let previous = result, !isScanning, !refreshingAudits.contains(key),
+              key == "system" || previous.auditSections.contains(where: { $0.key == key }) else { return }
+        refreshingAudits.insert(key)
+        Task {
+            defer { refreshingAudits.remove(key) }
+            let update = await Task.detached(priority: .utility) {
+                AuditRefresh.run(key, previous: previous)
+            }.value
+            guard let update, var current = result, current.startedAt == previous.startedAt, !isScanning else { return }
+            auditChecked[key] = Date()
+            if automatic, case let .section(section) = update,
+               let old = current.auditSections.first(where: { $0.key == key }),
+               old.entries == section.entries, old.summary == section.summary,
+               old.findings.map(\.id) == section.findings.map(\.id) { return }
+            update.apply(to: &current)
+            setResult(current)
+            if !history.disabled, let snapshot = result {
+                let date = Date()
+                do {
+                    try await Task.detached(priority: .utility) {
+                        try HistoryStore().saveRefresh(snapshot, at: date)
+                    }.value
+                } catch { history.error = error.localizedDescription }
+            }
+        }
+    }
+
+    private func startLiveUpdates(for scan: ScanResult) {
+        credentialsChecked = nil
+        auditChecked.removeAll()
+        if browserTimer == nil, !SSHLiveRefresh.disabled {
+            browserTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
+                Task { @MainActor in self?.refreshAudit("browser", automatic: true) }
+            }
+            if restoredFrom != nil { refreshAudit("browser", automatic: true) }
+        }
+        if sshLive == nil { sshLive = SSHLiveRefresh(model: self); sshLive?.start() }
+        if depsLive == nil { depsLive = DependencyLiveRefresh(model: self) }
+        depsLive?.watch(scan.roots)
     }
 
     func scan() {
@@ -205,9 +293,7 @@ final class AppModel {
             self.heldKeys = await Task.detached { KeyStore.heldEntries() }.value
             self.isScanning = false
             self.scanProgress = nil
-            if self.sshLive == nil { self.sshLive = SSHLiveRefresh(model: self); self.sshLive?.start() }
-            if self.depsLive == nil { self.depsLive = DependencyLiveRefresh(model: self) }
-            self.depsLive?.watch(r.roots)
+            startLiveUpdates(for: r)
         }
     }
 

@@ -119,14 +119,14 @@ public enum IncidentResponse {
                                items: [], commands: [], links: [.init(title: "Users & Groups settings", url: "x-apple.systempreferences:com.apple.Users-Groups-Settings.extension")]))
         }
         if categories.contains(.keychainFile) || behaviours.contains(.keychainDump) || behaviours.contains(.keychainSecretRead) {
-            steps.append(.init(id: "keychain", title: "Treat saved Keychain passwords as exposed",
-                               detail: "The Keychain file was read or its items requested. Change the passwords for your most important accounts saved in Passwords, starting with email, your Apple Account and banking, and turn on two-factor authentication where it's off.",
+            steps.append(.init(id: "keychain", title: "Check which Keychain items may be affected",
+                               detail: "Opening the Keychain database or requesting a password does not establish that any password was returned. Check the requesting process and what you asked it to do. Stop unexpected activity and change credentials that may have been exposed. If you suspect a successful dump, prioritise email, your Apple Account and banking.",
                                items: familiar(paths(.keychainFile)), commands: [], links: []))
         }
 
         if behaviours.contains(.keychainOwnToken) || behaviours.contains(.keychainGhToken) {
-            steps.append(.init(id: "tokens", title: "Revoke the login tokens that were read",
-                               detail: "A login token that Claude Code or GitHub's gh keeps in the Keychain was printed by something other than that tool. Signing out on this Mac doesn't cancel a copied token. For gh, first revoke \"GitHub CLI\" under Authorized OAuth Apps on GitHub (or delete the token under Tokens), then run `gh auth login` for a new one. For Claude Code, sign out (`/logout`) and back in, and revoke old sessions in your Anthropic account settings.",
+            steps.append(.init(id: "tokens", title: "Review the token request and revoke any exposed token",
+                               detail: "Franger could not verify who requested the login token or whether the request succeeded. Signing out on this Mac doesn't cancel a copied token. For gh, first revoke \"GitHub CLI\" under Authorized OAuth Apps on GitHub (or delete the token under Tokens), then run `gh auth login` for a new one. For Claude Code, sign out (`/logout`) and back in, and revoke old sessions in your Anthropic account settings.",
                                items: [], commands: ["gh auth login"],
                                links: [.init(title: "GitHub: authorised apps", url: "https://github.com/settings/applications"),
                                        .init(title: "GitHub: tokens", url: "https://github.com/settings/tokens")]))
