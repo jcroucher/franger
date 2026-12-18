@@ -39,7 +39,7 @@ public struct Finding: Identifiable, Sendable, Hashable, Codable {
     public let confidence: Confidence
     public let category: FindingCategory
     public let asset: String
-    public let evidence: String
+    public internal(set) var evidence: String
     public let why: String
     public let recommendation: String
     public let limitations: String?

@@ -99,12 +99,12 @@ struct ProjectDetail: View {
 
     var body: some View {
         let st = ProjectStatus(project)
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(alignment: .top) {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(project.name).font(.title.weight(.semibold))
                     Text(HomeDisplay.tilde(project.path)).foregroundStyle(.secondary).textSelection(.enabled)
-                    HStack(spacing: 6) {
+                    FlowLayout(spacing: 6) {
                         Label(st.text, systemImage: st.symbol).foregroundStyle(st.color).font(.callout)
                         ForEach(project.frameworks, id: \.self) { Tag(text: $0, color: .accentColor) }
                         if project.isGitRepo { Tag(text: "git") }
@@ -115,55 +115,56 @@ struct ProjectDetail: View {
                         }
                     }
                 }
-                Spacer()
-                CheckAgainButton(project: project.path)
-                Button("Show in Finder") { model.reveal(project.path) }
-                    .buttonStyle(PillButtonStyle(colors: Section.projects.colors, prominent: false, compact: true))
-                Button("Protect Project…") { showProtect = true }
-                    .buttonStyle(PillButtonStyle(colors: Section.policies.colors, compact: true))
-                    .disabled(project.envFiles.isEmpty)
-                    .help("Encrypt this project's env files with keys protected by Touch ID")
-            }
-
-            CodeScanCard(project: project)
-
-            if project.envFiles.isEmpty {
-                ContentUnavailableView("No env files", systemImage: "doc", description: Text("No .env files were found in this project."))
-            } else {
-                Table(project.envFiles, selection: $selectedFile) {
-                    TableColumn("File") { f in
-                        HStack(spacing: 6) {
-                            Label(f.relativePath, systemImage: f.kind == .dotenvxKeys ? "key" : "doc.text").lineLimit(1)
-                                .foregroundStyle(f.ignored ? .secondary : .primary)
-                            if f.ignored { Text("ignored").font(.caption).foregroundStyle(.tertiary) }
-                        }
-                        .help(f.ignored ? "Ignored in Settings: no findings about this file" : "")
-                    }
-                    .width(min: 120, ideal: 180)
-                    TableColumn("Kind") { f in Text(f.kind.rawValue).foregroundStyle(f.kind == .template ? .secondary : .primary) }
-                        .width(86)
-                    TableColumn("Protection") { f in ProtectionLabel(file: f) }.width(120)
-                    TableColumn("Vars") { f in Text("\(f.variableNames.count)").monospacedDigit() }.width(40)
-                    TableColumn("Git") { f in GitLabel(file: f) }.width(76)
-                    TableColumn("Mode") { f in
-                        Text(f.permissionString).monospaced().foregroundStyle(f.isGroupOrWorldReadable && f.kind != .template ? .orange : .secondary)
-                    }
-                    .width(40)
+                FlowLayout(spacing: 8) {
+                    CheckAgainButton(project: project.path)
+                    Button("Show in Finder") { model.reveal(project.path) }
+                        .buttonStyle(PillButtonStyle(colors: Section.projects.colors, prominent: false, compact: true))
+                    Button("Protect Project…") { showProtect = true }
+                        .buttonStyle(PillButtonStyle(colors: Section.policies.colors, compact: true))
+                        .disabled(project.envFiles.isEmpty)
+                        .help("Encrypt this project's env files with keys protected by Touch ID")
                 }
-                .scrollContentBackground(.hidden)
-                .frame(height: min(CGFloat(project.envFiles.count) * 26 + 34, 300))
-                .background(Color.black.opacity(0.18), in: RoundedRectangle(cornerRadius: 12))
-                .clipShape(RoundedRectangle(cornerRadius: 12))
 
-                if let id = selectedFile, let f = project.envFiles.first(where: { $0.id == id }) {
-                    VariableNames(file: f)
+                CodeScanCard(project: project)
+
+                if project.envFiles.isEmpty {
+                    Label("No env files found in this project.", systemImage: "doc").foregroundStyle(.secondary)
                 } else {
-                    Text("Select a file to see its variable names. Values are never shown.").font(.callout).foregroundStyle(.secondary)
+                    Table(project.envFiles, selection: $selectedFile) {
+                        TableColumn("File") { f in
+                            HStack(spacing: 6) {
+                                Label(f.relativePath, systemImage: f.kind == .dotenvxKeys ? "key" : "doc.text").lineLimit(1)
+                                    .foregroundStyle(f.ignored ? .secondary : .primary)
+                                if f.ignored { Text("ignored").font(.caption).foregroundStyle(.tertiary) }
+                            }
+                            .help(f.ignored ? "Ignored in Settings: no findings about this file" : "")
+                        }
+                        .width(min: 120, ideal: 180)
+                        TableColumn("Kind") { f in Text(f.kind.rawValue).foregroundStyle(f.kind == .template ? .secondary : .primary) }
+                            .width(86)
+                        TableColumn("Protection") { f in ProtectionLabel(file: f) }.width(120)
+                        TableColumn("Vars") { f in Text("\(f.variableNames.count)").monospacedDigit() }.width(40)
+                        TableColumn("Git") { f in GitLabel(file: f) }.width(76)
+                        TableColumn("Mode") { f in
+                            Text(f.permissionString).monospaced().foregroundStyle(f.isGroupOrWorldReadable && f.kind != .template ? .orange : .secondary)
+                        }
+                        .width(40)
+                    }
+                    .scrollContentBackground(.hidden)
+                    .frame(height: min(CGFloat(project.envFiles.count) * 26 + 34, 300))
+                    .background(Color.black.opacity(0.18), in: RoundedRectangle(cornerRadius: 12))
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+
+                    if let id = selectedFile, let f = project.envFiles.first(where: { $0.id == id }) {
+                        VariableNames(file: f)
+                    } else {
+                        Text("Select a file to see its variable names. Values are never shown.").font(.callout).foregroundStyle(.secondary)
+                    }
                 }
             }
-            Spacer(minLength: 0)
+            .padding(24)
         }
-        .padding(24)
+        .id(project.id)
         .onChange(of: project.id) { selectedFile = nil }
         .sheet(isPresented: $showProtect) { ProtectSheet(project: project) }
         .onReceive(NotificationCenter.default.publisher(for: .init("FrangerShowProtect"))) { _ in showProtect = true }
@@ -178,12 +179,19 @@ struct CodeScanCard: View {
     let project: Project
     @Environment(AppModel.self) private var model
 
+    @State private var expanded = false
+    @State private var pending: [CodeSecret] = []
+
+    func ignore(_ matches: [CodeSecret]) {
+        model.settings.ignoredCodeMatches[project.path, default: []].formUnion(matches)
+    }
+
     var body: some View {
         Card(title: "Secrets in code", symbol: "doc.text.magnifyingglass") {
             if let scan = project.codeScan {
                 switch scan.state {
                 case .clean:
-                    Label("No secret-like values found in project files", systemImage: "checkmark.circle").foregroundStyle(.green)
+                    Label("No unignored matches in project files", systemImage: "checkmark.circle").foregroundStyle(.green)
                 case .found:
                     Label("\(scan.secrets.count) secret-like value(s) in \(Set(scan.secrets.map(\.relativePath)).count) file(s)",
                           systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
@@ -192,31 +200,66 @@ struct CodeScanCard: View {
                         .foregroundStyle(.orange)
                 }
                 if !scan.secrets.isEmpty {
-                    Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 5) {
-                        ForEach(Array(scan.secrets.prefix(12).enumerated()), id: \.offset) { _, s in
-                            GridRow {
-                                Button { model.reveal(project.path + "/" + s.relativePath) } label: {
-                                    Text(verbatim: "\(s.relativePath):\(s.line)").monospaced().lineLimit(1).truncationMode(.middle)
+                    Button("Ignore all \(scan.secrets.count) matches in this project…") { pending = scan.secrets }
+                    LazyVStack(alignment: .leading, spacing: 8) {
+                        ForEach(Array(scan.secrets.prefix(expanded ? scan.secrets.count : 12).enumerated()), id: \.offset) { _, match in
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Button { model.reveal(project.path + "/" + match.relativePath) } label: {
+                                        Text(verbatim: match.relativePath + (match.line > 0 ? ":\(match.line)" : ""))
+                                            .monospaced().lineLimit(1).truncationMode(.middle)
+                                    }
+                                    .buttonStyle(.link)
+                                    .help("Show in Finder")
+                                    Text(verbatim: match.rule + (match.keyName.map { " · " + $0 } ?? ""))
+                                        .font(.caption).foregroundStyle(.secondary)
                                 }
-                                .buttonStyle(.link)
-                                .help("Show in Finder")
-                                Text(verbatim: s.rule).foregroundStyle(.secondary)
-                                Text(verbatim: s.keyName ?? "").monospaced().foregroundStyle(.secondary)
+                                Spacer()
+                                Menu("Ignore") {
+                                    Button("Ignore this match") { ignore([match]) }
+                                    Button("Ignore all current matches in this file…") {
+                                        pending = scan.secrets.filter { $0.relativePath == match.relativePath }
+                                    }
+                                }.fixedSize()
+                            }
+                        }
+                    }.font(.callout)
+                    if scan.secrets.count > 12 {
+                        Button(expanded ? "Show fewer" : "Show all \(scan.secrets.count) matches") { expanded.toggle() }
+                    }
+                }
+                if let ignored = model.settings.ignoredCodeMatches[project.path], !ignored.isEmpty {
+                    DisclosureGroup("Ignored matches (\(ignored.count))") {
+                        Button("Restore all ignored matches") { model.settings.ignoredCodeMatches[project.path] = nil }
+                        ForEach(ignored.sorted { ($0.relativePath, $0.line, $0.rule) < ($1.relativePath, $1.line, $1.rule) }, id: \.self) { match in
+                            HStack {
+                                Text(verbatim: "\(match.relativePath):\(match.line) · \(match.rule)")
+                                    .font(.caption.monospaced()).lineLimit(2).truncationMode(.middle)
+                                Spacer()
+                                Button("Restore") {
+                                    var remaining = ignored
+                                    remaining.remove(match)
+                                    model.settings.ignoredCodeMatches[project.path] = remaining.isEmpty ? nil : remaining
+                                }
                             }
                         }
                     }
-                    .font(.callout)
-                    if scan.secrets.count > 12 {
-                        Text("+\(scan.secrets.count - 12) more — see Findings").font(.caption).foregroundStyle(.secondary)
-                    }
                 }
-                Text("Scanned with Gitleaks: current files only, not git history. Env files are covered above. Values are never shown.")
+                Text("Scanned with Gitleaks: current files only, not git history. Env files are checked separately. Values are never shown.")
                     .font(.caption).foregroundStyle(.secondary)
             } else {
                 Label("Gitleaks is not installed, so only env files were checked.", systemImage: "minus.circle")
                     .foregroundStyle(.secondary)
                 Text("Franger's bundled copy is missing or failed its check. See Trusted Components, or reinstall Franger.").font(.caption).foregroundStyle(.secondary)
             }
+        }
+        .alert("Ignore \(pending.count) matches in \(project.name)?", isPresented: Binding(
+            get: { !pending.isEmpty }, set: { if !$0 { pending = [] } }
+        ), presenting: pending) { matches in
+            Button("Cancel", role: .cancel) {}
+            Button("Ignore matches") { ignore(matches) }
+        } message: { _ in
+            Text("Franger remembers the file, line and rule. A replacement value at the same location can also be hidden. Restore matches here at any time.")
         }
     }
 }

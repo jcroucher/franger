@@ -1,7 +1,7 @@
 import Foundation
 
 /// What the user has chosen to check and to ignore. Kept as `settings.json` in Franger's data folder, so the app and
-/// `frangerctl` follow the same choices. Holds file names and paths only.
+/// `frangerctl` follow the same choices. Never stores secret values.
 public struct ScanSettings: Codable, Sendable, Equatable {
     /// Optional checks the user can turn off. Off means the check doesn't run (shell history isn't even read).
     public enum Check: String, CaseIterable, Codable, Sendable, Identifiable {
@@ -60,6 +60,7 @@ public struct ScanSettings: Codable, Sendable, Equatable {
     /// File-name patterns ignored in every project, e.g. `.env.test` or `.env.*.test` (`*` and `?` wildcards).
     public var ignoredFileNames: [String] = []
     /// Single files ignored, as full paths.
+    public var ignoredCodeMatches: [String: Set<CodeSecret>] = [:]
     public var ignoredFiles: [String] = []
     public var ignoredPublicKeys: Set<PublicKeyPattern> = []
 
@@ -77,6 +78,7 @@ public struct ScanSettings: Codable, Sendable, Equatable {
         ignoredFileNames = try c.decodeIfPresent([String].self, forKey: .ignoredFileNames) ?? []
         let keys = try c.decodeIfPresent([String].self, forKey: .ignoredPublicKeys) ?? []
         ignoredPublicKeys = Set(keys.compactMap(PublicKeyPattern.init(rawValue:)))
+        ignoredCodeMatches = try c.decodeIfPresent([String: Set<CodeSecret>].self, forKey: .ignoredCodeMatches) ?? [:]
         ignoredFiles = try c.decodeIfPresent([String].self, forKey: .ignoredFiles) ?? []
     }
 
@@ -84,11 +86,12 @@ public struct ScanSettings: Codable, Sendable, Equatable {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(disabledChecks.map(\.rawValue).sorted(), forKey: .disabledChecks)
         try c.encode(ignoredFileNames, forKey: .ignoredFileNames)
+        try c.encode(ignoredCodeMatches, forKey: .ignoredCodeMatches)
         try c.encode(ignoredFiles, forKey: .ignoredFiles)
         try c.encode(ignoredPublicKeys.map(\.rawValue).sorted(), forKey: .ignoredPublicKeys)
     }
 
-    enum CodingKeys: String, CodingKey { case disabledChecks, ignoredFileNames, ignoredFiles, ignoredPublicKeys }
+    enum CodingKeys: String, CodingKey { case disabledChecks, ignoredFileNames, ignoredFiles, ignoredPublicKeys, ignoredCodeMatches }
 
     public func isOn(_ check: Check) -> Bool { !disabledChecks.contains(check) }
 
@@ -96,6 +99,10 @@ public struct ScanSettings: Codable, Sendable, Equatable {
     public func changes(from old: ScanSettings) -> [String] {
         func list(_ xs: [String]) -> String { xs.map { DependencyScan.display($0, limit: 120) }.joined(separator: ", ") }
         var out: [String] = []
+        for path in Set(ignoredCodeMatches.keys).union(old.ignoredCodeMatches.keys).sorted()
+            where ignoredCodeMatches[path] != old.ignoredCodeMatches[path] {
+            out.append("Changed ignored code matches in " + list([CredentialInventory.tildePath(path)]))
+        }
         let addedNames = ignoredFileNames.filter { !old.ignoredFileNames.contains($0) }
         let removedNames = old.ignoredFileNames.filter { !ignoredFileNames.contains($0) }
         let addedFiles = ignoredFiles.filter { !old.ignoredFiles.contains($0) }
@@ -188,8 +195,8 @@ public struct ScanSettings: Codable, Sendable, Equatable {
         // Shown findings win over hidden copies with the same ID (a live refresh may have replaced them).
         let shownIDs = Set(r.findings.map(\.id))
         let all = r.findings + r.ignoredFindings.filter { !shownIDs.contains($0.id) }
-        r.findings = all.filter { !hides($0) }.sorted { ($0.severity, $1.title) > ($1.severity, $0.title) }
-        r.ignoredFindings = all.filter { hides($0) }
+        var visible: [String: [CodeSecret]] = [:]
+        var hidden: [String: [CodeSecret]] = [:]
         let off = Set(disabledChecks.compactMap(\.sectionKey))
         let sections = r.auditSections + r.hiddenSections
         r.hiddenSections = sections.filter { off.contains($0.key) }
@@ -203,8 +210,19 @@ public struct ScanSettings: Codable, Sendable, Equatable {
                                     codeScan: p.codeScan.map { scan in
                                         var s = scan
                                         let every = scan.secrets + scan.ignoredSecrets
-                                        s.secrets = every.filter { !ignores(path: p.path + "/" + $0.relativePath) }
-                                        s.ignoredSecrets = every.filter { ignores(path: p.path + "/" + $0.relativePath) }
+                                        let excluded = ignoredCodeMatches[p.path] ?? []
+                                        s.secrets = []
+                                        s.ignoredSecrets = []
+                                        for match in every {
+                                            let path = p.path + "/" + match.relativePath
+                                            if excluded.contains(match) || ignores(path: path) {
+                                                s.ignoredSecrets.append(match)
+                                                hidden[path, default: []].append(match)
+                                            } else {
+                                                s.secrets.append(match)
+                                                visible[path, default: []].append(match)
+                                            }
+                                        }
                                         // Shown state comes from the scanner's own, kept aside the first time:
                                         // an incomplete scan stays incomplete whatever is ignored.
                                         let base = s.scannerState ?? s.state
@@ -220,9 +238,23 @@ public struct ScanSettings: Codable, Sendable, Equatable {
                                         return s
                                     })
         }
+        // Findings aggregate matches per file. Keep the finding until its last match is hidden.
+        r.findings = []
+        r.ignoredFindings = []
+        for var finding in all {
+            var ignored = hides(finding)
+            if (finding.rule == "secrets.code-secret" || finding.rule == "secrets.code-committed"),
+               let path = finding.path, let matches = visible[path] ?? hidden[path] {
+                ignored = ignored || visible[path] == nil
+                finding.evidence = SecretScan.evidence(matches, committed: finding.rule == "secrets.code-committed")
+            }
+            if ignored { r.ignoredFindings.append(finding) }
+            else { r.findings.append(finding) }
+        }
+        r.findings.sort { ($0.severity, $1.title) > ($1.severity, $0.title) }
     }
 
-    static let truncatedNote = "More secret-like values than Franger lists; the ones listed are all in ignored files, so others may not be"
+    static let truncatedNote = "More secret-like values than Franger lists; all listed matches are ignored, so others may not be"
 
     /// Rules a file ignore can hide: secrets and credential findings about the file's own contents. Never malicious
     /// packages, decoys, startup items or SSH changes, where "this file is fine" isn't the question.

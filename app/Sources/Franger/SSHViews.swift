@@ -93,7 +93,7 @@ struct SSHSection: View {
         FrangerAgentCard(usage: usage)
         Card(title: "SSH settings", symbol: "slider.horizontal.3") { settings }
             .sheet(item: $selectedKey) { key in
-                SSHKeyDetail(key: key, activity: activity(key), agents: report.agents, findings: findings(for: key)).frame(width: 600).padding(4)
+                SSHKeyDetail(key: key, activity: activity(key), agents: report.agents, findings: findings(for: key)).frame(width: 660).padding(4)
             }
     }
 
@@ -228,15 +228,21 @@ struct SSHKeyRow: View {
     let findings: Int
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Tag(text: key.statusLabel, color: key.storageColor).frame(width: 128, alignment: .leading)
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Text(verbatim: model.displayName(key)).fontWeight(.medium).lineLimit(1)
-                    Text(verbatim: key.sizeLabel).font(.callout).foregroundStyle(.secondary)
-                    Text(verbatim: key.fingerprint ?? "fingerprint needs the passphrase").font(.caption.monospaced()).foregroundStyle(.tertiary)
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(verbatim: model.displayName(key)).font(.headline)
                         .lineLimit(1).truncationMode(.middle)
+                    Text(verbatim: key.sizeLabel).font(.callout).foregroundStyle(.secondary).fixedSize()
+                    Spacer(minLength: 0)
+                    Tag(text: key.statusLabel, color: key.storageColor).fixedSize()
+                    if findings > 0 {
+                        Tag(text: "\(findings) finding\(findings == 1 ? "" : "s")", color: .orange).fixedSize()
+                    }
                 }
+                Text(verbatim: key.fingerprint ?? "Fingerprint needs the passphrase")
+                    .font(.caption.monospaced()).foregroundStyle(.secondary)
+                    .lineLimit(1).truncationMode(.middle)
                 ForEach(key.applicationUses ?? [], id: \.path) { use in
                     Label(use.label + (use.endpoint.map { " · " + $0 } ?? ""), systemImage: "app")
                         .font(.caption.weight(.medium)).foregroundStyle(.secondary)
@@ -244,11 +250,9 @@ struct SSHKeyRow: View {
                 Text(verbatim: activity.summary).font(.caption).foregroundStyle(.secondary)
                 Text(verbatim: details).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-            Spacer(minLength: 8)
-            if findings > 0 { Tag(text: "\(findings) finding\(findings == 1 ? "" : "s")", color: .orange) }
             Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
         }
-        .padding(.vertical, 9)
+        .padding(.vertical, 13)
         .contentShape(Rectangle())
     }
 
@@ -279,13 +283,14 @@ struct SSHKeyDetail: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .firstTextBaseline) {
                 Text(verbatim: model.displayName(key)).font(.title2.weight(.semibold)).lineLimit(1)
-                Text(verbatim: key.sizeLabel).foregroundStyle(.secondary)
+                Text(verbatim: key.sizeLabel).foregroundStyle(.secondary).fixedSize()
                 Spacer()
                 Button("Rename…") { renaming = true }
                 Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
             }
+            Divider()
             ScrollView {
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: 10) {
                     row("Fingerprint", (key.fingerprint ?? "Unknown: the key file doesn't include it, and there's no .pub file")
                         + (key.fingerprintEvidence == .inferred ? " (from the .pub file next to it)" : ""), mono: key.fingerprint != nil)
                     ForEach(key.applicationUses ?? [], id: \.path) { use in
@@ -297,10 +302,12 @@ struct SSHKeyDetail: View {
                                  : "This is a standard key location. Franger couldn’t confirm the app is using it.")
                                 .font(.caption).foregroundStyle(.secondary)
                             Label(use.warning, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
-                        }.font(.callout).fixedSize(horizontal: false, vertical: true)
+                        }
+                        .font(.callout).fixedSize(horizontal: false, vertical: true)
+                        .padding(12).frame(maxWidth: .infinity, alignment: .leading).glass(corner: 10)
                     }
-                    FindKeyCopiesButton(key: key)
-                    SSHActivityRows(activity: activity)
+                    Divider()
+                    Text("Access").font(.headline)
                     row("Storage", key.storage.rawValue + (key.storageEvidence == .inferred ? " (judged by the agent that holds it)" : ""))
                     row("On disk", key.protection == .notApplicable ? "No private key file" : key.protection.rawValue)
                     ForEach(agents) { agent in
@@ -308,6 +315,19 @@ struct SSHKeyDetail: View {
                     }
                     row("Hosts", key.hostSummary.map { String($0.dropFirst("Used for: ".count)) + " (from your SSH settings; Franger can't see which servers accept the key)" }
                         ?? "None configured")
+                    Divider()
+                    Text("Activity").font(.headline)
+                    SSHActivityRows(activity: activity)
+                    if !key.files.isEmpty {
+                        Divider()
+                        HStack {
+                            Text("Key files").font(.headline)
+                            Spacer()
+                            FindKeyCopiesButton(key: key)
+                        }
+                    } else {
+                        FindKeyCopiesButton(key: key)
+                    }
                     ForEach(key.files, id: \.facts.path) { f in
                         HStack(alignment: .firstTextBaseline) {
                             row(f.role.rawValue, "\(f.facts.displayPath) · \(f.format) · mode \(String(f.facts.mode, radix: 8))"
@@ -338,14 +358,15 @@ struct SSHKeyDetail: View {
                         row("Certificate", "\(c.keyID) for \(c.principals.isEmpty ? "any principal" : c.principals.joined(separator: ", ")); "
                             + (c.validBefore.map { "valid until \($0.formatted(date: .abbreviated, time: .shortened))" } ?? "never expires"))
                     }
+                    Divider()
                     if key.storage == .softwareFile || key.storage == .securityKey, !key.privateFiles.isEmpty {
                         Button("Replace This Key…") { rotating = true }
                             .help("Create a new key, add it where this one is used, then retire this one.")
                     }
                     let loadedIn = agents.filter { key.agents[$0.id] == .loaded }
                     if !loadedIn.isEmpty {
-                        HStack(spacing: 8) {
-                            ForEach(loadedIn) { agent in
+                        ForEach(loadedIn) { agent in
+                            HStack(spacing: 8) {
                                 Button("Remove from \(agent.name)…") { agentFix = SSHRemediation.agentPlans(for: key, agent: agent).filter { !$0.needsLifetime } }
                                 if agent.kind != .secretive, agent.kind != .onePassword, !key.privateFiles.isEmpty {
                                     Button("Reload with a time limit…") { agentFix = SSHRemediation.agentPlans(for: key, agent: agent).filter(\.needsLifetime) }

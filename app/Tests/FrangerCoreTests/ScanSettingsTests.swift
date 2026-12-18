@@ -218,3 +218,31 @@ extension ScanSettingsTests {
         #expect(PublicKeyPattern.match(name: "CLERK_PUBLISHABLE_KEY", value: "sk_live_fixture") == nil)
     }
 }
+
+extension ScanSettingsTests {
+    @Test func codeMatchIgnoresAreScopedAndReversible() throws {
+        let a = CodeSecret(relativePath: "example", rule: "sample", line: 1, keyName: nil, decoded: false)
+        let b = CodeSecret(relativePath: "example", rule: "sample", line: 2, keyName: nil, decoded: false)
+        var r = ScanResult()
+        r.projects = ["one", "two"].map {
+            Project(path: root + "/" + $0, name: $0, frameworks: [], isGitRepo: false, envFiles: [],
+                    codeScan: CodeScan(state: .found, secrets: [a, b]))
+        }
+        r.findings = SecretScan.findings(from: r.projects, toolAvailable: true)
+        var settings = ScanSettings()
+        let path = r.projects[0].path
+        settings.ignoredCodeMatches[path] = [a]
+        settings = try JSONDecoder().decode(ScanSettings.self, from: JSONEncoder().encode(settings))
+        settings.apply(to: &r)
+        #expect(r.projects[0].codeScan?.secrets == [b])
+        #expect(r.projects[1].codeScan?.secrets == [a, b])
+        #expect(r.findings.first { $0.path == path + "/example" }?.evidence == "1 match(es): sample (line 2)")
+        settings.ignoredCodeMatches[path] = [a, b]
+        settings.apply(to: &r)
+        #expect(r.findings.count == 1 && r.ignoredFindings.count == 1)
+        #expect(r.projects[0].codeScan?.state == .clean)
+        ScanSettings().apply(to: &r)
+        #expect(r.findings.count == 2 && r.ignoredFindings.isEmpty)
+        #expect(r.projects[0].codeScan?.secrets.count == 2)
+    }
+}

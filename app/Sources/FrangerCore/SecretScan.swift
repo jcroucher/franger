@@ -39,6 +39,16 @@ public struct CodeScan: Sendable, Hashable, Codable {
 /// Known gap: the upstream build always applies a `.gitleaksignore` in the project root. Franger flags
 /// that file so its results are not trusted silently; a patched build removes the gap later.
 public enum SecretScan {
+    static func evidence(_ items: [CodeSecret], committed: Bool) -> String {
+        let rules = items.prefix(6).map { "\($0.rule) (line \($0.line))" }.joined(separator: ", ")
+        var ev = "\(items.count) match(es): \(rules)" + (items.count > 6 ? ", +\(items.count - 6) more" : "")
+        let keys = Array(Set(items.compactMap(\.keyName))).sorted()
+        if !keys.isEmpty { ev += " · names: \(keys.prefix(6).joined(separator: ", "))" }
+        if items.contains(where: \.decoded) { ev += " · some found after decoding (e.g. base64)" }
+        if committed { ev += " · committed to git" }
+        return ev
+    }
+
     public struct Tool: Sendable, Codable {
         public let path: String
         public let version: String
@@ -264,12 +274,7 @@ public enum SecretScan {
             let tracked: (String) -> Bool? = { rel in p.isGitRepo ? GitFacts.isTracked(relativePath: rel, repoRoot: p.path) : nil }
             for (rel, items) in Dictionary(grouping: scan.secrets, by: \.relativePath).sorted(by: { $0.key < $1.key }) {
                 let committed = tracked(rel) == true
-                let rules = items.prefix(6).map { "\($0.rule) (line \($0.line))" }.joined(separator: ", ")
-                var ev = "\(items.count) match(es): \(rules)" + (items.count > 6 ? ", +\(items.count - 6) more" : "")
-                let keys = Array(Set(items.compactMap(\.keyName))).sorted()
-                if !keys.isEmpty { ev += " · names: \(keys.prefix(6).joined(separator: ", "))" }
-                if items.contains(where: \.decoded) { ev += " · some found after decoding (e.g. base64)" }
-                if committed { ev += " · committed to git" }
+                let ev = evidence(items, committed: committed)
                 out.append(Finding(rule: committed ? "secrets.code-committed" : "secrets.code-secret",
                     title: committed ? "Secret-like value in a committed file" : "Secret-like value in a project file",
                     severity: committed ? .high : .medium, confidence: .likely, category: .secrets,
