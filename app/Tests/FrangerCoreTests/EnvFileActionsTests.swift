@@ -100,6 +100,16 @@ struct EnvFileActionsTests {
         #expect(!FileManager.default.fileExists(atPath: trashed))
     }
 
+    @Test func hardLinksAreRefused() throws {
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let (other, trashed) = try setUp("A=FRGCANARYa\n", name: "startup.txt")
+        try FileManager.default.linkItem(atPath: other, toPath: root + "/.gitignore")
+        if case .refused = EnvFileActions.addToGitignore(relativePath: ".env", projectRoot: root) {} else { Issue.record("appended through a hard link") }
+        #expect(try String(contentsOfFile: other, encoding: .utf8) == "A=FRGCANARYa\n")
+        try FileManager.default.linkItem(atPath: other, toPath: root + "/.env")
+        if case .refused = EnvFileActions.clean(path: root + "/.env", trash: fakeTrash(trashed)) {} else { Issue.record("cleaned a hard link") }
+    }
+
     @Test func trashMovesTheFile() throws {
         defer { try? FileManager.default.removeItem(atPath: root) }
         let (path, trashed) = try setUp("A=FRGCANARYa\n")

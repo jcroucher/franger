@@ -147,7 +147,10 @@ public enum EnvFileActions {
         guard fd >= 0 else { return .refused("Couldn't open .gitignore (\(String(cString: strerror(errno))).") }
         defer { close(fd) }
         var st = stat()
-        guard fstat(fd, &st) == 0, st.st_mode & S_IFMT == S_IFREG, st.st_uid == getuid() else { return .refused("The project's .gitignore isn't a regular file of yours.") }
+        // One link only: a hard link would make this append to whatever file it shares (a shell startup file, say).
+        guard fstat(fd, &st) == 0, st.st_mode & S_IFMT == S_IFREG, st.st_uid == getuid(), st.st_nlink == 1 else {
+            return .refused("The project's .gitignore isn't a regular file of yours with a single link.")
+        }
         let bytes = Array(add.utf8)
         guard bytes.withUnsafeBytes({ write(fd, $0.baseAddress!, $0.count) }) == bytes.count else { return .refused("Couldn't write .gitignore.") }
         return .addedToGitignore
@@ -266,14 +269,14 @@ public enum EnvFileActions {
 
     // MARK: Files
 
-    static let readProblem = "The file couldn't be read safely: it's missing, a link, larger than 1 MB, or not yours."
+    static let readProblem = "The file couldn't be read safely: it's missing, a link (symbolic or hard), larger than 1 MB, or not yours."
 
     static func readOwnRegular(_ path: String) -> (bytes: [UInt8], stat: stat)? {
         let fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         guard fd >= 0 else { return nil }
         defer { close(fd) }
         var st = stat()
-        guard fstat(fd, &st) == 0, st.st_mode & S_IFMT == S_IFREG, st.st_uid == getuid(), Int(st.st_size) <= maxBytes,
+        guard fstat(fd, &st) == 0, st.st_mode & S_IFMT == S_IFREG, st.st_uid == getuid(), st.st_nlink == 1, Int(st.st_size) <= maxBytes,
               let bytes = Canaries.readRegular(fd, limit: maxBytes) else { return nil }
         return (bytes, st)
     }

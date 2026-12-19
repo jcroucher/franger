@@ -130,7 +130,7 @@ struct EnvPreviewSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(verbatim: displayName).font(.title3.weight(.semibold))
-            Text("Values are never shown. Open the file yourself to see them.").font(.callout).foregroundStyle(.secondary)
+            Text("Values are never shown. Open the file in TextEdit to see them.").font(.callout).foregroundStyle(.secondary)
             switch lines {
             case nil: ProgressView().frame(maxWidth: .infinity, minHeight: 200)
             case .failure(let e)?: Text(verbatim: e.message).foregroundStyle(.orange).frame(minHeight: 120)
@@ -161,8 +161,15 @@ struct EnvPreviewSheet: View {
                 .frame(minHeight: 280)
             }
             HStack {
-                Button("Open in Default App") { NSWorkspace.shared.open(URL(fileURLWithPath: path)) }
-                    .help("Opens the file, values included, in the app that handles it.")
+                // Always TextEdit, never the file's default app: names like `.env.command` count as env files, and
+                // the default app for those would run them.
+                Button("Open in TextEdit") {
+                    if let editor = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.TextEdit") {
+                        NSWorkspace.shared.open([URL(fileURLWithPath: path)], withApplicationAt: editor,
+                                                configuration: NSWorkspace.OpenConfiguration())
+                    }
+                }
+                .help("Opens the file, values included, in TextEdit.")
                 Spacer()
                 Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
             }
