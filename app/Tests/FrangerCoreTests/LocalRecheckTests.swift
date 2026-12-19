@@ -56,3 +56,30 @@ struct LocalRecheckTests {
         #expect(result.auditSections[0].entries.map(\.title) == [second])
     }
 }
+
+extension LocalRecheckTests {
+    @Test func envActionsRefreshOnlyAffectedRows() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let root = dir.resolvingSymlinksInPath().path
+        let paths = [".env", ".env.local", ".env.dev", ".env.test"].map { root + "/" + $0 }
+        for path in paths { try "API_KEY=fixtureonly123456789".write(toFile: path, atomically: true, encoding: .utf8) }
+        var result = ScanResult()
+        result.projects = [ProjectDiscovery.inspect(root)]
+        result.findings = ProjectDiscovery.findings(from: result.projects)
+        var settings = ScanSettings()
+        settings.addFile(paths[2])
+        settings.apply(to: &result)
+        let trash = { (path: String) in try FileManager.default.moveItem(atPath: path, toPath: path + ".discarded") }
+        let outcomes = [paths[0]: EnvFileActions.clean(path: paths[0], trash: trash),
+                        paths[1]: EnvFileActions.trash(path: paths[1], trash: trash),
+                        paths[3]: .refused("unchanged")]
+        EnvFileRefresh(outcomes: outcomes, previous: result).apply(to: &result)
+        settings.apply(to: &result)
+        #expect(Set(result.findings.compactMap(\.path)) == [paths[3]])
+        #expect(Set(result.ignoredFindings.compactMap(\.path)) == [paths[2]])
+        #expect(result.projects[0].envFiles.count == 3)
+        #expect(result.projects[0].envFiles.first { $0.path == paths[0] }?.plaintextCount == 0)
+    }
+}

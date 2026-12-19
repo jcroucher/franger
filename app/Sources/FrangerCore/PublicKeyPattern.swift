@@ -61,6 +61,7 @@ struct PublicKeySummary: Hashable, Codable, Sendable {
 
 extension ScanSettings {
     func applyPublicKeyPatterns(to result: inout ScanResult) {
+        let byName = Dictionary(grouping: ignoredEnvPairs, by: \.name)
         var paths = Set<String>()
         var replacements: [Finding] = []
         for index in result.projects.indices {
@@ -68,7 +69,9 @@ extension ScanSettings {
             var files = project.envFiles
             var changed: [EnvFile] = []
             for i in files.indices {
-                guard files[i].kind == .environment, let base = files[i].publicKeys else { continue }
+                guard files[i].kind == .environment else { continue }
+                let rules = Set(files[i].variableNames.flatMap { byName[$0] ?? [] })
+                guard let base = files[i].summary(excluding: rules) else { continue }
                 let excluded = ignoredPublicKeys.flatMap { base.matches[$0.rawValue] ?? [] }
                 // A secret under the same name can be flagged by value alone. Remove only
                 // names that the public assignments themselves contributed to the list.
@@ -86,7 +89,7 @@ extension ScanSettings {
                 paths.insert(files[i].path)
                 changed.append(files[i])
             }
-            guard !changed.isEmpty else { continue }
+            guard files != project.envFiles else { continue }
             result.projects[index] = Project(path: project.path, name: project.name, frameworks: project.frameworks,
                 isGitRepo: project.isGitRepo, envFiles: files, codeScan: project.codeScan)
             replacements += ProjectDiscovery.findings(from: [Project(path: project.path, name: project.name,

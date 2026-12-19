@@ -271,7 +271,7 @@ struct ProtectionLabel: View {
         case .encrypted: Label("Encrypted", systemImage: "lock.fill").foregroundStyle(.green)
         case .partial: Label("\(file.plaintextCount) plaintext", systemImage: "lock.trianglebadge.exclamationmark").foregroundStyle(.orange)
         case .plaintext: Label("\(file.plaintextCount) plaintext", systemImage: "lock.open").foregroundStyle(.orange)
-        case .empty: Text(file.excludedPublicKeyCount > 0 ? "Public keys ignored" : "No values").foregroundStyle(.secondary)
+        case .empty: Text(file.excludedPairCount > 0 ? "Values ignored" : file.excludedPublicKeyCount > 0 ? "Public keys ignored" : "No values").foregroundStyle(.secondary)
         case .notApplicable:
             file.kind == .dotenvxKeys ? AnyView(Label("Private keys", systemImage: "key.fill").foregroundStyle(.red)) : AnyView(Text("—").foregroundStyle(.secondary))
         }
@@ -297,6 +297,7 @@ struct VariableNames: View {
     let file: EnvFile
     var body: some View {
         Card(title: "Variables in \(file.relativePath)", symbol: "list.bullet") {
+            if file.excludedPairCount > 0 { Text("Ignored pairs: \(file.excludedPairCount)").font(.callout).foregroundStyle(.secondary) }
             if file.excludedPublicKeyCount > 0 {
                 Text("Ignored public keys: \(file.excludedPublicKeyCount)").font(.callout).foregroundStyle(.secondary)
             }

@@ -1,13 +1,22 @@
 import FrangerCore
 import SwiftUI
 
+private extension VerticalAlignment {
+    enum FindingTitle: AlignmentID {
+        static func defaultValue(in context: ViewDimensions) -> CGFloat { context[VerticalAlignment.center] }
+    }
+
+    static let findingTitle = VerticalAlignment(FindingTitle.self)
+}
+
 struct FindingRow: View {
     let finding: Finding
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
+        HStack(alignment: .findingTitle, spacing: 10) {
             SeverityBadge(severity: finding.severity).frame(width: 74, alignment: .leading)
             VStack(alignment: .leading, spacing: 2) {
                 Text(finding.title).fontWeight(.medium)
+                    .alignmentGuide(.findingTitle) { $0[VerticalAlignment.center] }
                 Text(finding.asset).font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
             }
             Spacer()
@@ -122,6 +131,8 @@ struct FindingsView: View {
     let categories: Set<FindingCategory>
     let subtitle: String
     @Environment(AppModel.self) private var model
+    @State private var selected = Set<Finding>()
+    @State private var review: BulkSecretAction?
     @State private var minimum: Severity = .info
 
     var items: [Finding] { model.findings.filter { categories.contains($0.category) && $0.severity >= minimum } }
@@ -145,8 +156,29 @@ struct FindingsView: View {
                            description: model.roots.isEmpty ? "Choose project folders in Settings to scan for secrets." : "Nothing matched in the folders you chose.")
             } else {
                 ScanProgressStrip()
-                List(items) { f in
-                    Button { model.selectedFinding = f } label: { FindingRow(finding: f) }.buttonStyle(.plain)
+                let eligible = Set(items.filter(ScanSettings.canIgnoreFile(of:)))
+                let chosen = selected.intersection(eligible)
+                HStack {
+                    Toggle("Select all", isOn: Binding(
+                        get: { !eligible.isEmpty && chosen == eligible },
+                        set: { selected = $0 ? eligible : [] }
+                    )).toggleStyle(.checkbox).disabled(eligible.isEmpty)
+                    Text("\(chosen.count) selected").foregroundStyle(.secondary)
+                    if !chosen.isEmpty { Button("Clear") { selected = [] }.buttonStyle(.link) }
+                    Spacer()
+                    ForEach(BulkSecretAction.allCases) { action in
+                        Button(action.rawValue + "…") { review = action }
+                            .disabled(chosen.isEmpty || model.isScanning || model.checkingLocal)
+                    }
+                }
+                List(items, id: \.self) { f in
+                    HStack(alignment: .findingTitle, spacing: 12) {
+                        Toggle(f.asset, isOn: Binding(
+                            get: { selected.contains(f) },
+                            set: { if $0 { selected.insert(f) } else { selected.remove(f) } }
+                        )).toggleStyle(.checkbox).labelsHidden().disabled(!eligible.contains(f))
+                        Button { model.selectedFinding = f } label: { FindingRow(finding: f) }.buttonStyle(.plain)
+                    }
                 }
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
@@ -166,6 +198,11 @@ struct FindingsView: View {
         }
         .padding(.horizontal, 32).padding(.vertical, 28)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .sheet(item: $review) { action in
+            BulkSecretReview(action: action, findings: selected.intersection(items)) { selected = [] }
+        }
+        .onChange(of: minimum) { selected = [] }
+        .onChange(of: items) { selected.formIntersection(items) }
         .sheet(item: Binding(get: { model.selectedFinding }, set: { model.selectedFinding = $0 })) { f in
             FindingDetail(finding: f).frame(width: 560).padding(4)
         }

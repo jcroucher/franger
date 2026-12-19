@@ -144,3 +144,34 @@ struct PublicKeyPatternsCard: View {
         }
     }
 }
+
+struct IgnoredEnvPairsCard: View {
+    @Environment(AppModel.self) private var model
+    @State private var name = ""
+    @State private var value = ""
+
+    var body: some View {
+        Card(title: "Ignored environment pairs", symbol: "equal.circle") {
+            Text("Ignore an exact variable name and value in every project’s env files. Enter the value without surrounding quotes or use Ignore pair in Preview. Only the name and a value fingerprint are saved.")
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            HStack {
+                TextField("Name (e.g. NGROK_URL)", text: $name)
+                SecureField("Exact value", text: $value)
+                Button("Ignore everywhere") {
+                    model.settings.ignoredEnvPairs.insert(EnvPair(name: name, value: value))
+                    name = ""
+                    value = ""
+                }
+                .disabled(value.isEmpty || name.wholeMatch(of: #/[A-Za-z_][A-Za-z0-9_.-]*/#) == nil)
+            }.textFieldStyle(.roundedBorder)
+            ForEach(model.settings.ignoredEnvPairs.sorted { ($0.name, $0.fingerprint) < ($1.name, $1.fingerprint) }, id: \.self) { pair in
+                HStack {
+                    Text(verbatim: pair.name).monospaced()
+                    Text("Fingerprint \(pair.fingerprint.prefix(12))").font(.caption.monospaced()).foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Restore") { model.settings.ignoredEnvPairs.remove(pair) }
+                }
+            }
+        }
+    }
+}

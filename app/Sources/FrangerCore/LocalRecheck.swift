@@ -84,3 +84,65 @@ public enum LocalRecheck: Sendable {
         result.findings += fresh.map { f in dates[f.id].map(f.withFirstSeen) ?? f }
     }
 }
+
+/// Refresh only successfully edited env files, including copies listed by nested projects.
+public struct EnvFileRefresh: Sendable {
+    private var cleaned: [String: [String: EnvFile]] = [:]
+    private var edited = Set<String>()
+    private var removed = Set<String>()
+    public private(set) var failed = Set<String>()
+
+    public init(outcomes: [String: EnvFileActions.Outcome], previous: ScanResult) {
+        for project in previous.projects {
+            for file in project.envFiles {
+                let path = file.path
+                switch outcomes[path] {
+                case .trashed:
+                    removed.insert(path)
+                case .cleaned, .untracked:
+                    var tracked = file.trackedInGit
+                    if case .untracked(let root) = outcomes[path] {
+                        guard project.path == root else { continue }
+                        tracked = false
+                    }
+                    guard let (bytes, st) = EnvFileActions.readOwnRegular(path),
+                          EnvFileActions.unchanged(path, st) else { failed.insert(path); continue }
+                    let s = EnvParser.summarise(String(decoding: bytes, as: UTF8.self))
+                    edited.insert(path)
+                    cleaned[project.path, default: [:]][path] = EnvFile(path: path, relativePath: file.relativePath, kind: file.kind,
+                        variableNames: s.names, encryptedCount: s.encrypted, plaintextCount: s.plaintext,
+                        likelySecretNames: s.likelySecretNames, hasCommandSubstitution: s.commandSubstitution,
+                        permissions: Int(st.st_mode & 0o777), trackedInGit: tracked,
+                        ignoredByGitignore: file.ignoredByGitignore,
+                        modified: try? FileManager.default.attributesOfItem(atPath: path)[.modificationDate] as? Date,
+                        publicKeys: s.publicKeys.isEmpty ? nil : PublicKeySummary(s))
+                default: continue
+                }
+            }
+        }
+    }
+
+    public func apply(to result: inout ScanResult) {
+        func affected(_ f: Finding) -> Bool {
+            guard f.rule.hasPrefix("secrets.env-"), let path = f.path else { return false }
+            return removed.contains(path) || edited.contains(path)
+        }
+        let dates = Dictionary((result.findings + result.ignoredFindings).filter(affected).map { ($0.id, $0.firstSeen) }, uniquingKeysWith: min)
+        result.findings.removeAll(where: affected)
+        result.ignoredFindings.removeAll(where: affected)
+        for i in result.projects.indices {
+            let p = result.projects[i]
+            guard p.envFiles.contains(where: { removed.contains($0.path) || edited.contains($0.path) }) else { continue }
+            let files = p.envFiles.compactMap { file -> EnvFile? in
+                if removed.contains(file.path) { return nil }
+                return cleaned[p.path]?[file.path] ?? file
+            }
+            let project = Project(path: p.path, name: p.name, frameworks: p.frameworks, isGitRepo: p.isGitRepo,
+                                  envFiles: files, codeScan: p.codeScan)
+            result.projects[i] = project
+            result.findings += ProjectDiscovery.findings(from: [project]).filter(affected).map { f in
+                dates[f.id].map(f.withFirstSeen) ?? f
+            }
+        }
+    }
+}

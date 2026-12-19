@@ -40,7 +40,7 @@ struct EnvFileActionsBar: View {
                     }
                     if working { ProgressView().controlSize(.small) }
                 }
-                .disabled(working || outcome == .trashed)
+                .disabled(working || outcome == .trashed || model.isScanning || model.checkingLocal)
                 if let outcome { OutcomeText(outcome: outcome, tracked: file.trackedInGit == true) }
             }
             .sheet(isPresented: $previewing) { EnvPreviewSheet(path: path, displayName: "\(project.name)/\(file.relativePath)") }
@@ -57,16 +57,15 @@ struct EnvFileActionsBar: View {
                      ? "It stays in git's history and in every clone: commit the deletion, and rotate every secret in it. The values stay in the Trash until it's emptied."
                      : "The values stay in the Trash until it's emptied.")
             }
-            .alert("Stop tracking it in git", isPresented: $showUntrack) {
-                Button("Copy Command") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(EnvFileActions.untrackCommand(relativePath: file.relativePath), forType: .string)
-                }
+            .alert("Stop tracking this file in Git?", isPresented: $showUntrack) {
                 Button("Cancel", role: .cancel) {}
+                Button("Stop Tracking", role: .destructive) {
+                    let relative = file.relativePath
+                    let root = project.path
+                    run { EnvFileActions.untrack(relativePath: relative, projectRoot: root) }
+                }
             } message: {
-                Text(verbatim: "Run this in the project folder, then commit. The file stays on disk. Franger doesn't run git itself, because a repository's own settings can make git run programs.\n\n"
-                     + EnvFileActions.untrackCommand(relativePath: file.relativePath)
-                     + "\n\nIt stays in earlier commits and every clone, so rotate every secret in it as well.")
+                Text(verbatim: HomeDisplay.tilde(path) + "\n\nFranger will stage removal from Git and keep the local file. Review and commit the change yourself. Earlier commits still contain the file.")
             }
         }
     }
@@ -88,13 +87,12 @@ struct EnvFileActionsBar: View {
     func run(_ action: @escaping @Sendable () -> EnvFileActions.Outcome) {
         working = true
         Task {
-            let result = await Task.detached(priority: .userInitiated) { action() }.value
+            let file = path
+            let results = await model.editEnvFiles { [file: action()] }
             working = false
-            outcome = result
-            switch result {
-            case .cleaned, .trashed, .addedToGitignore:
-                if let root = model.result?.projectRoot(containing: path) { model.recheckLocal(project: root) }
-            default: break
+            outcome = results[file] ?? .refused("Another check started. Try again.")
+            if outcome == .addedToGitignore, let root = model.result?.projectRoot(containing: file) {
+                model.recheckLocal(project: root)
             }
         }
     }
@@ -111,6 +109,8 @@ private struct OutcomeText: View {
         case .trashed:
             Label("Moved to the Trash." + (tracked ? " Commit the deletion and rotate the secrets: they're still in git's history." : ""),
                   systemImage: "checkmark.circle").foregroundStyle(.green)
+        case .untracked:
+            Label("Removal staged. The file is still on disk. Check .gitignore, commit the change and rotate exposed secrets.", systemImage: "checkmark.circle").foregroundStyle(.green)
         case .addedToGitignore:
             Label("Added to .gitignore." + (tracked ? " Git still tracks it until you stop tracking it (Clean menu)." : ""),
                   systemImage: "checkmark.circle").foregroundStyle(.green)
@@ -125,6 +125,7 @@ struct EnvPreviewSheet: View {
     let path: String
     let displayName: String
     @Environment(\.dismiss) private var dismiss
+    @Environment(AppModel.self) private var model
     @State private var lines: Result<[EnvFileActions.Line], EnvFileActions.RefusedError>?
 
     var body: some View {
@@ -157,6 +158,17 @@ struct EnvPreviewSheet: View {
                             }
                         }
                     }
+                    TableColumn("All projects") { line in
+                        if let pair = line.pair {
+                            let ignored = model.settings.ignoredEnvPairs.contains(pair)
+                            Button(ignored ? "Restore pair" : "Ignore pair") {
+                                if ignored { model.settings.ignoredEnvPairs.remove(pair) }
+                                else { model.settings.ignoredEnvPairs.insert(pair) }
+                            }
+                            .buttonStyle(.borderless)
+                            .help("Match this exact name and value in every project. Manage pairs in Settings.")
+                        }
+                    }.width(106)
                 }
                 .frame(minHeight: 280)
             }
@@ -175,7 +187,7 @@ struct EnvPreviewSheet: View {
             }
         }
         .padding(20)
-        .frame(width: 560, height: 460)
+        .frame(width: 720, height: 460)
         .task {
             let p = path
             lines = await Task.detached { EnvFileActions.preview(path: p) }.value

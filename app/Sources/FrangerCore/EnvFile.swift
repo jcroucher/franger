@@ -33,7 +33,9 @@ public struct EnvFile: Identifiable, Sendable, Hashable, Codable {
     /// The user's settings ignore this file (ScanSettings): it's still listed, but leaves project status alone.
     public var ignored = false
     var publicKeys: PublicKeySummary? = nil
-    public var excludedPublicKeyCount: Int { (publicKeys?.plaintext ?? plaintextCount) - plaintextCount }
+    var pairFilter: EnvPairFilter? = nil
+    public var excludedPairCount: Int { (publicKeys?.plaintext ?? plaintextCount) - (pairFilter?.filtered.plaintext ?? publicKeys?.plaintext ?? plaintextCount) }
+    public var excludedPublicKeyCount: Int { (publicKeys?.plaintext ?? plaintextCount) - plaintextCount - excludedPairCount }
 
     public var protection: Protection {
         guard kind == .environment else { return .notApplicable }
@@ -88,7 +90,9 @@ public enum EnvParser {
     }
 
     /// Parses dotenv text. Values are inspected and discarded inside this function.
-    public static func summarise(_ text: String) -> Summary {
+    public static func summarise(_ text: String) -> Summary { summarise(text, excluding: []) }
+
+    static func summarise(_ text: String, excluding pairs: Set<EnvPair>) -> Summary {
         var s = Summary()
         let lines = text.replacingOccurrences(of: "\r\n", with: "\n").split(separator: "\n", omittingEmptySubsequences: false)
         // Fail closed: any `$(` anywhere is flagged. Loaders differ on quoting rules, so no grammar-based
@@ -129,6 +133,7 @@ public enum EnvParser {
             if name.uppercased().hasPrefix("DOTENV_PUBLIC_KEY") { continue }
             if value.hasPrefix("encrypted:") { s.encrypted += 1; continue }
             if isPlaceholder(value) { continue }
+            if !pairs.isEmpty && pairs.contains(EnvPair(name: name, value: value)) { continue }
             if let pattern = PublicKeyPattern.match(name: name, value: value) {
                 s.publicKeys[pattern.rawValue, default: []].append(name)
             }

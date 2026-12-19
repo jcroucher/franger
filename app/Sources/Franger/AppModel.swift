@@ -205,13 +205,43 @@ final class AppModel {
     var localCheckError: String?
     var credentialsChecked: Date?
 
+    func editEnvFiles(_ edit: @escaping @Sendable () -> [String: EnvFileActions.Outcome]) async -> [String: EnvFileActions.Outcome] {
+        guard let previous = result, !isScanning, !checkingLocal else { return [:] }
+        checkingLocal = true
+        defer {
+            checkingLocal = false
+            if scanQueued { scanQueued = false; scan() }
+        }
+        let (outcomes, refresh) = await Task.detached(priority: .userInitiated) {
+            let outcomes = edit()
+            return (outcomes, EnvFileRefresh(outcomes: outcomes, previous: previous))
+        }.value
+        if var current = result {
+            refresh.apply(to: &current)
+            setResult(current)
+            if !refresh.failed.isEmpty { localCheckError = "Some cleaned files could not be rechecked. Check them again." }
+            if !history.disabled, let snapshot = result {
+                let date = Date()
+                do {
+                    try await Task.detached(priority: .utility) {
+                        try HistoryStore().saveRefresh(snapshot, at: date)
+                    }.value
+                } catch { localCheckError = error.localizedDescription }
+            }
+        }
+        return outcomes
+    }
+
     func recheckLocal(project: String? = nil, file: String? = nil, area: String? = nil) {
         guard let previous = result, !isScanning, !checkingLocal else { return }
         checkingLocal = true
         let includeHistory = settings.isOn(.shellHistory)
         let registry = self.registry
         Task {
-            defer { checkingLocal = false }
+            defer {
+                checkingLocal = false
+                if scanQueued { scanQueued = false; scan() }
+            }
             do {
                 let update = try await Task.detached(priority: .userInitiated) {
                     if let project {
@@ -285,7 +315,7 @@ final class AppModel {
     func scan() {
         guard !isScanning else { return }
         // A dependency re-check has already moved the inventory baseline: let it finish and show its changes first.
-        guard !checkingDependencies else { scanQueued = true; return }
+        guard !checkingDependencies, !checkingLocal else { scanQueued = true; return }
         isScanning = true
         scanProgress = nil
         let roots = self.roots
@@ -305,7 +335,7 @@ final class AppModel {
                 let h = HistoryState.record(&r)
                 return (r, h)
             }.value
-            self.result = r
+            self.setResult(r)
             self.history = h
             self.restoredFrom = nil
             self.heldKeys = await Task.detached { KeyStore.heldEntries() }.value

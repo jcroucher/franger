@@ -4,8 +4,7 @@ import Foundation
 /// values (names kept), moving the file to the Trash and adding it to .gitignore.
 ///
 /// Like history scrubbing, every change refuses a link, a file that isn't the user's, a file over 1 MB, and a file
-/// that changed while Franger read it. Franger never runs git here: a repository's own config can make git run
-/// programs, so untracking a committed file is left to the user, with the command to run.
+/// that changed while Franger read it. Untracking runs sandboxed Git only after confirmation.
 public enum EnvFileActions {
     static let maxBytes = 1 << 20
 
@@ -37,6 +36,7 @@ public enum EnvFileActions {
         public var id: Int { first }
         public let first: Int, last: Int                   // line numbers, 1-based
         public let kind: Kind
+        public internal(set) var pair: EnvPair? = nil
         public var likelySecret: Bool {
             if case .variable(let name, let value, _) = kind { return value.isPlaintext && EnvParser.looksLikeSecretName(name) }
             return false
@@ -47,6 +47,7 @@ public enum EnvFileActions {
         case cleaned(values: Int)
         case trashed
         case addedToGitignore
+        case untracked(project: String)
         case nothingToDo(String)
         case refused(String)
     }
@@ -167,11 +168,6 @@ public enum EnvFileActions {
         return out
     }
 
-    /// The shell command that stops git tracking the file (keeping it on disk), quoted for a POSIX shell.
-    public static func untrackCommand(relativePath: String) -> String {
-        "git rm --cached -- '" + relativePath.replacingOccurrences(of: "'", with: "'\\''") + "'"
-    }
-
     // MARK: Parsing
 
     struct Entry {
@@ -211,14 +207,14 @@ public enum EnvFileActions {
             }
             i += v.consumed
             let indent = original.prefix { $0 == " " || $0 == "\t" }
-            out.append(Entry(line: Line(first: start + 1, last: i, kind: .variable(name: v.name, value: v.value, commentedOut: false)),
+            out.append(Entry(line: Line(first: start + 1, last: i, kind: .variable(name: v.name, value: v.value, commentedOut: false), pair: v.pair),
                              replacement: v.value.isPlaintext ? indent + v.prefix + v.name + "=" : nil))
         }
         return out
     }
 
     /// Parses `[export ]NAME=value` starting on `line`; `lines[at...]` are the following lines, for quoted values.
-    static func assignment(_ line: String, lines: [String], at next: Int) -> (prefix: String, name: String, value: Value, consumed: Int)? {
+    static func assignment(_ line: String, lines: [String], at next: Int) -> (prefix: String, name: String, value: Value, consumed: Int, pair: EnvPair?)? {
         var line = line
         var prefix = ""
         if line.hasPrefix("export ") { line = String(line.dropFirst(7)).trimmingCharacters(in: .whitespaces); prefix = "export " }
@@ -252,7 +248,7 @@ public enum EnvFileActions {
         else if value.hasPrefix("encrypted:") { kind = .encrypted }
         else if EnvParser.isPlaceholder(value) { kind = .placeholder }
         else { kind = .plaintext(characters: value.count) }
-        return (prefix, name, kind, consumed)
+        return (prefix, name, kind, consumed, kind.isPlaintext ? EnvPair(name: name, value: value) : nil)
     }
 
     static func render(_ raw: String, _ entries: [Entry]) -> String {
@@ -285,5 +281,34 @@ public enum EnvFileActions {
         var now = stat()
         return lstat(path, &now) == 0 && now.st_mode & S_IFMT == S_IFREG && now.st_ino == st.st_ino && now.st_size == st.st_size
             && now.st_mtimespec.tv_sec == st.st_mtimespec.tv_sec && now.st_mtimespec.tv_nsec == st.st_mtimespec.tv_nsec
+    }
+}
+
+extension EnvFileActions {
+    /// Bind a bulk confirmation to the regular file inspected during review.
+    public struct Review: Sendable {
+        public let path: String
+        public let count: Int
+        private let original: stat
+
+        public init?(path: String) {
+            guard (path as NSString).resolvingSymlinksInPath == path,
+                  let (bytes, st) = readOwnRegular(path), unchanged(path, st) else { return nil }
+            self.path = path
+            original = st
+            count = walk(String(decoding: bytes, as: UTF8.self)).filter { $0.replacement != nil }.count
+        }
+
+        public func perform(cleaning: Bool, move: (String) throws -> Void = moveToTrash) -> Outcome {
+            func matches() -> Bool {
+                (path as NSString).resolvingSymlinksInPath == path && unchanged(path, original)
+            }
+            guard matches() else { return .refused("File changed since review.") }
+            func checkedMove(_ file: String) throws {
+                guard matches() else { throw CocoaError(.fileWriteUnknown) }
+                try move(file)
+            }
+            return cleaning ? clean(path: path, trash: checkedMove) : trash(path: path, trash: checkedMove)
+        }
     }
 }

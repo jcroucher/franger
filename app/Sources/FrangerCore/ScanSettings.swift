@@ -62,6 +62,7 @@ public struct ScanSettings: Codable, Sendable, Equatable {
     /// Single files ignored, as full paths.
     public var ignoredCodeMatches: [String: Set<CodeSecret>] = [:]
     public var ignoredFiles: [String] = []
+    public var ignoredEnvPairs: Set<EnvPair> = []
     public var ignoredPublicKeys: Set<PublicKeyPattern> = []
 
     public init(disabledChecks: Set<Check> = [], ignoredFileNames: [String] = [], ignoredFiles: [String] = []) {
@@ -76,6 +77,7 @@ public struct ScanSettings: Codable, Sendable, Equatable {
         let raw = try c.decodeIfPresent([String].self, forKey: .disabledChecks) ?? []
         disabledChecks = Set(raw.compactMap(Check.init(rawValue:)))
         ignoredFileNames = try c.decodeIfPresent([String].self, forKey: .ignoredFileNames) ?? []
+        ignoredEnvPairs = try c.decodeIfPresent(Set<EnvPair>.self, forKey: .ignoredEnvPairs) ?? []
         let keys = try c.decodeIfPresent([String].self, forKey: .ignoredPublicKeys) ?? []
         ignoredPublicKeys = Set(keys.compactMap(PublicKeyPattern.init(rawValue:)))
         ignoredCodeMatches = try c.decodeIfPresent([String: Set<CodeSecret>].self, forKey: .ignoredCodeMatches) ?? [:]
@@ -86,12 +88,13 @@ public struct ScanSettings: Codable, Sendable, Equatable {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(disabledChecks.map(\.rawValue).sorted(), forKey: .disabledChecks)
         try c.encode(ignoredFileNames, forKey: .ignoredFileNames)
+        try c.encode(ignoredEnvPairs, forKey: .ignoredEnvPairs)
         try c.encode(ignoredCodeMatches, forKey: .ignoredCodeMatches)
         try c.encode(ignoredFiles, forKey: .ignoredFiles)
         try c.encode(ignoredPublicKeys.map(\.rawValue).sorted(), forKey: .ignoredPublicKeys)
     }
 
-    enum CodingKeys: String, CodingKey { case disabledChecks, ignoredFileNames, ignoredFiles, ignoredPublicKeys, ignoredCodeMatches }
+    enum CodingKeys: String, CodingKey { case disabledChecks, ignoredFileNames, ignoredFiles, ignoredPublicKeys, ignoredCodeMatches, ignoredEnvPairs }
 
     public func isOn(_ check: Check) -> Bool { !disabledChecks.contains(check) }
 
@@ -103,6 +106,7 @@ public struct ScanSettings: Codable, Sendable, Equatable {
             where ignoredCodeMatches[path] != old.ignoredCodeMatches[path] {
             out.append("Changed ignored code matches in " + list([CredentialInventory.tildePath(path)]))
         }
+        if ignoredEnvPairs != old.ignoredEnvPairs { out.append("Changed global ignored environment pairs") }
         let addedNames = ignoredFileNames.filter { !old.ignoredFileNames.contains($0) }
         let removedNames = old.ignoredFileNames.filter { !ignoredFileNames.contains($0) }
         let addedFiles = ignoredFiles.filter { !old.ignoredFiles.contains($0) }

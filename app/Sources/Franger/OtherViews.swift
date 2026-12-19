@@ -258,6 +258,7 @@ struct SettingsView: View {
                         .buttonStyle(PillButtonStyle(colors: Section.projects.colors, compact: true))
                 }
                 ChecksCard()
+                IgnoredEnvPairsCard()
                 PublicKeyPatternsCard()
                 IgnoredFilesCard()
                 RunModeCard()

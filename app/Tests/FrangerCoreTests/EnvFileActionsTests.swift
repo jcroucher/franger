@@ -132,7 +132,41 @@ struct EnvFileActionsTests {
         if case .refused = EnvFileActions.addToGitignore(relativePath: "a\n!b", projectRoot: root) {} else { Issue.record("allowed a newline") }
     }
 
-    @Test func untrackCommandQuotesThePath() {
-        #expect(EnvFileActions.untrackCommand(relativePath: "a b/it's.env") == "git rm --cached -- 'a b/it'\\''s.env'")
+    @Test func untrackKeepsLocalFileAndOtherIndexEntries() throws {
+        let name = "it's [a].env"
+        let (path, _) = try setUp("A=fixture", name: name)
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let dir = (root as NSString).resolvingSymlinksInPath
+        let git = try #require(SecretHistoryScan.locateGit())
+        func run(_ args: [String]) -> CommandResult {
+            Subprocess.run(git, args, environment: ["HOME": dir, "GIT_CONFIG_NOSYSTEM": "1"], currentDirectory: dir)
+        }
+        try "B=another".write(toFile: dir + "/it's a.env", atomically: true, encoding: .utf8)
+        #expect(run(["init", "-q"]).status == 0)
+        #expect(run(["add", "."]).status == 0)
+        #expect(run(["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "fixture"]).status == 0)
+        let outcome = EnvFileActions.untrack(relativePath: name, projectRoot: dir)
+        #expect(outcome == .untracked(project: dir))
+        #expect(try String(contentsOfFile: path, encoding: .utf8) == "A=fixture")
+        #expect(run(["ls-files"]).stdout == "it's a.env\n")
+    }
+}
+
+extension EnvFileActionsTests {
+    @Test func bulkReviewRejectsChangedFiles() throws {
+        let (original, dest) = try setUp(Self.sample)
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let path = (original as NSString).resolvingSymlinksInPath
+        let review = try #require(EnvFileActions.Review(path: path))
+        #expect(review.count == EnvFileActions.plaintextCount(path: path))
+        try "NAME=replaced".write(toFile: path, atomically: true, encoding: .utf8)
+        for cleaning in [true, false] {
+            guard case .refused = review.perform(cleaning: cleaning, move: fakeTrash(dest)) else {
+                Issue.record("A replaced file passed review")
+                return
+            }
+        }
+        let fresh = try #require(EnvFileActions.Review(path: path))
+        #expect(fresh.perform(cleaning: true, move: fakeTrash(dest)) == .cleaned(values: 1))
     }
 }

@@ -246,3 +246,38 @@ extension ScanSettingsTests {
         #expect(r.projects[0].codeScan?.secrets.count == 2)
     }
 }
+
+extension ScanSettingsTests {
+    @Test func exactEnvPairsAcrossProjects() throws {
+        let dir = (temp("pairs") as NSString).resolvingSymlinksInPath
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        let url = "https://fixture.invalid"
+        var result = ScanResult()
+        for folder in ["first", "second"] {
+            let root = dir + "/" + folder
+            try FileManager.default.createDirectory(atPath: root, withIntermediateDirectories: true)
+            let extra = folder == "second" ? "\nNGROK_URL=different\nOTHER=\(url)" : ""
+            try ("NGROK_URL=\"\(url)\"" + extra).write(toFile: root + "/.env", atomically: true, encoding: .utf8)
+            result.projects.append(ProjectDiscovery.inspect(root))
+        }
+        result.findings = ProjectDiscovery.findings(from: result.projects)
+        let preview = try EnvFileActions.preview(path: dir + "/first/.env").get()
+        let pair = try #require(preview.first?.pair)
+        #expect(pair == EnvPair(name: "NGROK_URL", value: url))
+        var settings = ScanSettings()
+        settings.ignoredEnvPairs.insert(pair)
+        let encoded = try JSONEncoder().encode(settings)
+        #expect(!String(decoding: encoded, as: UTF8.self).contains(url))
+        settings = try JSONDecoder().decode(ScanSettings.self, from: encoded)
+        settings.apply(to: &result)
+        settings.apply(to: &result)
+        #expect(result.projects.flatMap(\.envFiles).map(\.plaintextCount) == [0, 2])
+        #expect(!result.findings.contains { $0.path == dir + "/first/.env" })
+        let snapshot = try JSONEncoder().encode(result)
+        #expect(!String(decoding: snapshot, as: UTF8.self).contains(url))
+        var saved = try JSONDecoder().decode(ScanResult.self, from: snapshot)
+        ScanSettings().apply(to: &saved)
+        #expect(saved.projects.flatMap(\.envFiles).map(\.plaintextCount) == [1, 3])
+        #expect(saved.findings.contains { $0.path == dir + "/first/.env" })
+    }
+}
