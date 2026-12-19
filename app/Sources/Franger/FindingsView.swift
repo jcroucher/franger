@@ -82,6 +82,9 @@ struct FindingDetail: View {
                     AuditRefreshButton(key: "system", onStart: { dismiss() })
                 }
             }
+            if let path = finding.path, finding.rule.hasPrefix("secrets.") {
+                EnvFileActionsBar(path: path)
+            }
             HStack {
                 if let path = revealPath {
                     Button("Show in Finder") { model.reveal(path) }
