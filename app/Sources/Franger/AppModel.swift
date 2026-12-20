@@ -298,12 +298,43 @@ final class AppModel {
         }
     }
 
+    private(set) var checkingSecretFiles = false
+
+    func refreshSecretFiles() {
+        guard let previous = result, !checkingSecretFiles, !checkingLocal, !isScanning else { return }
+        checkingSecretFiles = true
+        Task {
+            defer { checkingSecretFiles = false }
+            let missing = await Task.detached(priority: .utility) { DeletedSecretFiles(scan: previous) }.value
+            guard !missing.isEmpty, !checkingLocal, !isScanning, var current = result,
+                  previous.startedAt == current.startedAt, previous.projects == current.projects else { return }
+            let before = Set((current.findings + current.ignoredFindings).map(\.id))
+            missing.apply(to: &current)
+            setResult(current)
+            if !history.disabled, let snapshot = result {
+                let closed = before.subtracting((snapshot.findings + snapshot.ignoredFindings).map(\.id))
+                let date = Date()
+                do {
+                    try await Task.detached(priority: .utility) {
+                        let store = try HistoryStore()
+                        try store.saveRefresh(snapshot, at: date)
+                        if !closed.isEmpty { try store.close(findingIDs: Array(closed), at: date) }
+                    }.value
+                } catch { history.error = error.localizedDescription }
+            }
+        }
+    }
+
     private func startLiveUpdates(for scan: ScanResult) {
+        refreshSecretFiles()
         credentialsChecked = nil
         auditChecked.removeAll()
         if browserTimer == nil, !SSHLiveRefresh.disabled {
             browserTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
-                Task { @MainActor in self?.refreshAudit("browser", automatic: true) }
+                Task { @MainActor in
+                    self?.refreshAudit("browser", automatic: true)
+                    self?.refreshSecretFiles()
+                }
             }
             if restoredFrom != nil { refreshAudit("browser", automatic: true) }
         }

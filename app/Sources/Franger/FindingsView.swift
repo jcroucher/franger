@@ -140,6 +140,12 @@ struct FindingsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             PageHeader(title: title, subtitle: subtitle) {
+                Button { model.refreshSecretFiles() } label: {
+                    Label("Check for deleted files", systemImage: "arrow.clockwise")
+                }
+                .labelStyle(.iconOnly)
+                .help("Check for deleted files")
+                .disabled(model.checkingSecretFiles || model.isScanning || model.checkingLocal)
                 Picker("Show", selection: $minimum) {
                     Text("All").tag(Severity.info)
                     Text("Medium and above").tag(Severity.medium)
@@ -200,6 +206,10 @@ struct FindingsView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .sheet(item: $review) { action in
             BulkSecretReview(action: action, findings: selected.intersection(items)) { selected = [] }
+        }
+        .onAppear { model.refreshSecretFiles() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            model.refreshSecretFiles()
         }
         .onChange(of: minimum) { selected = [] }
         .onChange(of: items) { selected.formIntersection(items) }

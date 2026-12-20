@@ -83,3 +83,37 @@ extension LocalRecheckTests {
         #expect(result.projects[0].envFiles.first { $0.path == paths[0] }?.plaintextCount == 0)
     }
 }
+
+extension LocalRecheckTests {
+    @Test func externalDeletionClearsCachedAndIgnoredResults() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let root = dir.resolvingSymlinksInPath().path
+        let env = root + "/.env", other = root + "/.env.local", source = root + "/example.php"
+        for path in [env, other, source] {
+            try "KEY=fixture12345".write(toFile: path, atomically: true, encoding: .utf8)
+        }
+        var scan = ScanResult()
+        scan.roots = [root]
+        var project = ProjectDiscovery.inspect(root)
+        let match = CodeSecret(relativePath: "example.php", rule: "generic", line: 1, keyName: nil, decoded: false)
+        project.codeScan = CodeScan(state: .found, secrets: [match])
+        scan.projects = [project]
+        scan.findings = ProjectDiscovery.findings(from: scan.projects) + SecretScan.findings(from: scan.projects, toolAvailable: true)
+        ScanSettings(ignoredFiles: [source]).apply(to: &scan)
+        #expect(!scan.ignoredFindings.isEmpty)
+        #expect(DeletedSecretFiles(scan: scan).isEmpty)
+        try FileManager.default.removeItem(atPath: env)
+        try FileManager.default.removeItem(atPath: source)
+        let changes = DeletedSecretFiles(scan: scan)
+        changes.apply(to: &scan)
+        ScanSettings().apply(to: &scan)
+        #expect(scan.ignoredFindings.isEmpty)
+        #expect(Set(scan.findings.compactMap(\.path)) == [other])
+        #expect(scan.projects[0].envFiles.map(\.path) == [other])
+        #expect(scan.projects[0].codeScan?.state == .clean)
+        try FileManager.default.removeItem(at: dir)
+        #expect(DeletedSecretFiles(scan: scan).isEmpty)
+    }
+}
